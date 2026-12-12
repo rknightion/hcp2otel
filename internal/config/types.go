@@ -445,16 +445,17 @@ type OTLPTLSConfig struct {
 
 // ResolvedOTLPSignal is the effective, redacted configuration for a single OTLP signal.
 type ResolvedOTLPSignal struct {
-	Enabled     bool
-	Endpoint    string
-	Protocol    string
-	Headers     map[string]Secret
-	Timeout     time.Duration
-	Compression string
-	Insecure    bool
-	CAFile      string
-	CertFile    string
-	KeyFile     string
+	Enabled                bool
+	Endpoint               string
+	EndpointSignalSpecific bool `yaml:"-" json:"-"`
+	Protocol               string
+	Headers                map[string]Secret
+	Timeout                time.Duration
+	Compression            string
+	Insecure               bool
+	CAFile                 string
+	CertFile               string
+	KeyFile                string
 }
 
 // PrometheusConfig configures the Prometheus pull scrape endpoint.

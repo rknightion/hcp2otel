@@ -41,7 +41,7 @@ func NewPipeline(ctx context.Context, cfg config.OTLPConfig, res telemetry.Resou
 
 	if cfg.MetricsEnabled() {
 		sig := cfg.ResolvedMetrics()
-		sigSpecific := strings.TrimSpace(cfg.Metrics.Endpoint) != ""
+		sigSpecific := sig.EndpointSignalSpecific || strings.TrimSpace(cfg.Metrics.Endpoint) != ""
 		m, err := NewMetricsExporter(ctx, sig, sigSpecific, res, opts...)
 		if err != nil {
 			_ = p.Shutdown(ctx)
@@ -52,7 +52,7 @@ func NewPipeline(ctx context.Context, cfg config.OTLPConfig, res telemetry.Resou
 
 	if cfg.LogsEnabled() {
 		sig := cfg.ResolvedLogs()
-		sigSpecific := strings.TrimSpace(cfg.Logs.Endpoint) != ""
+		sigSpecific := sig.EndpointSignalSpecific || strings.TrimSpace(cfg.Logs.Endpoint) != ""
 		l, err := NewLogExporter(ctx, sig, sigSpecific, res, opts...)
 		if err != nil {
 			_ = p.Shutdown(ctx)
@@ -63,7 +63,7 @@ func NewPipeline(ctx context.Context, cfg config.OTLPConfig, res telemetry.Resou
 
 	if cfg.TracesEnabled() {
 		sig := cfg.ResolvedTraces()
-		sigSpecific := strings.TrimSpace(cfg.Traces.Endpoint) != ""
+		sigSpecific := sig.EndpointSignalSpecific || strings.TrimSpace(cfg.Traces.Endpoint) != ""
 		t, err := NewTraceProvider(ctx, sig, sigSpecific, res, opts...)
 		if err != nil {
 			_ = p.Shutdown(ctx)

@@ -384,6 +384,7 @@ func (c *Config) resolveOTLPEnv(opts LoadOptions) error {
 		// Endpoint precedence: signal YAML > base YAML > signal env > base env.
 		sigEnvEndpoint, _ := lookupNonEmpty(opts.LookupEnv, prefix+"_ENDPOINT")
 		out.Endpoint = firstNonEmpty(sig.Endpoint, yamlBaseEndpoint, sigEnvEndpoint, baseEnvEndpoint)
+		out.EndpointSignalSpecific = sig.Endpoint != "" || (yamlBaseEndpoint == "" && sigEnvEndpoint != "")
 
 		// Headers precedence: base env -> signal env -> base YAML -> signal YAML.
 		sigEnvHeaders, err := parseOTLPHeadersEnv(opts.LookupEnv, prefix+"_HEADERS")

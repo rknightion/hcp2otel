@@ -322,6 +322,9 @@ terraform:
 		if m.Endpoint != "https://env-metrics.example:4318/v1/metrics" {
 			t.Errorf("metrics endpoint = %q", m.Endpoint)
 		}
+		if !m.EndpointSignalSpecific {
+			t.Errorf("expected metrics EndpointSignalSpecific=true when OTEL_EXPORTER_OTLP_METRICS_ENDPOINT is set")
+		}
 		if m.Protocol != "grpc" || m.Compression != "gzip" || m.Timeout != 15*time.Second || !m.Insecure {
 			t.Errorf("unexpected metrics env settings: %+v", m)
 		}
@@ -337,6 +340,9 @@ terraform:
 		l := cfg.OTLP.ResolvedLogs()
 		if l.Endpoint != "https://env-base.example:4318" || l.CAFile != "/etc/ssl/env-logs-ca.pem" {
 			t.Errorf("unexpected logs env settings: %+v", l)
+		}
+		if l.EndpointSignalSpecific {
+			t.Errorf("expected logs EndpointSignalSpecific=false when inherited from OTEL_EXPORTER_OTLP_ENDPOINT")
 		}
 		if strings.Contains(fmt.Sprintf("%+v", cfg), headerCanary) {
 			t.Fatalf("OTLP header canary leaked in %%+v")
@@ -375,6 +381,9 @@ otlp:
 		if m.Endpoint != "https://yaml-metrics.example:4318/v1/metrics" {
 			t.Errorf("metrics endpoint = %q", m.Endpoint)
 		}
+		if !m.EndpointSignalSpecific {
+			t.Errorf("expected metrics EndpointSignalSpecific=true when otlp.metrics.endpoint is set")
+		}
 		if m.Protocol != "http/protobuf" || m.Compression != "none" || m.Timeout != 5*time.Second || m.Insecure {
 			t.Errorf("YAML did not override env: %+v", m)
 		}
@@ -401,6 +410,9 @@ otlp:
 		}
 		if cfg.OTLP.ResolvedLogs().Endpoint != "https://yaml-base.example:4318" {
 			t.Errorf("logs endpoint = %q, want yaml-base", cfg.OTLP.ResolvedLogs().Endpoint)
+		}
+		if cfg.OTLP.ResolvedLogs().EndpointSignalSpecific {
+			t.Errorf("expected logs EndpointSignalSpecific=false when inherited from yaml otlp.endpoint")
 		}
 	})
 

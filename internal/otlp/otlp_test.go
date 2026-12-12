@@ -14,6 +14,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	otelcodes "go.opentelemetry.io/otel/codes"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	metricpb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	"google.golang.org/grpc/codes"
@@ -1081,5 +1082,275 @@ func TestLogs_BufferedQueueByteLimit(t *testing.T) {
 	close(block)
 	if err := exp.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+func TestLogExporter_RejectUnexpectedHTTPResponseContentType(t *testing.T) {
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+		wantAck     bool
+	}{
+		{name: "html_200_rejected", contentType: "text/html; charset=utf-8", body: "<html>proxy error</html>", wantAck: false},
+		{name: "json_200_rejected", contentType: "application/json", body: `{"status":"ok"}`, wantAck: false},
+		{name: "empty_body_text_plain_rejected", contentType: "text/plain", body: "", wantAck: false},
+		{name: "missing_ct_nonempty_body_rejected", contentType: "", body: "unexpected-text", wantAck: false},
+		{name: "missing_ct_empty_body_accepted", contentType: "", body: "", wantAck: true},
+		{name: "protobuf_empty_body_accepted", contentType: "application/x-protobuf", body: "", wantAck: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.contentType != "" {
+					w.Header().Set("Content-Type", tc.contentType)
+				}
+				w.WriteHeader(http.StatusOK)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			defer srv.Close()
+
+			res := newTestResource(t)
+			cfg := testOTLPConfig(srv.URL, "http/protobuf", "none", nil, config.OTLPTLSConfig{Insecure: boolPtr(true)})
+			exp, err := otlp.NewLogExporter(context.Background(), cfg.ResolvedLogs(), false, res, otlp.WithRetryPolicy(otlp.RetryPolicy{Enabled: false}))
+			if err != nil {
+				t.Fatalf("NewLogExporter: %v", err)
+			}
+			defer func() { _ = exp.Shutdown(context.Background()) }()
+
+			resLog, err := exp.ExportLogs(context.Background(), []otlp.LogEvent{{
+				EventID:        "evt-ct-1",
+				EventName:      "hcp.terraform.audit.action",
+				OrganizationID: "org-1",
+			}})
+			if tc.wantAck {
+				if err != nil || !resLog.Acknowledged() || resLog.Status != otlp.LogDeliveryAccepted {
+					t.Fatalf("expected ack, got res=%+v err=%v", resLog, err)
+				}
+				return
+			}
+			if err == nil || resLog.Acknowledged() || resLog.Status != otlp.LogDeliveryFailed {
+				t.Fatalf("expected LogDeliveryFailed and non-nil error, got res=%+v err=%v", resLog, err)
+			}
+		})
+	}
+}
+
+func TestRedaction_TraceStringSliceAttributes(t *testing.T) {
+	rcv := newLocalOTLPReceiver(t, nil)
+	res := newTestResource(t)
+	cfg := testOTLPConfig(rcv.HTTPURL(), "http/protobuf", "none", nil, config.OTLPTLSConfig{Insecure: boolPtr(true)})
+
+	ctx := context.Background()
+	pipe, err := otlp.NewPipeline(ctx, cfg, res)
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	canaryEmail := strings.Join([]string{"slice-user", "example.invalid"}, "@")
+	canaryBearer := "Bearer " + "CANARY_SLICE_BEARER_SECRET"
+	canaryForbiddenSlice := "CANARY_FORBIDDEN_SLICE_VAL"
+
+	tr := pipe.TracerProvider().Tracer("test")
+	_, sp := tr.Start(ctx, "slice.span")
+	sp.SetAttributes(
+		attribute.StringSlice("diagnostics", []string{"diag-ok", canaryBearer, canaryEmail}),
+		attribute.StringSlice("secret_notes", []string{canaryForbiddenSlice}),
+	)
+	sp.AddEvent("diagnostics.event", oteltrace.WithAttributes(
+		attribute.StringSlice("diagnostics", []string{"evt-ok", canaryBearer, canaryEmail}),
+		attribute.StringSlice("secret_notes", []string{canaryForbiddenSlice}),
+	))
+	sp.End()
+
+	if err := pipe.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	_, _, traceReqs, _ := rcv.SnapshotCaptured()
+	if len(traceReqs) == 0 {
+		t.Fatalf("expected captured traces")
+	}
+	var allTraceBytes []byte
+	for _, req := range traceReqs {
+		b, _ := proto.Marshal(req)
+		allTraceBytes = append(allTraceBytes, b...)
+	}
+	payload := string(allTraceBytes)
+	for _, needle := range []string{"CANARY_SLICE_BEARER_SECRET", canaryEmail, canaryForbiddenSlice} {
+		if strings.Contains(payload, needle) {
+			t.Errorf("trace protobuf payload leaked forbidden slice value %q", needle)
+		}
+	}
+	for _, safe := range []string{"diag-ok", "evt-ok"} {
+		if !strings.Contains(payload, safe) {
+			t.Errorf("expected safe slice element %q preserved in trace payload", safe)
+		}
+	}
+}
+
+func TestFlush_BroadcastsToAllConcurrentWaiters(t *testing.T) {
+	rcv := newLocalOTLPReceiver(t, nil)
+	block := make(chan struct{})
+	started := make(chan struct{})
+	var once sync.Once
+	rcv.metricsBehavior = func(call int) receiverResponseBehavior {
+		if call == 1 {
+			once.Do(func() { close(started) })
+			return receiverResponseBehavior{BlockChan: block}
+		}
+		return receiverResponseBehavior{}
+	}
+
+	res := newTestResource(t)
+	st := newTestStore(t, res)
+	populateSampleSnapshot(t, st)
+	cfg := testOTLPConfig(rcv.HTTPURL(), "http/protobuf", "none", nil, config.OTLPTLSConfig{Insecure: boolPtr(true)})
+
+	mexp, err := otlp.NewMetricsExporter(
+		context.Background(),
+		cfg.ResolvedMetrics(),
+		false,
+		res,
+		otlp.WithCounterWriter(st),
+		otlp.WithRetryPolicy(otlp.RetryPolicy{Enabled: false}),
+	)
+	if err != nil {
+		t.Fatalf("NewMetricsExporter: %v", err)
+	}
+	defer func() { _ = mexp.Shutdown(context.Background()) }()
+
+	view := st.Read()
+	if err := mexp.EnqueueSnapshot(view); err != nil {
+		t.Fatalf("enqueue 1: %v", err)
+	}
+	<-started
+	if err := mexp.EnqueueSnapshot(view); err != nil {
+		t.Fatalf("enqueue 2: %v", err)
+	}
+
+	const waiters = 5
+	errCh := make(chan error, waiters)
+	var wg sync.WaitGroup
+	wg.Add(waiters)
+	for i := 0; i < waiters; i++ {
+		go func() {
+			defer wg.Done()
+			errCh <- mexp.Flush(context.Background())
+		}()
+	}
+
+	// Give waiters a moment to park in waitFlush before unblocking the receiver.
+	time.Sleep(25 * time.Millisecond)
+	close(block)
+
+	doneCh := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(doneCh)
+	}()
+
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("one or more concurrent Flush waiters remained blocked")
+	}
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("Flush waiter returned error: %v", err)
+		}
+	}
+}
+
+func TestPipeline_SignalSpecificEnvEndpointRouting(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	yamlCfg := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TEST_HCP_TOK
+otlp:
+  protocol: http/protobuf
+  tls:
+    insecure: true
+`
+	cfg, err := config.LoadBytes([]byte(yamlCfg), config.LoadOptions{
+		LookupEnv: func(k string) (string, bool) {
+			switch k {
+			case "TEST_HCP_TOK":
+				return "tok-synthetic", true
+			case "OTEL_EXPORTER_OTLP_ENDPOINT":
+				return srv.URL + "/base", true
+			case "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":
+				return srv.URL + "/custom/logs", true
+			default:
+				return "", false
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("LoadBytes: %v", err)
+	}
+
+	res := newTestResource(t)
+	st := newTestStore(t, res)
+	populateSampleSnapshot(t, st)
+
+	ctx := context.Background()
+	pipe, err := otlp.NewPipeline(ctx, cfg.OTLP, res, otlp.WithCounterWriter(st))
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	if err := pipe.ExportSnapshot(ctx, st.Read()); err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+	logRes, err := pipe.ExportLogs(ctx, []otlp.LogEvent{{
+		EventID:        "evt-route-1",
+		EventName:      "hcp.terraform.audit.action",
+		OrganizationID: "org-1",
+	}})
+	if err != nil || !logRes.Acknowledged() {
+		t.Fatalf("ExportLogs: res=%+v err=%v", logRes, err)
+	}
+	_, sp := pipe.TracerProvider().Tracer("test").Start(ctx, "route.span")
+	sp.End()
+	if err := pipe.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	mu.Lock()
+	gotPaths := append([]string(nil), paths...)
+	mu.Unlock()
+
+	seen := map[string]bool{}
+	for _, p := range gotPaths {
+		seen[p] = true
+	}
+	if !seen["/base/v1/metrics"] {
+		t.Errorf("expected base metrics path /base/v1/metrics, got %v", gotPaths)
+	}
+	if !seen["/custom/logs"] {
+		t.Errorf("expected signal-specific logs path /custom/logs, got %v", gotPaths)
+	}
+	if seen["/custom/logs/v1/logs"] {
+		t.Errorf("signal-specific logs endpoint must NOT double-append /v1/logs, got %v", gotPaths)
+	}
+	if !seen["/base/v1/traces"] {
+		t.Errorf("expected base traces path /base/v1/traces, got %v", gotPaths)
 	}
 }

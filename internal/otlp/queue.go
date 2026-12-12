@@ -39,7 +39,7 @@ func newBoundedQueue[T any](maxItems int, maxBytes int64) *boundedQueue[T] {
 		maxBytes:  maxBytes,
 		notEmpty:  make(chan struct{}, 1),
 		spaceFree: make(chan struct{}, 1),
-		flushed:   make(chan struct{}, 1),
+		flushed:   make(chan struct{}),
 		closing:   make(chan struct{}),
 	}
 }
@@ -134,13 +134,18 @@ func (q *boundedQueue[T]) popBatch(maxBatch int) ([]T, bool) {
 	}
 }
 
+func (q *boundedQueue[T]) broadcastFlushedLocked() {
+	close(q.flushed)
+	q.flushed = make(chan struct{})
+}
+
 func (q *boundedQueue[T]) markCompleted(n uint64) {
 	if n == 0 {
 		return
 	}
 	q.mu.Lock()
 	q.completedSeq += n
-	signalChan(q.flushed)
+	q.broadcastFlushedLocked()
 	q.mu.Unlock()
 }
 
@@ -158,7 +163,7 @@ func (q *boundedQueue[T]) drainRemaining() []T {
 	q.queuedBytes = 0
 	q.completedSeq += uint64(len(out))
 	signalChan(q.spaceFree)
-	signalChan(q.flushed)
+	q.broadcastFlushedLocked()
 	return out
 }
 
@@ -169,15 +174,17 @@ func (q *boundedQueue[T]) waitFlush(ctx context.Context) error {
 
 	for {
 		q.mu.Lock()
-		done := q.completedSeq >= target
-		q.mu.Unlock()
-		if done {
+		if q.completedSeq >= target {
+			q.mu.Unlock()
 			return nil
 		}
+		ch := q.flushed
+		q.mu.Unlock()
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-q.flushed:
+		case <-ch:
 		}
 	}
 }

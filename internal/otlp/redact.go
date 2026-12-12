@@ -148,6 +148,21 @@ var forbiddenTelemetrySuffixes = []string{
 	"_console_logs",
 }
 
+var forbiddenTelemetryPrefixes = []string{
+	"secret_",
+	"token_",
+	"password_",
+	"passwd_",
+	"passphrase_",
+	"private_key_",
+	"credential_",
+	"credentials_",
+	"authorization_",
+	"cookie_",
+	"raw_payload_",
+	"raw_",
+}
+
 func normalizeTelemetryKey(key string) string {
 	r := strings.NewReplacer(".", "_", "-", "_")
 	return strings.ToLower(strings.TrimSpace(r.Replace(key)))
@@ -160,6 +175,11 @@ func isForbiddenTelemetryKey(key string) bool {
 	}
 	if _, ok := forbiddenTelemetryKeys[norm]; ok {
 		return true
+	}
+	for _, prefix := range forbiddenTelemetryPrefixes {
+		if strings.HasPrefix(norm, prefix) {
+			return true
+		}
 	}
 	for _, suffix := range forbiddenTelemetrySuffixes {
 		if strings.HasSuffix(norm, suffix) {
@@ -317,28 +337,45 @@ func SanitizeTraceAttributes(attrs []attribute.KeyValue) []attribute.KeyValue {
 		if isForbiddenTelemetryKey(key) {
 			continue
 		}
-		if kv.Value.Type() != attribute.STRING {
-			out = append(out, kv)
-			continue
-		}
-		val := kv.Value.AsString()
 		norm := normalizeTelemetryKey(key)
-		switch norm {
-		case "url_full", "http_url":
-			val = sanitizeTraceURL(val)
-		case "server_address", "url_scheme", "url_path", "http_request_method":
-			val = stripControlChars(reURLCreds.ReplaceAllString(val, `${1}[REDACTED]@`))
-			val = reEmail.ReplaceAllString(val, `[REDACTED_EMAIL]`)
+		switch kv.Value.Type() {
+		case attribute.STRING:
+			val := sanitizeTraceStringValue(norm, kv.Value.AsString())
+			if val == "" {
+				continue
+			}
+			out = append(out, attribute.String(key, val))
+		case attribute.STRINGSLICE:
+			rawSlice := kv.Value.AsStringSlice()
+			cleaned := make([]string, 0, len(rawSlice))
+			for _, elem := range rawSlice {
+				val := sanitizeTraceStringValue(norm, elem)
+				if val != "" {
+					cleaned = append(cleaned, val)
+				}
+			}
+			if len(cleaned) == 0 {
+				continue
+			}
+			out = append(out, attribute.StringSlice(key, cleaned))
 		default:
-			val = ScrubSensitiveText(val)
+			out = append(out, kv)
 		}
-		val = truncateString(strings.TrimSpace(val), maxLogAttrValueLen)
-		if val == "" {
-			continue
-		}
-		out = append(out, attribute.String(key, val))
 	}
 	return out
+}
+
+func sanitizeTraceStringValue(normKey, val string) string {
+	switch normKey {
+	case "url_full", "http_url":
+		val = sanitizeTraceURL(val)
+	case "server_address", "url_scheme", "url_path", "http_request_method":
+		val = stripControlChars(reURLCreds.ReplaceAllString(val, `${1}[REDACTED]@`))
+		val = reEmail.ReplaceAllString(val, `[REDACTED_EMAIL]`)
+	default:
+		val = ScrubSensitiveText(val)
+	}
+	return truncateString(strings.TrimSpace(val), maxLogAttrValueLen)
 }
 
 func sanitizeTraceURL(raw string) string {

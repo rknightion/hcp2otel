@@ -642,17 +642,21 @@ func (t *httpLogTransport) send(ctx context.Context, req *collectorlogspb.Export
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		ct := resp.Header.Get("Content-Type")
+		if ct != "" && !isProtobufMediaType(ct) {
+			return nil, fmt.Errorf("unexpected otlp logs response content-type %q", ct)
+		}
 		if len(respBytes) == 0 {
 			return &collectorlogspb.ExportLogsServiceResponse{}, nil
 		}
-		if ct := resp.Header.Get("Content-Type"); ct == "" || isProtobufMediaType(ct) {
-			var pbResp collectorlogspb.ExportLogsServiceResponse
-			if err := proto.Unmarshal(respBytes, &pbResp); err != nil {
-				return nil, fmt.Errorf("decode otlp logs response: %w", err)
-			}
-			return &pbResp, nil
+		if !isProtobufMediaType(ct) {
+			return nil, fmt.Errorf("unexpected otlp logs response with missing content-type for non-empty body")
 		}
-		return &collectorlogspb.ExportLogsServiceResponse{}, nil
+		var pbResp collectorlogspb.ExportLogsServiceResponse
+		if err := proto.Unmarshal(respBytes, &pbResp); err != nil {
+			return nil, fmt.Errorf("decode otlp logs response: %w", err)
+		}
+		return &pbResp, nil
 	}
 
 	msg := SanitizeErrorMessage(string(respBytes))
