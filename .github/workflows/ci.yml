@@ -1,0 +1,183 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # The acceptance-evidence check reads the pull request body, so it runs in pr-metadata.yml;
+    # a body edit does not re-run this workflow.
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # Classifies the pull request (rknightion/.github docs/changes/README.md). The application suite
+  # (build-test) skips on a Renovate pull request that only moves hub reusable workflow pins, a
+  # release-please pull request, a vend-sync pull request, or a docs-only Markdown pull request;
+  # lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor and ci-success always
+  # run. On a push it answers app: 'true', so main runs all checks.
+  changes:
+    permissions:
+      contents: read
+    uses: rknightion/.github/.github/workflows/changes.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7 # v1.49.0
+    with:
+      vended-paths: |
+        .agents/skills/**
+        .claude/skills/**
+        CONTRIBUTING.md
+        AGENTS.md
+        .github/docs-style.md
+        .github/pull_request_template.md
+        .github/privacy/sweep
+        .github/privacy/identifier-patterns.txt
+        .grafana/Dockerfile
+        .vended.json
+
+  build-test:
+    name: build / vet / test
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.59.0"
+      - name: Check justfile dump
+        run: just --dump --dump-format json > /dev/null </dev/null
+      - name: Run local Go gate
+        run: just check </dev/null
+
+  lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: v2.16.0
+
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.59.0"
+      - run: just vuln </dev/null
+
+  # The lines a pull request adds carry no identifier, email address, public address or credential
+  # shape. The reusable fails on any event but pull_request. Check run: `privacy-sweep / Privacy sweep`.
+  privacy-sweep:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7 # v1.49.0
+
+  actionlint:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: rknightion/.github/.github/workflows/actionlint.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7 # v1.49.0
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7 # v1.49.0
+
+  # zizmor fails a pull request on any finding (enforce); push runs upload SARIF instead.
+  zizmor:
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: rknightion/.github/.github/workflows/zizmor.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7 # v1.49.0
+    with:
+      enforce: true
+
+  # Single required status check for this workflow. Branch protection on `main` requires this
+  # sentinel alongside pr-metadata-success, so CI legs can be added or renamed without editing the
+  # ruleset. Fails if any required leg failed, was cancelled or was unexpectedly skipped.
+  ci-success:
+    name: ci-success
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    permissions: {}
+    needs: [changes, build-test, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
+    steps:
+      - name: Require each gate or its explicit skip
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          APP: ${{ needs.changes.outputs.app }}
+          BUILD_TEST: ${{ needs.build-test.result }}
+          LINT: ${{ needs.lint.result }}
+          GOVULNCHECK: ${{ needs.govulncheck.result }}
+          PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
+          ACTIONLINT: ${{ needs.actionlint.result }}
+          DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
+          ZIZMOR: ${{ needs.zizmor.result }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          require_result() {
+            if [[ "$2" != "$3" ]]; then
+              echo "$1 was '$2', expected '$3'" >&2
+              exit 1
+            fi
+          }
+          if [[ "$CHANGES" != success || ( "$APP" != true && "$APP" != false ) ]]; then
+            echo "::error::changes gave no verdict (result $CHANGES, app '$APP')"
+            exit 1
+          fi
+          build_expected=success
+          if [[ "$APP" == false ]]; then
+            build_expected=skipped
+          fi
+          pr_expected=skipped
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            pr_expected=success
+          fi
+          require_result build-test "$BUILD_TEST" "$build_expected"
+          require_result lint "$LINT" success
+          require_result govulncheck "$GOVULNCHECK" success
+          require_result privacy-sweep "$PRIVACY_SWEEP" "$pr_expected"
+          require_result actionlint "$ACTIONLINT" "$pr_expected"
+          require_result dependency-review "$DEPENDENCY_REVIEW" "$pr_expected"
+          require_result zizmor "$ZIZMOR" success
