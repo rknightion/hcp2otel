@@ -1,0 +1,9 @@
+.orca/
+codex/
+backups/
+bin/
+dist/
+.env*
+config.yaml
+*.db*
+coverage.out
