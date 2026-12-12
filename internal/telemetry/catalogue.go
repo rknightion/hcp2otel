@@ -1,0 +1,983 @@
+package telemetry
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+)
+
+// Canonical OTLP metric names in the built-in hcp2otel catalogue.
+const (
+	MetricWorkspaceCount        = "hcp.terraform.workspace.count"
+	MetricResourceCount         = "hcp.terraform.resource.count"
+	MetricRunActive             = "hcp.terraform.run.active"
+	MetricRunCompleted          = "hcp.terraform.run.completed"
+	MetricRunDuration           = "hcp.terraform.run.duration"
+	MetricAssessmentCount       = "hcp.terraform.assessment.count"
+	MetricAgentCount            = "hcp.terraform.agent.count"
+	MetricPolicyCount           = "hcp.terraform.policy.count"
+	MetricTokenCount            = "hcp.terraform.token.count"
+	MetricCostDelta             = "hcp.terraform.cost.delta"
+	MetricCollectionAge         = "hcp2otel.collection.age"
+	MetricCollectionLastSuccess = "hcp2otel.collection.last_success"
+	MetricCollectionStatus      = "hcp2otel.collection.status"
+	MetricRequestCount          = "hcp2otel.request.count"
+	MetricExportDropped         = "hcp2otel.export.dropped"
+	MetricCardinalityExcluded   = "hcp2otel.cardinality.excluded"
+)
+
+// Bounded enumeration values for built-in dimensions. Every enum includes
+// ValueUnknown ("unknown") as a safe fallback for unrecognized upstream data.
+var (
+	ExecutionModes = []string{"remote", "local", "agent", ValueUnknown}
+	LockStates     = []string{"locked", "unlocked", ValueUnknown}
+
+	ActiveRunPhases = []string{
+		"pending",
+		"queued",
+		"planning",
+		"cost_estimating",
+		"policy_checking",
+		"awaiting_confirmation",
+		"applying",
+		ValueUnknown,
+	}
+
+	RunOutcomes = []string{
+		"applied",
+		"planned_and_finished",
+		"planned_and_saved",
+		"errored",
+		"canceled",
+		"discarded",
+		"policy_soft_failed",
+		ValueUnknown,
+	}
+
+	RunOperations = []string{
+		"plan_apply",
+		"plan_only",
+		"refresh_only",
+		"destroy",
+		"save_plan",
+		ValueUnknown,
+	}
+
+	DurationPhases = []string{"queue", "plan", "apply", "total", ValueUnknown}
+
+	DurationOutcomes = []string{
+		"applied",
+		"planned_and_finished",
+		"planned_and_saved",
+		"errored",
+		"canceled",
+		"discarded",
+		ValueUnknown,
+	}
+
+	AssessmentResults = []string{
+		"clean",
+		"drifted",
+		"failed_checks",
+		"stale",
+		"never_assessed",
+		ValueUnknown,
+	}
+
+	AgentStatuses = []string{"idle", "busy", "exited", "errored", ValueUnknown}
+
+	PolicyEnforcements = []string{"advisory", "soft_mandatory", "hard_mandatory", ValueUnknown}
+
+	PolicyResults = []string{
+		"passed",
+		"soft_failed",
+		"hard_failed",
+		"overridden",
+		"errored",
+		"canceled",
+		ValueUnknown,
+	}
+
+	TokenExpiryBands = []string{"expired", "0-7d", "7-30d", "later", "none", ValueUnknown}
+
+	KnownCurrencies = []string{
+		"USD", "EUR", "GBP", "CAD", "AUD", "JPY",
+		"CHF", "SEK", "NOK", "DKK", "SGD", "NZD",
+		ValueUnknown,
+	}
+
+	CollectorNames = []string{
+		"inventory",
+		"runs",
+		"assessments",
+		"agents",
+		"policy",
+		"tokens",
+		"cost",
+		"audit",
+		"native_metrics",
+		ValueUnknown,
+	}
+
+	CoverageStates = []string{"healthy", "partial", "stale", "denied", "unavailable", ValueUnknown}
+
+	RouteTemplates = []string{
+		"explorer_workspaces",
+		"organizations_workspaces",
+		"organizations_projects",
+		"organizations_runs",
+		"workspace_runs",
+		"run_detail",
+		"assessment_result",
+		"policy_checks",
+		"cost_estimate",
+		"agent_pools",
+		"agents",
+		"team_tokens",
+		"audit_trail",
+		"native_metrics",
+		ValueUnknown,
+	}
+
+	StatusClasses = []string{"2xx", "3xx", "4xx", "429", "5xx", "error", ValueUnknown}
+
+	ExportSignals = []string{"metrics", "logs", "traces", ValueUnknown}
+
+	DropReasons = []string{
+		"queue_full",
+		"timeout",
+		"rejected",
+		"partial_rejection",
+		"outbox_full",
+		"invalid",
+		"cardinality_limit",
+		"shutdown",
+		ValueUnknown,
+	}
+
+	EntityTypes = []string{"workspace", "project", "agent_pool", ValueUnknown}
+
+	// DefaultRunDurationBuckets defines explicit histogram bucket boundaries in
+	// seconds covering fast queues (1s) through long Terraform applies (1h).
+	DefaultRunDurationBuckets = []float64{1, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600}
+)
+
+// Instrument defines one metric family in the catalogue.
+type Instrument struct {
+	Name          string
+	Description   string
+	Kind          InstrumentKind
+	Unit          string
+	AllowedScopes []Scope
+	Dimensions    []DimensionSpec
+	Buckets       []float64
+	Collector     string
+	Default       CollectorDefault
+	Availability  string
+	Sensitivity   Sensitivity
+}
+
+// Clone returns a deep copy of inst.
+func (inst Instrument) Clone() Instrument {
+	out := inst
+	out.AllowedScopes = slices.Clone(inst.AllowedScopes)
+	out.Buckets = slices.Clone(inst.Buckets)
+	if len(inst.Dimensions) > 0 {
+		out.Dimensions = make([]DimensionSpec, len(inst.Dimensions))
+		for i, d := range inst.Dimensions {
+			d.AllowedValues = slices.Clone(d.AllowedValues)
+			out.Dimensions[i] = d
+		}
+	}
+	return out
+}
+
+// PrometheusSeriesPerPoint returns how many Prometheus time series a single
+// label combination produces (1 for gauges/counters, len(Buckets)+3 for histograms).
+func (inst Instrument) PrometheusSeriesPerPoint() int {
+	if inst.Kind == KindHistogram {
+		// len(Buckets) finite _bucket series + 1 (+Inf) _bucket + _sum + _count.
+		return len(inst.Buckets) + 3
+	}
+	return 1
+}
+
+// Catalogue is an immutable, validated registry of metric instruments and their
+// Prometheus translations.
+type Catalogue struct {
+	order        []Instrument
+	byName       map[string]Instrument
+	dimsByName   map[string]map[string]DimensionSpec
+	translations map[string]PrometheusTranslation
+}
+
+// NewCatalogue validates instruments, rejects unbounded dimensions, forbidden
+// keys and Prometheus naming collisions, and returns an immutable Catalogue.
+func NewCatalogue(instruments ...Instrument) (*Catalogue, error) {
+	if len(instruments) == 0 {
+		return nil, fmt.Errorf("%w: catalogue must contain at least one instrument", ErrInvalidInstrument)
+	}
+	order := make([]Instrument, 0, len(instruments))
+	byName := make(map[string]Instrument, len(instruments))
+	dimsByName := make(map[string]map[string]DimensionSpec, len(instruments))
+	translations := make(map[string]PrometheusTranslation, len(instruments))
+
+	for _, raw := range instruments {
+		inst := raw.Clone()
+		if err := validateInstrument(inst); err != nil {
+			return nil, err
+		}
+		if _, dup := byName[inst.Name]; dup {
+			return nil, fmt.Errorf("%w: duplicate OTLP instrument name %q", ErrNameCollision, inst.Name)
+		}
+		tr, err := TranslateInstrument(inst)
+		if err != nil {
+			return nil, err
+		}
+		dimIndex := make(map[string]DimensionSpec, len(inst.Dimensions))
+		for _, d := range inst.Dimensions {
+			dimIndex[d.Key] = d
+		}
+		order = append(order, inst)
+		byName[inst.Name] = inst
+		dimsByName[inst.Name] = dimIndex
+		translations[inst.Name] = tr
+	}
+
+	if err := CheckPrometheusCollisions(order); err != nil {
+		return nil, err
+	}
+
+	return &Catalogue{
+		order:        order,
+		byName:       byName,
+		dimsByName:   dimsByName,
+		translations: translations,
+	}, nil
+}
+
+// WithExtra returns a new validated Catalogue extending c with additional
+// instruments (for example, future HCP Vault, Packer, Vagrant or Boundary metrics).
+func (c *Catalogue) WithExtra(extra ...Instrument) (*Catalogue, error) {
+	combined := make([]Instrument, 0, len(c.order)+len(extra))
+	combined = append(combined, c.order...)
+	combined = append(combined, extra...)
+	return NewCatalogue(combined...)
+}
+
+// Instruments returns all instruments in canonical catalogue order.
+func (c *Catalogue) Instruments() []Instrument {
+	out := make([]Instrument, len(c.order))
+	for i, inst := range c.order {
+		out[i] = inst.Clone()
+	}
+	return out
+}
+
+// Lookup returns the Instrument definition for an OTLP metric name.
+func (c *Catalogue) Lookup(name string) (Instrument, bool) {
+	inst, ok := c.byName[name]
+	if !ok {
+		return Instrument{}, false
+	}
+	return inst.Clone(), true
+}
+
+// Prometheus returns the Prometheus translation for an OTLP metric name.
+func (c *Catalogue) Prometheus(name string) (PrometheusTranslation, bool) {
+	tr, ok := c.translations[name]
+	if !ok {
+		return PrometheusTranslation{}, false
+	}
+	return tr.Clone(), true
+}
+
+// ValidateObservation checks obs against the catalogue's instrument schema,
+// scope rules, entity ID requirements, bounded dimension allowlists, forbidden
+// attribute prohibitions and numeric value constraints.
+func (c *Catalogue) ValidateObservation(obs Observation) error {
+	inst, ok := c.byName[obs.Instrument]
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownInstrument, obs.Instrument)
+	}
+	if !obs.Scope.IsValid() || !slices.Contains(inst.AllowedScopes, obs.Scope) {
+		return fmt.Errorf("%w: instrument %q does not allow scope %q", ErrInvalidScope, obs.Instrument, obs.Scope)
+	}
+
+	if err := validateScopeEntities(obs); err != nil {
+		return fmt.Errorf("instrument %q: %w", obs.Instrument, err)
+	}
+	if err := validateObservationValue(inst, obs); err != nil {
+		return fmt.Errorf("instrument %q: %w", obs.Instrument, err)
+	}
+	if err := validateObservationAttributes(inst, c.dimsByName[obs.Instrument], obs.Attributes); err != nil {
+		return fmt.Errorf("instrument %q: %w", obs.Instrument, err)
+	}
+	return nil
+}
+
+func validateScopeEntities(obs Observation) error {
+	switch obs.Scope {
+	case ScopeGlobal:
+		if obs.OrganizationID != "" || obs.ProjectID != "" || obs.WorkspaceID != "" {
+			return fmt.Errorf("%w: global scope must not set organization, project or workspace IDs", ErrInvalidScope)
+		}
+	case ScopeOrganization:
+		if err := ValidateSafeValue(obs.OrganizationID); err != nil {
+			return fmt.Errorf("%w: organization scope requires valid organization ID: %w", ErrInvalidScope, err)
+		}
+		if obs.ProjectID != "" || obs.WorkspaceID != "" {
+			return fmt.Errorf("%w: organization scope must not set project or workspace IDs", ErrInvalidScope)
+		}
+	case ScopeProject:
+		if err := ValidateSafeValue(obs.OrganizationID); err != nil {
+			return fmt.Errorf("%w: project scope requires valid organization ID: %w", ErrInvalidScope, err)
+		}
+		if err := ValidateSafeValue(obs.ProjectID); err != nil {
+			return fmt.Errorf("%w: project scope requires valid project ID: %w", ErrInvalidScope, err)
+		}
+		if obs.WorkspaceID != "" {
+			return fmt.Errorf("%w: project scope must not set workspace ID", ErrInvalidScope)
+		}
+	case ScopeWorkspace:
+		if err := ValidateSafeValue(obs.OrganizationID); err != nil {
+			return fmt.Errorf("%w: workspace scope requires valid organization ID: %w", ErrInvalidScope, err)
+		}
+		if err := ValidateSafeValue(obs.WorkspaceID); err != nil {
+			return fmt.Errorf("%w: workspace scope requires valid workspace ID: %w", ErrInvalidScope, err)
+		}
+		if obs.ProjectID != "" {
+			if err := ValidateSafeValue(obs.ProjectID); err != nil {
+				return fmt.Errorf("%w: workspace scope project ID invalid: %w", ErrInvalidScope, err)
+			}
+		}
+	default:
+		return fmt.Errorf("%w: unsupported scope %q", ErrInvalidScope, obs.Scope)
+	}
+	return nil
+}
+
+func validateObservationValue(inst Instrument, obs Observation) error {
+	switch inst.Kind {
+	case KindGauge:
+		if obs.Histogram != nil {
+			return fmt.Errorf("%w: gauge must not carry histogram data", ErrInvalidValue)
+		}
+		if math.IsNaN(obs.Value) || math.IsInf(obs.Value, 0) {
+			return fmt.Errorf("%w: gauge value must be finite, got %v", ErrInvalidValue, obs.Value)
+		}
+	case KindCounter:
+		if obs.Histogram != nil {
+			return fmt.Errorf("%w: counter must not carry histogram data", ErrInvalidValue)
+		}
+		if math.IsNaN(obs.Value) || math.IsInf(obs.Value, 0) || obs.Value < 0 {
+			return fmt.Errorf("%w: counter value must be finite and non-negative, got %v", ErrInvalidValue, obs.Value)
+		}
+	case KindHistogram:
+		if obs.Histogram == nil {
+			return fmt.Errorf("%w: histogram observation requires Histogram value", ErrInvalidValue)
+		}
+		if obs.Value != 0 {
+			return fmt.Errorf("%w: histogram observation must not set scalar Value", ErrInvalidValue)
+		}
+		if len(obs.Histogram.BucketCounts) != len(inst.Buckets)+1 {
+			return fmt.Errorf("%w: histogram bucket counts length %d, want %d", ErrInvalidValue, len(obs.Histogram.BucketCounts), len(inst.Buckets)+1)
+		}
+		if math.IsNaN(obs.Histogram.Sum) || math.IsInf(obs.Histogram.Sum, 0) || obs.Histogram.Sum < 0 {
+			return fmt.Errorf("%w: histogram sum must be finite and non-negative, got %v", ErrInvalidValue, obs.Histogram.Sum)
+		}
+		var total uint64
+		for _, c := range obs.Histogram.BucketCounts {
+			total += c
+		}
+		if total != obs.Histogram.Count {
+			return fmt.Errorf("%w: histogram bucket sum %d does not match count %d", ErrInvalidValue, total, obs.Histogram.Count)
+		}
+	}
+	return nil
+}
+
+func validateObservationAttributes(inst Instrument, dimByKey map[string]DimensionSpec, attrs []Attribute) error {
+	if dimByKey == nil {
+		dimByKey = make(map[string]DimensionSpec, len(inst.Dimensions))
+		for _, d := range inst.Dimensions {
+			dimByKey[d.Key] = d
+		}
+	}
+
+	seen := make(map[string]struct{}, len(attrs))
+	for _, a := range attrs {
+		if IsForbiddenAttributeKey(a.Key) {
+			return fmt.Errorf("%w: %q", ErrForbiddenAttribute, a.Key)
+		}
+		if isReservedStructuralKey(a.Key) {
+			return fmt.Errorf("%w: structural attribute %q must be set via typed Observation fields", ErrUnknownAttribute, a.Key)
+		}
+		if _, dup := seen[a.Key]; dup {
+			return fmt.Errorf("%w: duplicate attribute %q", ErrInvalidDimensionValue, a.Key)
+		}
+		seen[a.Key] = struct{}{}
+
+		spec, declared := dimByKey[a.Key]
+		if !declared {
+			return fmt.Errorf("%w: %q is not declared on instrument %q", ErrUnknownAttribute, a.Key, inst.Name)
+		}
+		switch spec.Kind {
+		case DimensionEnum:
+			if !slices.Contains(spec.AllowedValues, a.Value) {
+				return fmt.Errorf("%w: attribute %q=%q not in allowed values %v", ErrInvalidDimensionValue, a.Key, a.Value, spec.AllowedValues)
+			}
+		case DimensionBoundedEntity:
+			if err := ValidateSafeValue(a.Value); err != nil {
+				return fmt.Errorf("%w: attribute %q: %w", ErrInvalidDimensionValue, a.Key, err)
+			}
+		default:
+			return fmt.Errorf("%w: attribute %q has unbounded kind %q", ErrUnboundedDimension, a.Key, spec.Kind)
+		}
+	}
+
+	for _, d := range inst.Dimensions {
+		if d.Required {
+			if _, ok := seen[d.Key]; !ok {
+				return fmt.Errorf("%w: %q", ErrMissingAttribute, d.Key)
+			}
+		}
+	}
+	return nil
+}
+
+func validateInstrument(inst Instrument) error {
+	if err := validateOTLPName(inst.Name); err != nil {
+		return err
+	}
+	if strings.TrimSpace(inst.Description) == "" {
+		return fmt.Errorf("%w: instrument %q missing description", ErrInvalidInstrument, inst.Name)
+	}
+	if !inst.Kind.IsValid() {
+		return fmt.Errorf("%w: instrument %q has invalid kind %q", ErrInvalidInstrument, inst.Name, inst.Kind)
+	}
+	if len(inst.AllowedScopes) == 0 {
+		return fmt.Errorf("%w: instrument %q must allow at least one scope", ErrInvalidInstrument, inst.Name)
+	}
+	seenScopes := make(map[Scope]struct{}, len(inst.AllowedScopes))
+	for _, sc := range inst.AllowedScopes {
+		if !sc.IsValid() {
+			return fmt.Errorf("%w: instrument %q has invalid scope %q", ErrInvalidInstrument, inst.Name, sc)
+		}
+		if _, dup := seenScopes[sc]; dup {
+			return fmt.Errorf("%w: instrument %q has duplicate scope %q", ErrInvalidInstrument, inst.Name, sc)
+		}
+		seenScopes[sc] = struct{}{}
+	}
+	if inst.Kind == KindHistogram {
+		if err := validateBuckets(inst.Buckets); err != nil {
+			return fmt.Errorf("instrument %q: %w", inst.Name, err)
+		}
+		if _, hasWS := seenScopes[ScopeWorkspace]; hasWS {
+			return fmt.Errorf("%w: histogram %q must not allow workspace scope", ErrInvalidInstrument, inst.Name)
+		}
+	} else if len(inst.Buckets) > 0 {
+		return fmt.Errorf("%w: non-histogram %q must not define buckets", ErrInvalidInstrument, inst.Name)
+	}
+	if strings.TrimSpace(inst.Collector) == "" {
+		return fmt.Errorf("%w: instrument %q missing collector name", ErrInvalidInstrument, inst.Name)
+	}
+	if !inst.Default.IsValid() {
+		return fmt.Errorf("%w: instrument %q has invalid default policy %q", ErrInvalidInstrument, inst.Name, inst.Default)
+	}
+	if strings.TrimSpace(inst.Availability) == "" {
+		return fmt.Errorf("%w: instrument %q missing availability", ErrInvalidInstrument, inst.Name)
+	}
+	if !inst.Sensitivity.IsValid() {
+		return fmt.Errorf("%w: instrument %q has invalid sensitivity %q", ErrInvalidInstrument, inst.Name, inst.Sensitivity)
+	}
+
+	seenDims := make(map[string]struct{}, len(inst.Dimensions))
+	for _, dim := range inst.Dimensions {
+		if err := validateDimensionSpec(inst.Name, dim); err != nil {
+			return err
+		}
+		if _, dup := seenDims[dim.Key]; dup {
+			return fmt.Errorf("%w: instrument %q has duplicate dimension %q", ErrNameCollision, inst.Name, dim.Key)
+		}
+		seenDims[dim.Key] = struct{}{}
+	}
+	return nil
+}
+
+func validateOTLPName(name string) error {
+	if name == "" || !strings.Contains(name, ".") {
+		return fmt.Errorf("%w: OTLP name %q must be dot-namespaced", ErrInvalidInstrument, name)
+	}
+	parts := strings.Split(name, ".")
+	for _, p := range parts {
+		if p == "" {
+			return fmt.Errorf("%w: OTLP name %q contains empty segment", ErrInvalidInstrument, name)
+		}
+		for i := 0; i < len(p); i++ {
+			c := p[i]
+			valid := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+			if !valid {
+				return fmt.Errorf("%w: OTLP name %q contains invalid char %q", ErrInvalidInstrument, name, c)
+			}
+			if i == 0 && (c < 'a' || c > 'z') {
+				return fmt.Errorf("%w: OTLP name %q segment %q must start with a lowercase letter", ErrInvalidInstrument, name, p)
+			}
+		}
+	}
+	return nil
+}
+
+func validateBuckets(buckets []float64) error {
+	if len(buckets) == 0 {
+		return fmt.Errorf("%w: histogram must define explicit bucket boundaries", ErrInvalidInstrument)
+	}
+	for i, b := range buckets {
+		if math.IsNaN(b) || math.IsInf(b, 0) || b <= 0 {
+			return fmt.Errorf("%w: histogram bucket %v must be finite and > 0", ErrInvalidInstrument, b)
+		}
+		if i > 0 && b <= buckets[i-1] {
+			return fmt.Errorf("%w: histogram buckets must be strictly ascending (%v <= %v)", ErrInvalidInstrument, b, buckets[i-1])
+		}
+	}
+	return nil
+}
+
+func validateDimensionSpec(instName string, dim DimensionSpec) error {
+	if strings.TrimSpace(dim.Key) == "" {
+		return fmt.Errorf("%w: instrument %q has empty dimension key", ErrInvalidInstrument, instName)
+	}
+	if IsForbiddenAttributeKey(dim.Key) {
+		return fmt.Errorf("%w: instrument %q declares forbidden attribute %q", ErrForbiddenAttribute, instName, dim.Key)
+	}
+	if isReservedStructuralKey(dim.Key) {
+		return fmt.Errorf("%w: instrument %q must not redeclare structural key %q in Dimensions", ErrInvalidInstrument, instName, dim.Key)
+	}
+	switch dim.Kind {
+	case DimensionEnum:
+		if len(dim.AllowedValues) == 0 {
+			return fmt.Errorf("%w: instrument %q enum dimension %q has no allowed values", ErrUnboundedDimension, instName, dim.Key)
+		}
+		seen := make(map[string]struct{}, len(dim.AllowedValues))
+		hasUnknown := false
+		for _, v := range dim.AllowedValues {
+			if err := ValidateSafeValue(v); err != nil {
+				return fmt.Errorf("%w: instrument %q dimension %q value %q: %w", ErrInvalidInstrument, instName, dim.Key, v, err)
+			}
+			if _, dup := seen[v]; dup {
+				return fmt.Errorf("%w: instrument %q dimension %q has duplicate value %q", ErrInvalidInstrument, instName, dim.Key, v)
+			}
+			seen[v] = struct{}{}
+			if v == ValueUnknown {
+				hasUnknown = true
+			}
+		}
+		if !hasUnknown {
+			return fmt.Errorf("%w: instrument %q enum dimension %q must include %q fallback", ErrInvalidInstrument, instName, dim.Key, ValueUnknown)
+		}
+	case DimensionBoundedEntity:
+		if !dim.CardinalityClass.IsValid() {
+			return fmt.Errorf("%w: instrument %q bounded entity dimension %q must declare a valid CardinalityClass", ErrUnboundedDimension, instName, dim.Key)
+		}
+		if len(dim.AllowedValues) > 0 {
+			return fmt.Errorf("%w: instrument %q bounded entity dimension %q must not set AllowedValues", ErrInvalidInstrument, instName, dim.Key)
+		}
+	default:
+		return fmt.Errorf("%w: instrument %q dimension %q is unbounded (kind=%q)", ErrUnboundedDimension, instName, dim.Key, dim.Kind)
+	}
+	return nil
+}
+
+// defaultCatalogue is the validated singleton built-in catalogue.
+var defaultCatalogue = mustBuildDefaultCatalogue()
+
+func mustBuildDefaultCatalogue() *Catalogue {
+	cat, err := NewCatalogue(defaultInstruments()...)
+	if err != nil {
+		panic(fmt.Sprintf("telemetry: built-in catalogue invalid: %v", err))
+	}
+	return cat
+}
+
+// DefaultCatalogue returns the built-in, validated hcp2otel instrument catalogue.
+func DefaultCatalogue() *Catalogue {
+	return defaultCatalogue
+}
+
+func defaultInstruments() []Instrument {
+	orgProjWS := []Scope{ScopeOrganization, ScopeProject, ScopeWorkspace}
+	orgOnly := []Scope{ScopeOrganization}
+	globalOrOrg := []Scope{ScopeGlobal, ScopeOrganization}
+
+	return []Instrument{
+		{
+			Name:          MetricWorkspaceCount,
+			Description:   "Number of visible HCP Terraform workspaces partitioned by execution mode and lock state.",
+			Kind:          KindGauge,
+			Unit:          "{workspace}",
+			AllowedScopes: orgProjWS,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrExecutionMode,
+					Description:   "Workspace execution mode.",
+					Kind:          DimensionEnum,
+					AllowedValues: ExecutionModes,
+					Required:      true,
+				},
+				{
+					Key:           AttrLockState,
+					Description:   "Workspace lock state.",
+					Kind:          DimensionEnum,
+					AllowedValues: LockStates,
+					Required:      true,
+				},
+			},
+			Collector:    "inventory",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (workspace read permission; Explorer preferred when permitted).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricResourceCount,
+			Description:   "Number of resources under management across visible HCP Terraform workspaces.",
+			Kind:          KindGauge,
+			Unit:          "{resource}",
+			AllowedScopes: orgProjWS,
+			Collector:     "inventory",
+			Default:       DefaultEnabled,
+			Availability:  "All HCP Terraform editions (null Explorer resource counts omitted as unknown).",
+			Sensitivity:   SensitivityLow,
+		},
+		{
+			Name:          MetricRunActive,
+			Description:   "Number of currently active HCP Terraform runs by phase.",
+			Kind:          KindGauge,
+			Unit:          "{run}",
+			AllowedScopes: orgProjWS,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrPhase,
+					Description:   "Current active run phase.",
+					Kind:          DimensionEnum,
+					AllowedValues: ActiveRunPhases,
+					Required:      true,
+				},
+			},
+			Collector:    "runs",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (run read permission).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricRunCompleted,
+			Description:   "Cumulative count of HCP Terraform runs reaching a terminal outcome.",
+			Kind:          KindCounter,
+			Unit:          "{run}",
+			AllowedScopes: orgProjWS,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrOutcome,
+					Description:   "Terminal run outcome.",
+					Kind:          DimensionEnum,
+					AllowedValues: RunOutcomes,
+					Required:      true,
+				},
+				{
+					Key:           AttrOperation,
+					Description:   "Run operation type.",
+					Kind:          DimensionEnum,
+					AllowedValues: RunOperations,
+					Required:      true,
+				},
+			},
+			Collector:    "runs",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (run read permission).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricRunDuration,
+			Description:   "Distribution of HCP Terraform run phase durations computed from ordered source timestamps.",
+			Kind:          KindHistogram,
+			Unit:          "s",
+			AllowedScopes: orgOnly,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrPhase,
+					Description:   "Measured run phase.",
+					Kind:          DimensionEnum,
+					AllowedValues: DurationPhases,
+					Required:      true,
+				},
+				{
+					Key:           AttrOutcome,
+					Description:   "Terminal run outcome.",
+					Kind:          DimensionEnum,
+					AllowedValues: DurationOutcomes,
+					Required:      true,
+				},
+			},
+			Buckets:      DefaultRunDurationBuckets,
+			Collector:    "runs",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (computed only from ordered source timestamps; organization scope).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricAssessmentCount,
+			Description:   "Number of visible HCP Terraform workspaces by health assessment result.",
+			Kind:          KindGauge,
+			Unit:          "{workspace}",
+			AllowedScopes: orgProjWS,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrResult,
+					Description:   "Health assessment classification.",
+					Kind:          DimensionEnum,
+					AllowedValues: AssessmentResults,
+					Required:      true,
+				},
+			},
+			Collector:    "assessments",
+			Default:      DefaultEnabled,
+			Availability: "Standard or Premium with health assessments enabled (workspace read permission).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricAgentCount,
+			Description:   "Number of HCP Terraform agents by pool identifier and reported status.",
+			Kind:          KindGauge,
+			Unit:          "{agent}",
+			AllowedScopes: orgOnly,
+			Dimensions: []DimensionSpec{
+				{
+					Key:              AttrPool,
+					Description:      "Agent pool identifier.",
+					Kind:             DimensionBoundedEntity,
+					CardinalityClass: CardinalityAgentPool,
+					Required:         true,
+				},
+				{
+					Key:           AttrStatus,
+					Description:   "Reported agent status.",
+					Kind:          DimensionEnum,
+					AllowedValues: AgentStatuses,
+					Required:      true,
+				},
+			},
+			Collector:    "agents",
+			Default:      DefaultEnabled,
+			Availability: "Plan-dependent agent allowance (agent pool read permission).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricPolicyCount,
+			Description:   "Number of HCP Terraform policy checks by enforcement level and outcome.",
+			Kind:          KindGauge,
+			Unit:          "{check}",
+			AllowedScopes: orgProjWS,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrEnforcement,
+					Description:   "Policy enforcement level.",
+					Kind:          DimensionEnum,
+					AllowedValues: PolicyEnforcements,
+					Required:      true,
+				},
+				{
+					Key:           AttrResult,
+					Description:   "Policy evaluation result.",
+					Kind:          DimensionEnum,
+					AllowedValues: PolicyResults,
+					Required:      true,
+				},
+			},
+			Collector:    "policy",
+			Default:      DefaultOptIn,
+			Availability: "Free (limited), Standard or Premium (run read permission).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricTokenCount,
+			Description:   "Number of visible team tokens grouped by UTC expiry band without token identifiers.",
+			Kind:          KindGauge,
+			Unit:          "{token}",
+			AllowedScopes: orgOnly,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrExpiryBand,
+					Description:   "UTC expiry horizon band.",
+					Kind:          DimensionEnum,
+					AllowedValues: TokenExpiryBands,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      DefaultOptIn,
+			Availability: "Organization token or explicit team token read grant.",
+			Sensitivity:  SensitivityMedium,
+		},
+		{
+			Name:          MetricCostDelta,
+			Description:   "Aggregate monthly cost estimate delta when cost estimation is enabled and currency is known.",
+			Kind:          KindGauge,
+			Unit:          "{currency}",
+			AllowedScopes: orgProjWS,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrCurrency,
+					Description:   "ISO-4217 currency code.",
+					Kind:          DimensionEnum,
+					AllowedValues: KnownCurrencies,
+					Required:      true,
+				},
+			},
+			Collector:    "cost",
+			Default:      DefaultOptIn,
+			Availability: "Standard or Premium with cost estimation enabled (run read permission).",
+			Sensitivity:  SensitivityMedium,
+		},
+		{
+			Name:          MetricCollectionAge,
+			Description:   "Elapsed seconds since the last complete successful collection for a collector.",
+			Kind:          KindGauge,
+			Unit:          "s",
+			AllowedScopes: orgOnly,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrCollector,
+					Description:   "Collector stream name.",
+					Kind:          DimensionEnum,
+					AllowedValues: CollectorNames,
+					Required:      true,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricCollectionLastSuccess,
+			Description:   "Unix timestamp in seconds of the last complete successful collection for a collector.",
+			Kind:          KindGauge,
+			Unit:          "s",
+			AllowedScopes: orgOnly,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrCollector,
+					Description:   "Collector stream name.",
+					Kind:          DimensionEnum,
+					AllowedValues: CollectorNames,
+					Required:      true,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricCollectionStatus,
+			Description:   "Collector coverage state indicator (1 for the active state, 0 otherwise).",
+			Kind:          KindGauge,
+			Unit:          "{collector}",
+			AllowedScopes: orgOnly,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrCollector,
+					Description:   "Collector stream name.",
+					Kind:          DimensionEnum,
+					AllowedValues: CollectorNames,
+					Required:      true,
+				},
+				{
+					Key:           AttrCoverage,
+					Description:   "Collector visibility and freshness state.",
+					Kind:          DimensionEnum,
+					AllowedValues: CoverageStates,
+					Required:      true,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricRequestCount,
+			Description:   "Cumulative count of upstream HTTP requests by bounded route template and status class.",
+			Kind:          KindCounter,
+			Unit:          "{request}",
+			AllowedScopes: globalOrOrg,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrRouteTemplate,
+					Description:   "Bounded upstream API route template (never a raw URL).",
+					Kind:          DimensionEnum,
+					AllowedValues: RouteTemplates,
+					Required:      true,
+				},
+				{
+					Key:           AttrStatusClass,
+					Description:   "Bounded HTTP response status class or transport outcome.",
+					Kind:          DimensionEnum,
+					AllowedValues: StatusClasses,
+					Required:      true,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricExportDropped,
+			Description:   "Cumulative count of telemetry records dropped or parked during export.",
+			Kind:          KindCounter,
+			Unit:          "{record}",
+			AllowedScopes: globalOrOrg,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrSignal,
+					Description:   "Affected OpenTelemetry signal.",
+					Kind:          DimensionEnum,
+					AllowedValues: ExportSignals,
+					Required:      true,
+				},
+				{
+					Key:           AttrReason,
+					Description:   "Bounded drop or rejection reason.",
+					Kind:          DimensionEnum,
+					AllowedValues: DropReasons,
+					Required:      true,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricCardinalityExcluded,
+			Description:   "Number of visible entities omitted from entity-scoped series due to the configured cardinality limit while preserved in higher rollups.",
+			Kind:          KindGauge,
+			Unit:          "{entity}",
+			AllowedScopes: orgOnly,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrEntityType,
+					Description:   "Bounded entity category subject to admission.",
+					Kind:          DimensionEnum,
+					AllowedValues: EntityTypes,
+					Required:      true,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel.",
+			Sensitivity:  SensitivityLow,
+		},
+	}
+}

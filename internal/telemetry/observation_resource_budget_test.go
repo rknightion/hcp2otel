@@ -1,0 +1,377 @@
+package telemetry_test
+
+import (
+	"errors"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+)
+
+func TestResourceIdentity(t *testing.T) {
+	uuidV4Pattern := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+	r1, err := telemetry.NewResource("", "")
+	if err != nil {
+		t.Fatalf("NewResource default: %v", err)
+	}
+	r2, err := telemetry.NewResource("1.2.3", "")
+	if err != nil {
+		t.Fatalf("NewResource versioned: %v", err)
+	}
+
+	if r1.ServiceName != "hcp2otel" || r1.ServiceVersion != "dev" {
+		t.Fatalf("unexpected default resource: %+v", r1)
+	}
+	if !uuidV4Pattern.MatchString(r1.ServiceInstanceID) {
+		t.Fatalf("service.instance.id %q is not a valid UUID v4", r1.ServiceInstanceID)
+	}
+	if r1.ServiceInstanceID == r2.ServiceInstanceID {
+		t.Fatal("expected distinct service.instance.id values across instances")
+	}
+	if r2.ServiceVersion != "1.2.3" {
+		t.Fatalf("expected version 1.2.3, got %q", r2.ServiceVersion)
+	}
+
+	attrs := r2.Attributes()
+	wantKeys := []string{telemetry.AttrServiceInstanceID, telemetry.AttrServiceName, telemetry.AttrServiceVersion}
+	if len(attrs) != 3 {
+		t.Fatalf("expected 3 resource attributes, got %d", len(attrs))
+	}
+	for i, k := range wantKeys {
+		if attrs[i].Key != k {
+			t.Fatalf("resource attr[%d].Key = %q, want %q", i, attrs[i].Key, k)
+		}
+	}
+
+	promLabels, err := r2.PrometheusLabels()
+	if err != nil {
+		t.Fatalf("PrometheusLabels: %v", err)
+	}
+	if promLabels[1].Key != "service_name" || promLabels[1].Value != "hcp2otel" {
+		t.Fatalf("unexpected Prometheus resource label: %+v", promLabels[1])
+	}
+
+	bad := telemetry.Resource{ServiceName: "other", ServiceVersion: "1.0.0", ServiceInstanceID: "inst-1"}
+	if err := bad.Validate(); !errors.Is(err, telemetry.ErrInvalidResource) {
+		t.Fatalf("expected ErrInvalidResource for wrong service.name, got %v", err)
+	}
+}
+
+func TestObservationValidationAndForbiddenAttributes(t *testing.T) {
+	cat := telemetry.DefaultCatalogue()
+
+	// Forbidden keys must be rejected regardless of dot/underscore/casing format.
+	forbiddenKeys := []string{
+		"run_id",
+		"run.id",
+		"hcp.terraform.run.id",
+		"RUN_ID",
+		"actor_id",
+		"actor.id",
+		"user_id",
+		"email",
+		"user.email",
+		"ip_address",
+		"url",
+		"http.url",
+		"description",
+		"tags",
+		"workspace_tags",
+		"token_id",
+		"token_name",
+		"secret",
+		"authorization",
+		"raw_payload",
+		"console_log",
+	}
+	for _, key := range forbiddenKeys {
+		obs := telemetry.NewGauge(
+			telemetry.MetricResourceCount,
+			telemetry.ScopeOrganization,
+			"org-1",
+			10,
+			telemetry.Attribute{Key: key, Value: "synthetic"},
+		)
+		if err := cat.ValidateObservation(obs); !errors.Is(err, telemetry.ErrForbiddenAttribute) {
+			t.Errorf("ValidateObservation with forbidden key %q: error = %v, want ErrForbiddenAttribute", key, err)
+		}
+	}
+
+	// Scope / entity ID mismatches.
+	scopeCases := []struct {
+		name string
+		obs  telemetry.Observation
+		want error
+	}{
+		{
+			name: "org scope missing org id",
+			obs:  telemetry.NewGauge(telemetry.MetricResourceCount, telemetry.ScopeOrganization, "", 5),
+			want: telemetry.ErrInvalidScope,
+		},
+		{
+			name: "org scope with workspace id",
+			obs:  telemetry.NewGauge(telemetry.MetricResourceCount, telemetry.ScopeOrganization, "org-1", 5).WithWorkspace("ws-1"),
+			want: telemetry.ErrInvalidScope,
+		},
+		{
+			name: "project scope missing project id",
+			obs:  telemetry.NewGauge(telemetry.MetricResourceCount, telemetry.ScopeProject, "org-1", 5),
+			want: telemetry.ErrInvalidScope,
+		},
+		{
+			name: "workspace scope missing workspace id",
+			obs:  telemetry.NewGauge(telemetry.MetricResourceCount, telemetry.ScopeWorkspace, "org-1", 5),
+			want: telemetry.ErrInvalidScope,
+		},
+		{
+			name: "global scope with org id",
+			obs: telemetry.NewCounter(
+				telemetry.MetricExportDropped,
+				telemetry.ScopeGlobal,
+				"org-1",
+				1,
+				telemetry.Attribute{Key: telemetry.AttrSignal, Value: "metrics"},
+				telemetry.Attribute{Key: telemetry.AttrReason, Value: "timeout"},
+			),
+			want: telemetry.ErrInvalidScope,
+		},
+		{
+			name: "histogram disallowed at project scope",
+			obs: func() telemetry.Observation {
+				h, _ := telemetry.NewHistogramValue(telemetry.DefaultRunDurationBuckets, 10)
+				return telemetry.NewHistogram(
+					telemetry.MetricRunDuration,
+					telemetry.ScopeProject,
+					"org-1",
+					h,
+					telemetry.Attribute{Key: telemetry.AttrPhase, Value: "plan"},
+					telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+				).WithProject("prj-1")
+			}(),
+			want: telemetry.ErrInvalidScope,
+		},
+		{
+			name: "missing required attribute",
+			obs: telemetry.NewGauge(
+				telemetry.MetricWorkspaceCount,
+				telemetry.ScopeOrganization,
+				"org-1",
+				5,
+				telemetry.Attribute{Key: telemetry.AttrExecutionMode, Value: "remote"},
+			),
+			want: telemetry.ErrMissingAttribute,
+		},
+		{
+			name: "invalid enum value",
+			obs: telemetry.NewGauge(
+				telemetry.MetricTokenCount,
+				telemetry.ScopeOrganization,
+				"org-1",
+				2,
+				telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "999d"},
+			),
+			want: telemetry.ErrInvalidDimensionValue,
+		},
+		{
+			name: "undeclared attribute",
+			obs: telemetry.NewGauge(
+				telemetry.MetricResourceCount,
+				telemetry.ScopeOrganization,
+				"org-1",
+				2,
+				telemetry.Attribute{Key: "arbitrary_dimension", Value: "val"},
+			),
+			want: telemetry.ErrUnknownAttribute,
+		},
+		{
+			name: "structural attribute smuggled in Attributes",
+			obs: telemetry.NewGauge(
+				telemetry.MetricResourceCount,
+				telemetry.ScopeOrganization,
+				"org-1",
+				2,
+				telemetry.Attribute{Key: telemetry.AttrScope, Value: "organization"},
+			),
+			want: telemetry.ErrUnknownAttribute,
+		},
+		{
+			name: "URL value in bounded entity attribute",
+			obs: telemetry.NewGauge(
+				telemetry.MetricAgentCount,
+				telemetry.ScopeOrganization,
+				"org-1",
+				1,
+				telemetry.Attribute{Key: telemetry.AttrPool, Value: "https://evil.example/pool"},
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: "idle"},
+			),
+			want: telemetry.ErrInvalidDimensionValue,
+		},
+		{
+			name: "email value in bounded entity attribute",
+			obs: telemetry.NewGauge(
+				telemetry.MetricAgentCount,
+				telemetry.ScopeOrganization,
+				"org-1",
+				1,
+				telemetry.Attribute{Key: telemetry.AttrPool, Value: "person@example.invalid"},
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: "idle"},
+			),
+			want: telemetry.ErrInvalidDimensionValue,
+		},
+		{
+			name: "overlong bounded entity attribute",
+			obs: telemetry.NewGauge(
+				telemetry.MetricAgentCount,
+				telemetry.ScopeOrganization,
+				"org-1",
+				1,
+				telemetry.Attribute{Key: telemetry.AttrPool, Value: strings.Repeat("a", 129)},
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: "idle"},
+			),
+			want: telemetry.ErrInvalidDimensionValue,
+		},
+		{
+			name: "NaN gauge value",
+			obs:  telemetry.NewGauge(telemetry.MetricResourceCount, telemetry.ScopeOrganization, "org-1", math.NaN()),
+			want: telemetry.ErrInvalidValue,
+		},
+		{
+			name: "negative counter value",
+			obs: telemetry.NewCounter(
+				telemetry.MetricRequestCount,
+				telemetry.ScopeGlobal,
+				"",
+				-1,
+				telemetry.Attribute{Key: telemetry.AttrRouteTemplate, Value: "organizations_runs"},
+				telemetry.Attribute{Key: telemetry.AttrStatusClass, Value: "2xx"},
+			),
+			want: telemetry.ErrInvalidValue,
+		},
+		{
+			name: "histogram bucket sum mismatch",
+			obs: telemetry.Observation{
+				Instrument:     telemetry.MetricRunDuration,
+				Scope:          telemetry.ScopeOrganization,
+				OrganizationID: "org-1",
+				Attributes: []telemetry.Attribute{
+					{Key: telemetry.AttrPhase, Value: "queue"},
+					{Key: telemetry.AttrOutcome, Value: "applied"},
+				},
+				Histogram: &telemetry.HistogramValue{
+					Count:        5,
+					Sum:          10,
+					BucketCounts: make([]uint64, len(telemetry.DefaultRunDurationBuckets)+1),
+				},
+			},
+			want: telemetry.ErrInvalidValue,
+		},
+	}
+
+	for _, tc := range scopeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := cat.ValidateObservation(tc.obs)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("ValidateObservation(%s) = %v, want %v", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDimensionNormalizeAndHistogramCumulative(t *testing.T) {
+	cat := telemetry.DefaultCatalogue()
+	inst, ok := cat.Lookup(telemetry.MetricTokenCount)
+	if !ok {
+		t.Fatal("missing token.count")
+	}
+	dim := inst.Dimensions[0]
+	if got := dim.Normalize("0-7d"); got != "0-7d" {
+		t.Errorf("Normalize(0-7d) = %q, want 0-7d", got)
+	}
+	if got := dim.Normalize("unrecognized-band"); got != telemetry.ValueUnknown {
+		t.Errorf("Normalize(unrecognized) = %q, want unknown", got)
+	}
+	if got := dim.Normalize(""); got != telemetry.ValueUnknown {
+		t.Errorf("Normalize(empty) = %q, want unknown", got)
+	}
+
+	buckets := []float64{1, 10, 60}
+	h, err := telemetry.NewHistogramValue(buckets, 0.5, 1.0, 15.0, 120.0)
+	if err != nil {
+		t.Fatalf("NewHistogramValue: %v", err)
+	}
+	if h.Count != 4 || h.Sum != 136.5 {
+		t.Fatalf("unexpected count/sum: %+v", h)
+	}
+	if want := []uint64{2, 0, 1, 1}; !slices.Equal(h.BucketCounts, want) {
+		t.Fatalf("BucketCounts = %v, want %v", h.BucketCounts, want)
+	}
+	if want := []uint64{2, 2, 3, 4}; !slices.Equal(h.CumulativeCounts(), want) {
+		t.Fatalf("CumulativeCounts = %v, want %v", h.CumulativeCounts(), want)
+	}
+	if err := h.Observe(buckets, -1); !errors.Is(err, telemetry.ErrInvalidValue) {
+		t.Fatalf("negative histogram sample error = %v, want ErrInvalidValue", err)
+	}
+}
+
+func TestSeriesBudgetAccounting(t *testing.T) {
+	cat := telemetry.DefaultCatalogue()
+
+	defProfile := telemetry.DefaultBudgetProfile()
+	defReport, err := cat.EstimateSeries(defProfile)
+	if err != nil {
+		t.Fatalf("EstimateSeries(default): %v", err)
+	}
+
+	// Verify histogram budget explicitly accounts for all buckets +Inf + _sum + _count.
+	var foundHist bool
+	for _, ib := range defReport.Instruments {
+		if ib.Instrument == telemetry.MetricRunDuration {
+			foundHist = true
+			wantPerPoint := len(telemetry.DefaultRunDurationBuckets) + 3
+			if ib.SeriesPerPoint != wantPerPoint {
+				t.Fatalf("run.duration SeriesPerPoint = %d, want %d", ib.SeriesPerPoint, wantPerPoint)
+			}
+			wantOrg := len(telemetry.DurationPhases) * len(telemetry.DurationOutcomes) * wantPerPoint
+			if ib.OrgScopeSeries != wantOrg || ib.WorkspaceScopeSeries != 0 || ib.TotalSeries != wantOrg {
+				t.Fatalf("run.duration budget = %+v, want org=%d ws=0", ib, wantOrg)
+			}
+		}
+	}
+	if !foundHist {
+		t.Fatal("run.duration missing from default series budget report")
+	}
+
+	// With WorkspaceLimit=0, workspace-scoped series drop to 0 while org/project series remain.
+	zeroWS := defProfile
+	zeroWS.WorkspaceLimit = 0
+	zeroReport, err := cat.EstimateSeries(zeroWS)
+	if err != nil {
+		t.Fatalf("EstimateSeries(zeroWS): %v", err)
+	}
+	for _, ib := range zeroReport.Instruments {
+		if ib.WorkspaceScopeSeries != 0 {
+			t.Fatalf("%s WorkspaceScopeSeries = %d, want 0", ib.Instrument, ib.WorkspaceScopeSeries)
+		}
+	}
+	if zeroReport.TotalSeries >= defReport.TotalSeries {
+		t.Fatalf("expected WorkspaceLimit=0 total (%d) < default total (%d)", zeroReport.TotalSeries, defReport.TotalSeries)
+	}
+
+	// Including opt-in collectors adds policy, token and cost instruments.
+	optIn := defProfile
+	optIn.IncludeOptIn = true
+	optInReport, err := cat.EstimateSeries(optIn)
+	if err != nil {
+		t.Fatalf("EstimateSeries(optIn): %v", err)
+	}
+	if len(optInReport.Instruments) != len(cat.Instruments()) {
+		t.Fatalf("opt-in report has %d instruments, want %d", len(optInReport.Instruments), len(cat.Instruments()))
+	}
+	if optInReport.TotalSeries <= defReport.TotalSeries {
+		t.Fatalf("expected opt-in total (%d) > default total (%d)", optInReport.TotalSeries, defReport.TotalSeries)
+	}
+}
