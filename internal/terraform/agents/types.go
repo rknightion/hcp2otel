@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/rknightion/hcp2otel/internal/config"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
@@ -14,6 +15,11 @@ const (
 	// DefaultOfflineThreshold is the maximum elapsed duration since last-ping-at
 	// before an agent reporting idle or busy is treated as stale/offline.
 	DefaultOfflineThreshold = 5 * time.Minute
+
+	// DefaultInventoryMaxAge is the maximum age of an inventory snapshot before
+	// joined workspace counts, queued runs, and saturation are treated as stale
+	// (3 inventory intervals, matching snapshot.Store expiry).
+	DefaultInventoryMaxAge = time.Duration(snapshot.DefaultStaleMultiplier) * config.DefaultInventoryInterval
 
 	// MetricPoolQueuedRuns counts queued/pending agent-mode workspace runs per pool.
 	MetricPoolQueuedRuns = "hcp.terraform.agent.pool.queued_runs"
@@ -145,6 +151,11 @@ type Config struct {
 	// OfflineThreshold is the maximum age of last-ping-at before an agent is
 	// classified as stale/offline (defaults to DefaultOfflineThreshold = 5m).
 	OfflineThreshold time.Duration
+	// InventoryMaxAge is the maximum age of an inventory snapshot
+	// (collectedAt - inv.CollectedAt) before inventory-derived workspace counts,
+	// queued work, and saturation are treated as stale and omitted (defaults to
+	// DefaultInventoryMaxAge = 15m).
+	InventoryMaxAge time.Duration
 	// CapabilityRecheckInterval sets the default denied-read suspension interval on Job (defaults to 1h).
 	CapabilityRecheckInterval time.Duration
 	// PageSize optionally sets page[size] (1..100) on paginated list queries.
@@ -310,6 +321,7 @@ type OrgAgentSnapshot struct {
 	Pools                  map[string]PoolSnapshot
 	DuplicateAgentsSkipped int
 	PartialPools           []string
+	InventoryStale         bool
 }
 
 // Clone returns a deep copy of o.

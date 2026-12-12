@@ -447,6 +447,7 @@ func TestEmptyPoolExplicitZeroVsDeniedPoolCoveragePartial(t *testing.T) {
 		snapshots: map[string]inventory.OrgInventory{
 			"org-vis": {
 				OrganizationID:    "org-vis-01",
+				CollectedAt:       now,
 				ExplorerAvailable: true,
 				Workspaces: map[string]inventory.WorkspaceRecord{
 					"ws-1": {ID: "ws-1", ExecutionMode: "agent", AgentPoolID: "apool-empty", CurrentRunStatus: "queued"},
@@ -599,6 +600,7 @@ func TestSharedPoolsDeduplicationAndUnknownLimits(t *testing.T) {
 		snapshots: map[string]inventory.OrgInventory{
 			"org-shared": {
 				OrganizationID:    "org-shared-01",
+				CollectedAt:       now,
 				ExplorerAvailable: true,
 				Workspaces: map[string]inventory.WorkspaceRecord{
 					"ws-1":      {ID: "ws-1", ExecutionMode: "agent", AgentPoolID: "apool-shared", CurrentRunStatus: "queued"},
@@ -709,6 +711,7 @@ func TestExplorerDeniedOmitsUnknownQueuedWorkAndQueuedProviderOverride(t *testin
 		snapshots: map[string]inventory.OrgInventory{
 			"org-q": {
 				OrganizationID:    "org-q-01",
+				CollectedAt:       now,
 				ExplorerAvailable: false,
 				Workspaces: map[string]inventory.WorkspaceRecord{
 					"ws-1": {ID: "ws-1", ExecutionMode: "agent", AgentPoolID: "apool-1", CurrentRunID: "run-123", CurrentRunStatus: ""},
@@ -1032,5 +1035,230 @@ func TestSingleDeniedPoolDisappearedPoolTransientFailureAndDefaultCatalogue(t *t
 		telemetry.Attribute{Key: telemetry.AttrCoverage, Value: "unavailable"},
 	); got != 1 {
 		t.Fatalf("expected unavailable coverage on transient 500, got %v", got)
+	}
+}
+
+func TestExplorerAvailableOmitsMissingWorkspaceRunStatus(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	srv := newScriptedJSONAPIServer(t, map[string]scriptedRouteResponse{
+		"/api/v2/organizations/org-exp-partial/agent-pools": {
+			status: http.StatusOK,
+			body: map[string]any{
+				"data": []map[string]any{
+					{"id": "apool-1", "type": "agent-pools", "attributes": map[string]any{"name": "pool-1"}},
+				},
+			},
+		},
+		"/api/v2/agent-pools/apool-1/agents": {
+			status: http.StatusOK,
+			body: map[string]any{
+				"data": []map[string]any{
+					{"id": "ag-1", "type": "agents", "attributes": map[string]any{"name": "a1", "status": "busy", "last-ping-at": "2026-12-12T11:59:50Z"}},
+				},
+			},
+		},
+	})
+	defer srv.Close()
+
+	cat := mustExtendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Explorer succeeded at org level (ExplorerAvailable: true), yet omitted ws-missing
+	// so ws-missing has CurrentRunID from workspace relationship and empty CurrentRunStatus.
+	inv := staticInventoryProvider{
+		snapshots: map[string]inventory.OrgInventory{
+			"org-exp-partial": {
+				OrganizationID:    "org-exp-partial-01",
+				CollectedAt:       now,
+				ExplorerAvailable: true,
+				Workspaces: map[string]inventory.WorkspaceRecord{
+					"ws-known":   {ID: "ws-known", ExecutionMode: "agent", AgentPoolID: "apool-1", CurrentRunID: "run-1", CurrentRunStatus: "applied"},
+					"ws-missing": {ID: "ws-missing", ExecutionMode: "agent", AgentPoolID: "apool-1", CurrentRunID: "run-2", CurrentRunStatus: ""},
+				},
+			},
+		},
+	}
+
+	coll, err := agents.NewCollector(agents.Config{
+		Writer:    store,
+		Catalogue: cat,
+		Inventory: inv,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "org-exp-partial", ID: "org-exp-partial-01", APIURL: srv.URL}
+	client := newTestClient(t, srv.URL, org.EffectiveName(), clk)
+
+	snap, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	p := snap.Pools["apool-1"]
+	if p.QueuedWorkKnown {
+		t.Fatalf("expected QueuedWorkKnown = false when workspace has non-empty CurrentRunID and empty CurrentRunStatus, got %+v", p)
+	}
+	if p.Saturation != nil {
+		t.Fatalf("expected Saturation = nil when queue status is unknown, got %v", *p.Saturation)
+	}
+
+	rv := store.ReadAt(now)
+	poolAttr := telemetry.Attribute{Key: telemetry.AttrPool, Value: "apool-1"}
+	if got := mustGaugeValue(t, rv.Gauges, agents.MetricPoolWorkspaces, poolAttr); got != 2 {
+		t.Fatalf("workspaces = %v, want 2", got)
+	}
+	assertNoGauge(t, rv.Gauges, agents.MetricPoolQueuedRuns, poolAttr)
+	assertNoGauge(t, rv.Gauges, agents.MetricPoolSaturation, poolAttr)
+}
+
+func TestStaleInventoryOmitsDemandAndDegradesCoverage(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		switch r.URL.Path {
+		case "/api/v2/organizations/org-stale/agent-pools":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "apool-1", "type": "agent-pools", "attributes": map[string]any{"name": "pool-1"}},
+				},
+			})
+		case "/api/v2/agent-pools/apool-1/agents":
+			pingAt := clk.Now().UTC().Add(-15 * time.Second).Format(time.RFC3339)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "ag-1", "type": "agents", "attributes": map[string]any{"name": "a1", "status": "busy", "last-ping-at": pingAt}},
+					{"id": "ag-2", "type": "agents", "attributes": map[string]any{"name": "a2", "status": "idle", "last-ping-at": pingAt}},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cat := mustExtendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Inventory collected at 12:00:00Z and never refreshed.
+	inv := staticInventoryProvider{
+		snapshots: map[string]inventory.OrgInventory{
+			"org-stale": {
+				OrganizationID:    "org-stale-01",
+				CollectedAt:       start,
+				ExplorerAvailable: true,
+				Workspaces: map[string]inventory.WorkspaceRecord{
+					"ws-1": {ID: "ws-1", ExecutionMode: "agent", AgentPoolID: "apool-1", CurrentRunID: "run-1", CurrentRunStatus: "queued"},
+					"ws-2": {ID: "ws-2", ExecutionMode: "agent", AgentPoolID: "apool-1", CurrentRunID: "run-2", CurrentRunStatus: "planning"},
+				},
+			},
+		},
+	}
+
+	coll, err := agents.NewCollector(agents.Config{
+		Writer:          store,
+		Catalogue:       cat,
+		Inventory:       inv,
+		InventoryMaxAge: 15 * time.Minute,
+		Clock:           clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "org-stale", ID: "org-stale-01", APIURL: srv.URL}
+	client := newTestClient(t, srv.URL, org.EffectiveName(), clk)
+	poolAttr := telemetry.Attribute{Key: telemetry.AttrPool, Value: "apool-1"}
+
+	// Run 1 at 12:00:00Z: inventory is fresh -> demand and saturation are published, CoverageHealthy.
+	snap1, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect(fresh): %v", err)
+	}
+	if snap1.InventoryStale || snap1.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("fresh collect: InventoryStale=%v Coverage=%q, want false/healthy", snap1.InventoryStale, snap1.Coverage)
+	}
+	rv1 := store.ReadAt(clk.Now())
+	if got := mustGaugeValue(t, rv1.Gauges, agents.MetricPoolWorkspaces, poolAttr); got != 2 {
+		t.Fatalf("fresh workspaces = %v, want 2", got)
+	}
+	if got := mustGaugeValue(t, rv1.Gauges, agents.MetricPoolQueuedRuns, poolAttr); got != 1 {
+		t.Fatalf("fresh queued_runs = %v, want 1", got)
+	}
+	if got := mustGaugeValue(t, rv1.Gauges, agents.MetricPoolSaturation, poolAttr); got != 1.0 {
+		t.Fatalf("fresh saturation = %v, want 1.0", got)
+	}
+
+	// Advance clock 16m (past 15m InventoryMaxAge) while agent endpoints keep succeeding.
+	clk.Advance(16 * time.Minute)
+	snap2, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect(stale inventory): %v", err)
+	}
+	if !snap2.InventoryStale || snap2.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("stale collect: InventoryStale=%v Coverage=%q, want true/partial", snap2.InventoryStale, snap2.Coverage)
+	}
+	p2 := snap2.Pools["apool-1"]
+	if p2.WorkspacesKnown || p2.QueuedWorkKnown || p2.Saturation != nil {
+		t.Fatalf("expected stale inventory demand to be omitted, got %+v", p2)
+	}
+
+	rv2 := store.ReadAt(clk.Now())
+	assertNoGauge(t, rv2.Gauges, agents.MetricPoolWorkspaces, poolAttr)
+	assertNoGauge(t, rv2.Gauges, agents.MetricPoolQueuedRuns, poolAttr)
+	assertNoGauge(t, rv2.Gauges, agents.MetricPoolSaturation, poolAttr)
+	// Agent pool gauges remain fresh and coverage degrades to partial.
+	if got := mustGaugeValue(t, rv2.Gauges, agents.MetricPoolIdleCapacity, poolAttr); got != 1 {
+		t.Fatalf("stale-inv idle_capacity = %v, want 1", got)
+	}
+	if got := mustGaugeValue(t, rv2.Gauges, telemetry.MetricCollectionStatus,
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "agents"},
+		telemetry.Attribute{Key: telemetry.AttrCoverage, Value: "partial"},
+	); got != 1 {
+		t.Fatalf("expected partial coverage when inventory is stale, got %v", got)
+	}
+
+	// Zero CollectedAt on inventory must also be treated as stale.
+	invZero := staticInventoryProvider{
+		snapshots: map[string]inventory.OrgInventory{
+			"org-stale": {
+				OrganizationID:    "org-stale-01",
+				ExplorerAvailable: true,
+				Workspaces: map[string]inventory.WorkspaceRecord{
+					"ws-1": {ID: "ws-1", ExecutionMode: "agent", AgentPoolID: "apool-1", CurrentRunID: "run-1", CurrentRunStatus: "queued"},
+				},
+			},
+		},
+	}
+	collZero, err := agents.NewCollector(agents.Config{
+		Writer:    store,
+		Catalogue: cat,
+		Inventory: invZero,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector(zero): %v", err)
+	}
+	snapZero, err := collZero.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect(zero CollectedAt): %v", err)
+	}
+	if !snapZero.InventoryStale || snapZero.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("zero CollectedAt: InventoryStale=%v Coverage=%q, want true/partial", snapZero.InventoryStale, snapZero.Coverage)
+	}
+	if snapZero.Pools["apool-1"].WorkspacesKnown || snapZero.Pools["apool-1"].QueuedWorkKnown {
+		t.Fatalf("expected zero CollectedAt inventory demand to be omitted: %+v", snapZero.Pools["apool-1"])
 	}
 }

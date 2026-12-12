@@ -45,6 +45,7 @@ type Collector struct {
 	hasSaturationMetric       bool
 	interval                  time.Duration
 	offlineThreshold          time.Duration
+	inventoryMaxAge           time.Duration
 	capabilityRecheckInterval time.Duration
 	pageSize                  int
 	clock                     func() time.Time
@@ -83,6 +84,10 @@ func NewCollector(cfg Config) (*Collector, error) {
 	if offlineThreshold <= 0 {
 		offlineThreshold = DefaultOfflineThreshold
 	}
+	inventoryMaxAge := cfg.InventoryMaxAge
+	if inventoryMaxAge <= 0 {
+		inventoryMaxAge = DefaultInventoryMaxAge
+	}
 	recheck := cfg.CapabilityRecheckInterval
 	if recheck <= 0 {
 		recheck = scheduler.DefaultCapabilityRecheckInterval
@@ -116,6 +121,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		hasSaturationMetric:       hasSat,
 		interval:                  interval,
 		offlineThreshold:          offlineThreshold,
+		inventoryMaxAge:           inventoryMaxAge,
 		capabilityRecheckInterval: recheck,
 		pageSize:                  cfg.PageSize,
 		clock:                     clk,
@@ -189,6 +195,15 @@ func (c *Collector) CollectAt(
 	effectiveName := org.EffectiveName()
 
 	inv, hasInv := c.lookupInventory(org)
+	invFresh := false
+	invStale := false
+	if hasInv {
+		if inv.CollectedAt.IsZero() || collectedAt.Sub(inv.CollectedAt) > c.inventoryMaxAge {
+			invStale = true
+		} else {
+			invFresh = true
+		}
+	}
 	orgID, err := c.resolveOrgID(ctx, org, client, inv, hasInv)
 	if err != nil {
 		fallbackKey := c.failurePartitionKey(effectiveName, host, org)
@@ -234,10 +249,10 @@ func (c *Collector) CollectAt(
 	}
 
 	queuedOverride, hasQueuedOverride := c.lookupQueuedWork(org)
-	joinWorkspaceData(pools, poolIDs, inv, hasInv, queuedOverride, hasQueuedOverride)
+	joinWorkspaceData(pools, poolIDs, inv, invFresh, queuedOverride, hasQueuedOverride)
 
 	coverage := snapshot.CoverageHealthy
-	if len(partialPools) > 0 {
+	if len(partialPools) > 0 || invStale {
 		coverage = snapshot.CoveragePartial
 	}
 
@@ -277,6 +292,7 @@ func (c *Collector) CollectAt(
 		Pools:                  pools,
 		DuplicateAgentsSkipped: duplicatesSkipped,
 		PartialPools:           partialPools,
+		InventoryStale:         invStale,
 	}
 
 	c.mu.Lock()
@@ -662,7 +678,7 @@ func joinWorkspaceData(
 				wsIDs = append(wsIDs, ws.ID)
 				if isQueuedRunStatus(ws.CurrentRunStatus) {
 					queued++
-				} else if !inv.ExplorerAvailable && ws.CurrentRunID != "" && ws.CurrentRunStatus == "" {
+				} else if ws.CurrentRunID != "" && ws.CurrentRunStatus == "" {
 					unknownRunStatus = true
 				}
 			}
