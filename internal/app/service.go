@@ -420,7 +420,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			Inventory:      invCollector,
 			Catalogue:      cat,
 			WorkspaceLimit: &wsLimit,
-			LogSink:        assessLogSink,
+			EmitOutboxLogs: emitTransitionLogs,
 			Interval:       normCfg.Scheduler.RunDetailsInterval.Std(),
 			OnQueueActivity: func(org config.OrganizationConfig, _ snapshot.PartitionKey) {
 				if pk, ok := rundetailPartitions[org.EffectiveName()]; ok {
