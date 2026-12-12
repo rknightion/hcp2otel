@@ -76,18 +76,40 @@ jobs:
   helm-validate:
     name: Validate Helm chart
     needs: approve
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/helm-validate.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7 # v1.49.0
-    with:
-      chart-path: charts/hcp2otel
-      release-name: hcp2otel
-      kubernetes-versions: "1.26.0 1.32.0"
-      values-glob: charts/hcp2otel/examples/*.yaml
-      schema-locations: "default https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
-      permutations: |
+    steps:
+      - name: Checkout selected release revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.approve.outputs.commit }}
+          persist-credentials: false
 
-        --set webhook.enabled=true --set webhook.ingress.enabled=true --set networkPolicy.enabled=true
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Lint, render, and package Helm chart
+        env:
+          RELEASE_TAG: ${{ needs.approve.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          helm lint --strict charts/hcp2otel
+          for f in charts/hcp2otel/examples/*.yaml; do
+            helm lint --strict charts/hcp2otel -f "$f"
+            helm template hcp2otel charts/hcp2otel -f "$f" > /dev/null
+          done
+          helm template hcp2otel charts/hcp2otel > /dev/null
+          helm template hcp2otel charts/hcp2otel \
+            --set webhook.enabled=true \
+            --set webhook.ingress.enabled=true \
+            --set networkPolicy.enabled=true > /dev/null
+          pkg_dir="${RUNNER_TEMP}/helm-pkg"
+          mkdir -p "$pkg_dir"
+          helm package charts/hcp2otel --version "$version" --app-version "$version" --destination "$pkg_dir"
+          test -f "${pkg_dir}/hcp2otel-${version}.tgz"
 
   binaries:
     name: Release static binaries and SBOMs

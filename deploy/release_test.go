@@ -167,16 +167,30 @@ func TestReleaseVersionConsistency(t *testing.T) {
 		t.Errorf("Chart.yaml appVersion = %q, want manifest version %q", chartMeta.AppVersion, manifestVersion)
 	}
 
+	ciPin := extractReusablePin(t, filepath.Join(root, ".github", "workflows", "ci.yml"), "rknightion/.github/.github/workflows/")
 	docPath := filepath.Join(root, "docs", "release.md")
 	docRaw, err := os.ReadFile(docPath)
 	if err != nil {
 		t.Fatalf("read docs/release.md: %v", err)
 	}
 	docText := string(docRaw)
-	for _, needle := range []string{"cosign", "gh attestation verify", "sha256sum -c", "goreleaser", "helm package"} {
+	for _, needle := range []string{
+		"cosign",
+		"gh attestation verify",
+		"sha256sum -c",
+		"goreleaser",
+		"helm package",
+		"https://github.com/rknightion/.github/.github/workflows/binaries.yml@" + ciPin,
+		"https://github.com/rknightion/.github/.github/workflows/container-publish.yml@" + ciPin,
+		"--certificate-github-workflow-repository",
+		"rknightion/hcp2otel",
+	} {
 		if !strings.Contains(docText, needle) {
 			t.Errorf("docs/release.md missing verification/tooling reference %q", needle)
 		}
+	}
+	if strings.Contains(docText, "rknightion/hcp2otel/.github/workflows/release.yml") {
+		t.Errorf("docs/release.md must verify signatures against the pinned reusable workflow identity, not release.yml")
 	}
 }
 
@@ -524,6 +538,10 @@ func TestReleaseWorkflowsSecurityAndGates(t *testing.T) {
 		if !hasReleaseEnv {
 			t.Errorf("%s must gate behind environment: release", wf.relPath)
 		}
+
+		if wf.relPath == ".github/workflows/release.yml" {
+			assertReleaseHelmValidatePinnedRevision(t, jobs)
+		}
 	}
 
 	if actionlintBin, err := exec.LookPath("actionlint"); err == nil {
@@ -546,6 +564,49 @@ func TestReleaseWorkflowsSecurityAndGates(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("zizmor failed: %v\n%s", err, string(out))
 		}
+	}
+}
+
+func assertReleaseHelmValidatePinnedRevision(t *testing.T, jobs map[string]any) {
+	t.Helper()
+	hv, ok := jobs["helm-validate"].(map[string]any)
+	if !ok {
+		t.Fatalf("release.yml missing helm-validate job")
+	}
+	steps, ok := hv["steps"].([]any)
+	if !ok || len(steps) == 0 {
+		t.Fatalf("release.yml helm-validate must define steps checking out the resolved release commit")
+	}
+	var checkedOutCommit, ranHelmLint, ranHelmTemplate, ranHelmPackage bool
+	for _, rawStep := range steps {
+		stepMap, ok := rawStep.(map[string]any)
+		if !ok {
+			continue
+		}
+		if uses, _ := stepMap["uses"].(string); strings.HasPrefix(uses, "actions/checkout@") {
+			withMap, _ := stepMap["with"].(map[string]any)
+			if ref, _ := withMap["ref"].(string); ref == "${{ needs.approve.outputs.commit }}" {
+				checkedOutCommit = true
+			}
+		}
+		if runScript, _ := stepMap["run"].(string); runScript != "" {
+			if strings.Contains(runScript, "helm lint --strict") {
+				ranHelmLint = true
+			}
+			if strings.Contains(runScript, "helm template") {
+				ranHelmTemplate = true
+			}
+			if strings.Contains(runScript, "helm package") {
+				ranHelmPackage = true
+			}
+		}
+	}
+	if !checkedOutCommit {
+		t.Errorf("release.yml helm-validate must checkout ref: ${{ needs.approve.outputs.commit }}")
+	}
+	if !ranHelmLint || !ranHelmTemplate || !ranHelmPackage {
+		t.Errorf("release.yml helm-validate must run helm lint --strict (%v), helm template (%v), and helm package (%v)",
+			ranHelmLint, ranHelmTemplate, ranHelmPackage)
 	}
 }
 

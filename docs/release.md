@@ -25,20 +25,21 @@ For release tag `v<version>` (for example `v0.1.0`), the release pipeline produc
 - **Software Bills of Materials (SBOMs)**: SPDX (`*.spdx.json`) and CycloneDX (`*.cdx.json`) documents generated with Syft for both binary archives and the container image, attached to the GitHub Release.
 - **SLSA build provenance**: `hcp2otel_<version>_SHA256SUMS.intoto.jsonl` attached to the GitHub Release and GitHub artifact attestations for the binary checksums and multi-arch container image.
 - **Multi-arch container image**: `ghcr.io/rknightion/hcp2otel:<version>` (`linux/amd64` and `linux/arm64`), built from [Dockerfile](../Dockerfile), scanned with Trivy, attested for build provenance, and signed with keyless Cosign.
-- **OCI Helm chart**: `oci://ghcr.io/rknightion/charts/hcp2otel:<version>` and `hcp2otel-<version>.tgz` attached to the GitHub Release, schema-validated with `helm lint` and `kubeconform` against Kubernetes `1.26.0` and `1.32.0`, and signed with keyless Cosign.
+- **OCI Helm chart**: `oci://ghcr.io/rknightion/charts/hcp2otel:<version>` and `hcp2otel-<version>.tgz` attached to the GitHub Release, validated with `helm lint --strict`, `helm template`, and `helm package` against the selected release commit (and checked against Kubernetes API schemas by [deploy/helm_test.go](../deploy/helm_test.go)), and signed with keyless Cosign.
 
 ## Verifying published artifacts
 
-Download the release assets and verify checksums, signatures, and SLSA build provenance before deploying:
+Download the release assets and verify checksums, signatures, and SLSA build provenance before deploying. Signing runs inside the pinned `rknightion/.github` reusable workflows (`binaries.yml` for GoReleaser checksums/archives and `container-publish.yml` for OCI images and Helm charts), so Fulcio certificate identities match those pinned reusable workflow refs paired with repository constraint `rknightion/hcp2otel`:
 
 ```sh
 # 1. Verify archive SHA-256 digests
 sha256sum -c hcp2otel_<version>_SHA256SUMS
 
-# 2. Verify keyless Cosign signature on the checksums file
+# 2. Verify keyless Cosign signature on the checksums file (signed by binaries.yml reusable)
 cosign verify-blob \
-  --certificate-identity "https://github.com/rknightion/hcp2otel/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-identity "https://github.com/rknightion/.github/.github/workflows/binaries.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-github-workflow-repository "rknightion/hcp2otel" \
   --bundle hcp2otel_<version>_SHA256SUMS.sigstore.json \
   hcp2otel_<version>_SHA256SUMS
 
@@ -46,9 +47,9 @@ cosign verify-blob \
 gh attestation verify hcp2otel_<version>_linux_amd64.tar.gz --repo rknightion/hcp2otel
 gh attestation verify oci://ghcr.io/rknightion/hcp2otel@sha256:<digest> --repo rknightion/hcp2otel
 
-# 4. Verify keyless Cosign signature on the OCI container image or Helm chart
+# 4. Verify keyless Cosign signature on the OCI container image or Helm chart (signed by container-publish.yml reusable)
 cosign verify \
-  --certificate-identity-regexp "^https://github\.com/rknightion/\.github/\.github/workflows/container-publish\.yml@" \
+  --certificate-identity "https://github.com/rknightion/.github/.github/workflows/container-publish.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   --certificate-github-workflow-repository "rknightion/hcp2otel" \
   "ghcr.io/rknightion/hcp2otel@sha256:<digest>"
