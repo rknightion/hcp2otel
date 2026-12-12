@@ -108,28 +108,34 @@ func (c *Catalogue) EstimateSeries(profile BudgetProfile) (SeriesBudgetReport, e
 func dimensionCardinality(inst Instrument, profile BudgetProfile) (int, error) {
 	combos := 1
 	for _, d := range inst.Dimensions {
+		var values int
 		switch d.Kind {
 		case DimensionEnum:
 			if len(d.AllowedValues) == 0 {
 				return 0, fmt.Errorf("%w: %s.%s", ErrUnboundedDimension, inst.Name, d.Key)
 			}
-			combos *= len(d.AllowedValues)
+			values = len(d.AllowedValues)
 		case DimensionBoundedEntity:
 			switch d.CardinalityClass {
 			case CardinalityOrg:
-				combos *= profile.Organizations
+				values = profile.Organizations
 			case CardinalityProject:
-				combos *= profile.ProjectsPerOrg
+				values = profile.ProjectsPerOrg
 			case CardinalityWorkspace:
-				combos *= profile.WorkspaceLimit
+				values = profile.WorkspaceLimit
 			case CardinalityAgentPool:
-				combos *= profile.AgentPoolsPerOrg
+				values = profile.AgentPoolsPerOrg
 			default:
 				return 0, fmt.Errorf("%w: %s.%s", ErrUnboundedDimension, inst.Name, d.Key)
 			}
 		default:
 			return 0, fmt.Errorf("%w: %s.%s", ErrUnboundedDimension, inst.Name, d.Key)
 		}
+		if !d.Required {
+			// Optional dimensions may be omitted, adding one absent-label state.
+			values++
+		}
+		combos *= values
 	}
 	return combos, nil
 }

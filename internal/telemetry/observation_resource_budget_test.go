@@ -375,3 +375,89 @@ func TestSeriesBudgetAccounting(t *testing.T) {
 		t.Fatalf("expected opt-in total (%d) > default total (%d)", optInReport.TotalSeries, defReport.TotalSeries)
 	}
 }
+
+func TestSeriesBudgetCountsOmittedOptionalDimensions(t *testing.T) {
+	cat, err := telemetry.NewCatalogue(
+		telemetry.Instrument{
+			Name:          "hcp.test.optional.enum",
+			Description:   "Synthetic gauge with one optional enum dimension.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{item}",
+			AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization},
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           "status",
+					Description:   "Optional status.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: []string{"idle", telemetry.ValueUnknown},
+					Required:      false,
+				},
+			},
+			Collector:    "test",
+			Default:      telemetry.DefaultEnabled,
+			Availability: "Synthetic.",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
+		telemetry.Instrument{
+			Name:          "hcp.test.optional.entity",
+			Description:   "Synthetic gauge with one optional bounded-entity dimension.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{item}",
+			AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization},
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:              "pool",
+					Description:      "Optional agent pool.",
+					Kind:             telemetry.DimensionBoundedEntity,
+					CardinalityClass: telemetry.CardinalityAgentPool,
+					Required:         false,
+				},
+			},
+			Collector:    "test",
+			Default:      telemetry.DefaultEnabled,
+			Availability: "Synthetic.",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewCatalogue: %v", err)
+	}
+
+	// Prove all 3 states (omitted, idle, unknown) are valid observations.
+	for _, obs := range []telemetry.Observation{
+		telemetry.NewGauge("hcp.test.optional.enum", telemetry.ScopeOrganization, "org-1", 1),
+		telemetry.NewGauge("hcp.test.optional.enum", telemetry.ScopeOrganization, "org-1", 1, telemetry.Attribute{Key: "status", Value: "idle"}),
+		telemetry.NewGauge("hcp.test.optional.enum", telemetry.ScopeOrganization, "org-1", 1, telemetry.Attribute{Key: "status", Value: telemetry.ValueUnknown}),
+		telemetry.NewGauge("hcp.test.optional.entity", telemetry.ScopeOrganization, "org-1", 1),
+		telemetry.NewGauge("hcp.test.optional.entity", telemetry.ScopeOrganization, "org-1", 1, telemetry.Attribute{Key: "pool", Value: "apool-1"}),
+	} {
+		if err := cat.ValidateObservation(obs); err != nil {
+			t.Fatalf("ValidateObservation(%s): %v", obs.Instrument, err)
+		}
+	}
+
+	profile := telemetry.BudgetProfile{
+		Organizations:    1,
+		ProjectsPerOrg:   2,
+		WorkspaceLimit:   10,
+		AgentPoolsPerOrg: 5,
+		IncludeOptIn:     true,
+	}
+	report, err := cat.EstimateSeries(profile)
+	if err != nil {
+		t.Fatalf("EstimateSeries: %v", err)
+	}
+
+	got := make(map[string]int, len(report.Instruments))
+	for _, ib := range report.Instruments {
+		got[ib.Instrument] = ib.OrgScopeSeries
+	}
+	// 2 allowed enum values + 1 omitted state = 3.
+	if got["hcp.test.optional.enum"] != 3 {
+		t.Fatalf("optional enum OrgScopeSeries = %d, want 3 (absent, idle, unknown)", got["hcp.test.optional.enum"])
+	}
+	// 5 agent pools + 1 omitted state = 6.
+	if got["hcp.test.optional.entity"] != 6 {
+		t.Fatalf("optional bounded-entity OrgScopeSeries = %d, want 6 (5 pools + absent)", got["hcp.test.optional.entity"])
+	}
+}
