@@ -1,0 +1,1019 @@
+package access
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/scheduler"
+	"github.com/rknightion/hcp2otel/internal/snapshot"
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/transport"
+)
+
+const (
+	productName   = "terraform"
+	collectorName = "tokens"
+)
+
+type orgRuntimeState struct {
+	resolvedOrgID string
+}
+
+// Collector polls visible teams, memberships, safe access grants, and team
+// authentication token expiry windows, publishing organization-scoped gauges
+// to a snapshot.Writer.
+type Collector struct {
+	writer                    snapshot.Writer
+	catalogue                 *telemetry.Catalogue
+	inventory                 inventory.Provider
+	interval                  time.Duration
+	capabilityRecheckInterval time.Duration
+	pageSize                  int
+	clock                     func() time.Time
+
+	expiryBandSpec   telemetry.DimensionSpec
+	hasTeamMetric    bool
+	visibilitySpec   telemetry.DimensionSpec
+	tokenAccessSpec  telemetry.DimensionSpec
+	hasMemberMetric  bool
+	memberTypeSpec   telemetry.DimensionSpec
+	hasGrantMetric   bool
+	grantTypeSpec    telemetry.DimensionSpec
+	hasRevokedMetric bool
+
+	mu       sync.RWMutex
+	orgState map[string]*orgRuntimeState
+}
+
+// NewCollector constructs a validated access and token expiry Collector.
+func NewCollector(cfg Config) (*Collector, error) {
+	if cfg.Writer == nil {
+		return nil, fmt.Errorf("access: snapshot writer must not be nil")
+	}
+
+	cat := cfg.Catalogue
+	if cat == nil {
+		if reader, ok := cfg.Writer.(snapshot.Reader); ok && reader.Catalogue() != nil {
+			cat = reader.Catalogue()
+		} else {
+			var err error
+			cat, err = telemetry.DefaultCatalogue().WithExtra(ExtraInstruments()...)
+			if err != nil {
+				return nil, fmt.Errorf("access: extend default catalogue: %w", err)
+			}
+		}
+	}
+
+	expiryBandSpec, err := lookupDimensionSpec(cat, telemetry.MetricTokenCount, telemetry.AttrExpiryBand)
+	if err != nil {
+		return nil, err
+	}
+
+	interval := cfg.Interval
+	if interval <= 0 {
+		interval = config.DefaultTokensInterval
+	}
+	recheck := cfg.CapabilityRecheckInterval
+	if recheck <= 0 {
+		recheck = scheduler.DefaultCapabilityRecheckInterval
+	}
+	if cfg.PageSize < 0 || cfg.PageSize > 100 {
+		return nil, fmt.Errorf("access: page size must be between 0 and 100, got %d", cfg.PageSize)
+	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = time.Now
+	}
+
+	c := &Collector{
+		writer:                    cfg.Writer,
+		catalogue:                 cat,
+		inventory:                 cfg.Inventory,
+		interval:                  interval,
+		capabilityRecheckInterval: recheck,
+		pageSize:                  cfg.PageSize,
+		clock:                     clk,
+		expiryBandSpec:            expiryBandSpec,
+		orgState:                  make(map[string]*orgRuntimeState),
+	}
+
+	if _, ok := cat.Lookup(MetricTeamCount); ok {
+		visSpec, err := lookupDimensionSpec(cat, MetricTeamCount, AttrVisibility)
+		if err != nil {
+			return nil, err
+		}
+		accSpec, err := lookupDimensionSpec(cat, MetricTeamCount, AttrTokenAccess)
+		if err != nil {
+			return nil, err
+		}
+		c.hasTeamMetric = true
+		c.visibilitySpec = visSpec
+		c.tokenAccessSpec = accSpec
+	}
+	if _, ok := cat.Lookup(MetricMembershipCount); ok {
+		memSpec, err := lookupDimensionSpec(cat, MetricMembershipCount, AttrMemberType)
+		if err != nil {
+			return nil, err
+		}
+		c.hasMemberMetric = true
+		c.memberTypeSpec = memSpec
+	}
+	if _, ok := cat.Lookup(MetricGrantCount); ok {
+		grantSpec, err := lookupDimensionSpec(cat, MetricGrantCount, AttrGrantType)
+		if err != nil {
+			return nil, err
+		}
+		c.hasGrantMetric = true
+		c.grantTypeSpec = grantSpec
+	}
+	if _, ok := cat.Lookup(MetricRevokedTokenCount); ok {
+		c.hasRevokedMetric = true
+	}
+
+	return c, nil
+}
+
+func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
+	inst, ok := cat.Lookup(instrument)
+	if !ok {
+		return telemetry.DimensionSpec{}, fmt.Errorf("access: instrument %q missing from catalogue", instrument)
+	}
+	for _, d := range inst.Dimensions {
+		if d.Key == key {
+			return d, nil
+		}
+	}
+	return telemetry.DimensionSpec{}, fmt.Errorf("access: dimension %q missing from instrument %q", key, instrument)
+}
+
+// Collect performs a complete access, membership, grant, and token expiry scan
+// for org using the collector's configured clock and interval.
+func (c *Collector) Collect(ctx context.Context, org config.OrganizationConfig, client *transport.Client) (OrgAccessSummary, error) {
+	return c.CollectAt(ctx, org, client, c.clock().UTC(), c.interval)
+}
+
+// CollectAt performs a complete access, membership, grant, and token expiry
+// scan for org at collectedAt using the supplied polling interval.
+func (c *Collector) CollectAt(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+	collectedAt time.Time,
+	interval time.Duration,
+) (OrgAccessSummary, error) {
+	if client == nil {
+		return OrgAccessSummary{}, fmt.Errorf("access: transport client must not be nil")
+	}
+	if org.Name == "" {
+		return OrgAccessSummary{}, fmt.Errorf("access: organization name must not be empty")
+	}
+	if collectedAt.IsZero() {
+		collectedAt = c.clock().UTC()
+	} else {
+		collectedAt = collectedAt.UTC()
+	}
+	if interval <= 0 {
+		interval = c.interval
+	}
+
+	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	effectiveName := org.EffectiveName()
+
+	orgID, err := c.resolveOrganizationID(ctx, org, client)
+	if err != nil {
+		safeErr := sanitizeUpstreamError(err)
+		fallbackKey := c.failurePartitionKey(effectiveName, host, org)
+		c.recordFailure(ctx, fallbackKey, interval, collectedAt, safeErr)
+		return OrgAccessSummary{}, safeErr
+	}
+
+	c.mu.Lock()
+	c.ensureOrgStateLocked(effectiveName).resolvedOrgID = orgID
+	c.mu.Unlock()
+
+	partKey := snapshot.PartitionKey{
+		Product:        productName,
+		Host:           host,
+		OrganizationID: orgID,
+		Collector:      collectorName,
+		Scope:          telemetry.ScopeOrganization,
+	}
+
+	teams, err := c.fetchTeams(ctx, org.Name, client)
+	if err != nil {
+		safeErr := sanitizeUpstreamError(err)
+		c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+		return OrgAccessSummary{}, safeErr
+	}
+
+	summary := OrgAccessSummary{
+		OrganizationName:   org.Name,
+		OrganizationID:     orgID,
+		Host:               host,
+		CollectedAt:        collectedAt,
+		VisibleTeams:       len(teams),
+		TeamsByVisibility:  make(map[string]int),
+		MembershipsByType:  make(map[string]int),
+		GrantsByType:       make(map[string]int),
+		ActiveTokensByBand: newBandCounter(),
+	}
+
+	type teamKey struct {
+		visibility  string
+		tokenAccess string
+	}
+	teamCounts := make(map[teamKey]int)
+	var (
+		hasOrgAccessGrants     bool
+		hasTokenMgmtGrants     bool
+		partialGrantVisibility bool
+		seenTokenIDs           = make(map[string]struct{})
+		lastDeniedErr          error
+	)
+
+	for _, tm := range teams {
+		summary.TeamsByVisibility[tm.visibility]++
+		if tm.hasMembershipCount {
+			summary.KnownMemberships += tm.membershipTotal
+			if tm.hasMemberBreakdown {
+				summary.MembershipsByType["user"] += tm.nonServiceUsers
+				summary.MembershipsByType["service_account"] += tm.serviceUsers
+			} else {
+				summary.MembershipsByType[telemetry.ValueUnknown] += tm.membershipTotal
+			}
+		} else {
+			summary.UnknownMembershipTeams++
+		}
+
+		if tm.hasOrgAccess {
+			hasOrgAccessGrants = true
+			summary.GrantsByType["organization_access"] += tm.orgAccessGrants
+		}
+		if tm.hasTokenMgmt {
+			hasTokenMgmtGrants = true
+			if tm.tokenMgmtAllowed {
+				summary.GrantsByType["token_management"]++
+			}
+		}
+		if !tm.hasOrgAccess && !tm.hasTokenMgmt {
+			summary.UnknownGrantTeams++
+		}
+
+		tokens, denied, tokErr := c.fetchTeamTokens(ctx, tm.id, client)
+		if tokErr != nil {
+			safeErr := sanitizeUpstreamError(tokErr)
+			c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+			return OrgAccessSummary{}, safeErr
+		}
+		if denied {
+			summary.InaccessibleTokenTeams++
+			lastDeniedErr = &transport.Error{
+				Class:         transport.ClassDenied,
+				AuthScope:     transport.AuthScopeAPI,
+				RouteTemplate: "team_tokens",
+				PathTemplate:  "/api/v2/teams/{team_id}/authentication-tokens",
+				StatusCode:    http.StatusForbidden,
+				Message:       "team authentication tokens denied or hidden",
+			}
+			teamCounts[teamKey{visibility: tm.visibility, tokenAccess: "denied"}]++
+			continue
+		}
+
+		summary.AccessibleTokenTeams++
+		teamCounts[teamKey{visibility: tm.visibility, tokenAccess: "accessible"}]++
+		for _, tok := range tokens {
+			if _, dup := seenTokenIDs[tok.id]; dup {
+				continue
+			}
+			seenTokenIDs[tok.id] = struct{}{}
+			if tok.revoked {
+				summary.RevokedTokens++
+				continue
+			}
+			band := classifyExpiryBand(tok.expiredAt, collectedAt)
+			summary.ActiveTokensByBand[c.expiryBandSpec.Normalize(band)]++
+		}
+	}
+
+	// All visible teams denied access to their token lists: publish CoverageDenied
+	// without fabricating zero counts for denied teams.
+	if len(teams) > 0 && summary.AccessibleTokenTeams == 0 && summary.InaccessibleTokenTeams == len(teams) {
+		summary.Coverage = snapshot.CoverageDenied
+		if lastDeniedErr == nil {
+			lastDeniedErr = &transport.Error{
+				Class:         transport.ClassDenied,
+				AuthScope:     transport.AuthScopeAPI,
+				RouteTemplate: "team_tokens",
+				PathTemplate:  "/api/v2/teams/{team_id}/authentication-tokens",
+				StatusCode:    http.StatusForbidden,
+				Message:       "all team authentication token reads denied or hidden",
+			}
+		}
+		c.recordFailure(ctx, partKey, interval, collectedAt, lastDeniedErr)
+		return summary.Clone(), lastDeniedErr
+	}
+
+	for _, tm := range teams {
+		if (hasOrgAccessGrants && !tm.hasOrgAccess) || (hasTokenMgmtGrants && !tm.hasTokenMgmt) {
+			partialGrantVisibility = true
+			break
+		}
+	}
+
+	coverage := snapshot.CoverageHealthy
+	if summary.InaccessibleTokenTeams > 0 || summary.UnknownMembershipTeams > 0 || summary.UnknownGrantTeams > 0 || partialGrantVisibility {
+		coverage = snapshot.CoveragePartial
+	}
+	summary.Coverage = coverage
+
+	observations := make([]telemetry.Observation, 0, len(telemetry.TokenExpiryBands)+len(teamCounts)+8)
+
+	// Emit token expiry bands only when teams are empty or at least one team's
+	// token list was accessible (never fabricate zeros when all are denied).
+	for _, band := range telemetry.TokenExpiryBands {
+		observations = append(observations, telemetry.NewGauge(
+			telemetry.MetricTokenCount,
+			telemetry.ScopeOrganization,
+			orgID,
+			float64(summary.ActiveTokensByBand[band]),
+			telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: band},
+		).WithObservedAt(collectedAt))
+	}
+
+	if c.hasRevokedMetric {
+		observations = append(observations, telemetry.NewGauge(
+			MetricRevokedTokenCount,
+			telemetry.ScopeOrganization,
+			orgID,
+			float64(summary.RevokedTokens),
+		).WithObservedAt(collectedAt))
+	}
+
+	if c.hasTeamMetric {
+		if len(teams) == 0 {
+			observations = append(observations, telemetry.NewGauge(
+				MetricTeamCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				0,
+				telemetry.Attribute{Key: AttrVisibility, Value: telemetry.ValueUnknown},
+				telemetry.Attribute{Key: AttrTokenAccess, Value: telemetry.ValueUnknown},
+			).WithObservedAt(collectedAt))
+		} else {
+			keys := make([]teamKey, 0, len(teamCounts))
+			for k := range teamCounts {
+				keys = append(keys, k)
+			}
+			slices.SortFunc(keys, func(a, b teamKey) int {
+				if a.visibility != b.visibility {
+					return strings.Compare(a.visibility, b.visibility)
+				}
+				return strings.Compare(a.tokenAccess, b.tokenAccess)
+			})
+			for _, k := range keys {
+				observations = append(observations, telemetry.NewGauge(
+					MetricTeamCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					float64(teamCounts[k]),
+					telemetry.Attribute{Key: AttrVisibility, Value: c.visibilitySpec.Normalize(k.visibility)},
+					telemetry.Attribute{Key: AttrTokenAccess, Value: c.tokenAccessSpec.Normalize(k.tokenAccess)},
+				).WithObservedAt(collectedAt))
+			}
+		}
+	}
+
+	if c.hasMemberMetric {
+		if len(teams) == 0 {
+			observations = append(observations, telemetry.NewGauge(
+				MetricMembershipCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				0,
+				telemetry.Attribute{Key: AttrMemberType, Value: telemetry.ValueUnknown},
+			).WithObservedAt(collectedAt))
+		} else if summary.UnknownMembershipTeams < len(teams) {
+			if len(summary.MembershipsByType) == 0 {
+				observations = append(observations, telemetry.NewGauge(
+					MetricMembershipCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					0,
+					telemetry.Attribute{Key: AttrMemberType, Value: telemetry.ValueUnknown},
+				).WithObservedAt(collectedAt))
+			} else {
+				for _, mtype := range MemberTypes {
+					if count, ok := summary.MembershipsByType[mtype]; ok {
+						observations = append(observations, telemetry.NewGauge(
+							MetricMembershipCount,
+							telemetry.ScopeOrganization,
+							orgID,
+							float64(count),
+							telemetry.Attribute{Key: AttrMemberType, Value: c.memberTypeSpec.Normalize(mtype)},
+						).WithObservedAt(collectedAt))
+					}
+				}
+			}
+		}
+	}
+
+	if c.hasGrantMetric {
+		if len(teams) == 0 {
+			observations = append(observations, telemetry.NewGauge(
+				MetricGrantCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				0,
+				telemetry.Attribute{Key: AttrGrantType, Value: telemetry.ValueUnknown},
+			).WithObservedAt(collectedAt))
+		} else if hasOrgAccessGrants || hasTokenMgmtGrants {
+			if hasOrgAccessGrants {
+				observations = append(observations, telemetry.NewGauge(
+					MetricGrantCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					float64(summary.GrantsByType["organization_access"]),
+					telemetry.Attribute{Key: AttrGrantType, Value: c.grantTypeSpec.Normalize("organization_access")},
+				).WithObservedAt(collectedAt))
+			}
+			if hasTokenMgmtGrants {
+				observations = append(observations, telemetry.NewGauge(
+					MetricGrantCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					float64(summary.GrantsByType["token_management"]),
+					telemetry.Attribute{Key: AttrGrantType, Value: c.grantTypeSpec.Normalize("token_management")},
+				).WithObservedAt(collectedAt))
+			}
+		}
+	}
+
+	for i, obs := range observations {
+		if err := c.catalogue.ValidateObservation(obs); err != nil {
+			return OrgAccessSummary{}, fmt.Errorf("access: validate observation[%d]: %w", i, err)
+		}
+	}
+
+	if err := c.writer.Publish(snapshot.PartitionUpdate{
+		Key:          partKey,
+		Observations: observations,
+		Coverage:     coverage,
+		CollectedAt:  collectedAt,
+		Interval:     interval,
+		Complete:     true,
+	}); err != nil {
+		return OrgAccessSummary{}, fmt.Errorf("access: publish snapshot: %w", err)
+	}
+
+	if org.ID == "" && effectiveName != orgID {
+		c.writer.RemovePartition(snapshot.PartitionKey{
+			Product:        productName,
+			Host:           host,
+			OrganizationID: effectiveName,
+			Collector:      collectorName,
+			Scope:          telemetry.ScopeOrganization,
+		})
+	}
+
+	return summary.Clone(), nil
+}
+
+// Job returns a ClassStandard scheduler.Job ready to register on scheduler.Scheduler
+// when org.Collectors.Tokens is enabled (opt-in, default 1h interval).
+func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
+	jo := jobOptions{
+		interval:                  c.interval,
+		capabilityRecheckInterval: c.capabilityRecheckInterval,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&jo)
+		}
+	}
+
+	orgID := org.ID
+	if orgID == "" && c.inventory != nil {
+		if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok && snap.OrganizationID != "" {
+			orgID = snap.OrganizationID
+		} else if snap, ok := c.inventory.Snapshot(org.Name); ok && snap.OrganizationID != "" {
+			orgID = snap.OrganizationID
+		}
+	}
+	if orgID == "" {
+		orgID = org.EffectiveName()
+	}
+
+	origin := org.EffectiveAPIURL()
+	if client != nil {
+		origin = client.Origin()
+	}
+
+	return scheduler.Job{
+		Partition: snapshot.PartitionKey{
+			Product:        productName,
+			Host:           extractHost(origin, org.EffectiveAPIURL()),
+			OrganizationID: orgID,
+			Collector:      collectorName,
+			Scope:          telemetry.ScopeOrganization,
+		},
+		Organization:              org.EffectiveName(),
+		Principal:                 org.EffectivePrincipal(),
+		Class:                     scheduler.ClassStandard,
+		Interval:                  jo.interval,
+		Timeout:                   jo.timeout,
+		MaxJitter:                 jo.maxJitter,
+		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
+		Run: func(ctx context.Context, rc scheduler.RunContext) error {
+			now := c.clock().UTC()
+			if rc.Clock != nil {
+				now = rc.Clock.Now().UTC()
+			}
+			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
+			return err
+		},
+	}
+}
+
+type organizationIDAttributes struct {
+	ExternalID string `json:"external-id"`
+}
+
+func (c *Collector) resolveOrganizationID(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+) (string, error) {
+	if org.ID != "" {
+		return org.ID, nil
+	}
+	if c.inventory != nil {
+		if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok && snap.OrganizationID != "" {
+			return snap.OrganizationID, nil
+		}
+		if org.Name != org.EffectiveName() {
+			if snap, ok := c.inventory.Snapshot(org.Name); ok && snap.OrganizationID != "" {
+				return snap.OrganizationID, nil
+			}
+		}
+	}
+
+	escapedOrg, err := transport.EscapePathSegment(org.Name)
+	if err != nil {
+		return "", &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "invalid organization name",
+		}
+	}
+
+	res, err := client.GetJSONAPIResource(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg,
+		transport.WithNotFoundAsHidden(),
+	)
+	if err != nil {
+		return "", err
+	}
+
+	var attrs organizationIDAttributes
+	if err := res.Data.DecodeAttributes(&attrs); err != nil {
+		return "", &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "decode organization attributes",
+		}
+	}
+
+	orgID := attrs.ExternalID
+	if orgID == "" {
+		orgID = res.Data.ID
+	}
+	if orgID == "" {
+		return "", &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "organization response missing identifier",
+		}
+	}
+	return orgID, nil
+}
+
+// teamAttributes decodes only privacy-safe team metadata. Fields such as
+// name, description, sso-team-id, permissions, and scim-group-name are
+// intentionally omitted so they are never decoded or emitted.
+type teamAttributes struct {
+	Visibility                 string          `json:"visibility"`
+	UsersCount                 *int            `json:"users-count"`
+	NonServiceUsersCount       *int            `json:"non-service-users-count"`
+	AllowMemberTokenManagement *bool           `json:"allow-member-token-management"`
+	OrganizationAccess         optionalBoolMap `json:"organization-access"`
+}
+
+type optionalBoolMap struct {
+	Present bool
+	Values  map[string]bool
+}
+
+func (m *optionalBoolMap) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var raw map[string]*bool
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	m.Present = true
+	m.Values = make(map[string]bool, len(raw))
+	for k, v := range raw {
+		if v != nil {
+			m.Values[k] = *v
+		}
+	}
+	return nil
+}
+
+type teamRecord struct {
+	id                 string
+	visibility         string
+	hasMembershipCount bool
+	membershipTotal    int
+	hasMemberBreakdown bool
+	nonServiceUsers    int
+	serviceUsers       int
+	hasOrgAccess       bool
+	orgAccessGrants    int
+	hasTokenMgmt       bool
+	tokenMgmtAllowed   bool
+}
+
+func (c *Collector) fetchTeams(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) ([]teamRecord, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return nil, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "invalid organization name",
+		}
+	}
+
+	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	seen := make(map[string]struct{})
+	var teams []teamRecord
+
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg+"/teams",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs teamAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: "decode team attributes",
+					}
+				}
+
+				rec := teamRecord{
+					id:         item.ID,
+					visibility: normalizeVisibility(attrs.Visibility),
+				}
+				if attrs.UsersCount != nil && *attrs.UsersCount >= 0 {
+					rec.hasMembershipCount = true
+					rec.membershipTotal = *attrs.UsersCount
+					if attrs.NonServiceUsersCount != nil && *attrs.NonServiceUsersCount >= 0 && *attrs.NonServiceUsersCount <= *attrs.UsersCount {
+						rec.hasMemberBreakdown = true
+						rec.nonServiceUsers = *attrs.NonServiceUsersCount
+						rec.serviceUsers = *attrs.UsersCount - *attrs.NonServiceUsersCount
+					}
+				} else if rel, ok := item.Relationships["organization-memberships"]; ok {
+					if ids, manyOK := rel.Many(); manyOK {
+						rec.hasMembershipCount = true
+						rec.membershipTotal = len(ids)
+					}
+				}
+
+				if attrs.OrganizationAccess.Present {
+					rec.hasOrgAccess = true
+					for _, granted := range attrs.OrganizationAccess.Values {
+						if granted {
+							rec.orgAccessGrants++
+						}
+					}
+				}
+				if attrs.AllowMemberTokenManagement != nil {
+					rec.hasTokenMgmt = true
+					rec.tokenMgmtAllowed = *attrs.AllowMemberTokenManagement
+				}
+
+				teams = append(teams, rec)
+			}
+			return nil
+		},
+		opts...,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	slices.SortFunc(teams, func(a, b teamRecord) int {
+		return strings.Compare(a.id, b.id)
+	})
+	return teams, nil
+}
+
+func normalizeVisibility(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "organization":
+		return "organization"
+	case "secret":
+		return "secret"
+	default:
+		return telemetry.ValueUnknown
+	}
+}
+
+// teamTokenAttributes decodes only expiry and revocation metadata. Secret token
+// values, descriptions, and creator relationships are intentionally omitted.
+type teamTokenAttributes struct {
+	ExpiredAt optionalTimestamp `json:"expired-at"`
+	Revoked   *bool             `json:"revoked"`
+	RevokedAt *string           `json:"revoked-at"`
+}
+
+type optionalTimestamp struct {
+	Present bool
+	Null    bool
+	Invalid bool
+	Time    time.Time
+}
+
+func (o *optionalTimestamp) UnmarshalJSON(data []byte) error {
+	o.Present = true
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		o.Null = true
+		return nil
+	}
+	var raw string
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		o.Invalid = true
+		return nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		o.Invalid = true
+		return nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		o.Invalid = true
+		return nil
+	}
+	o.Time = parsed.UTC()
+	return nil
+}
+
+type tokenRecord struct {
+	id        string
+	revoked   bool
+	expiredAt optionalTimestamp
+}
+
+func (c *Collector) fetchTeamTokens(
+	ctx context.Context,
+	teamID string,
+	client *transport.Client,
+) ([]tokenRecord, bool, error) {
+	escapedTeamID, err := transport.EscapePathSegment(teamID)
+	if err != nil {
+		return nil, false, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "invalid team identifier",
+		}
+	}
+
+	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	var tokens []tokenRecord
+
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/teams/"+escapedTeamID+"/authentication-tokens",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				var attrs teamTokenAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: "decode team authentication token attributes",
+					}
+				}
+
+				revoked := attrs.Revoked != nil && *attrs.Revoked
+				if !revoked && attrs.RevokedAt != nil && strings.TrimSpace(*attrs.RevokedAt) != "" {
+					revoked = true
+				}
+
+				tokens = append(tokens, tokenRecord{
+					id:        item.ID,
+					revoked:   revoked,
+					expiredAt: attrs.ExpiredAt,
+				})
+			}
+			return nil
+		},
+		opts...,
+	)
+	if err != nil {
+		if transport.IsDeniedOrHidden(err) {
+			var te *transport.Error
+			if errors.As(err, &te) && te.StatusCode == http.StatusUnauthorized {
+				return nil, false, err
+			}
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+
+	return tokens, false, nil
+}
+
+// classifyExpiryBand maps expired-at strictly against now in UTC without ever
+// inferring expiry from token creation or last-used age.
+func classifyExpiryBand(expiredAt optionalTimestamp, now time.Time) string {
+	if !expiredAt.Present || expiredAt.Invalid {
+		return telemetry.ValueUnknown
+	}
+	if expiredAt.Null {
+		return "none"
+	}
+	nowUTC := now.UTC()
+	expUTC := expiredAt.Time.UTC()
+	if !expUTC.After(nowUTC) {
+		return "expired"
+	}
+	sevenDays := nowUTC.Add(7 * 24 * time.Hour)
+	if !expUTC.After(sevenDays) {
+		return "0-7d"
+	}
+	thirtyDays := nowUTC.Add(30 * 24 * time.Hour)
+	if !expUTC.After(thirtyDays) {
+		return "7-30d"
+	}
+	return "later"
+}
+
+func newBandCounter() map[string]int {
+	m := make(map[string]int, len(telemetry.TokenExpiryBands))
+	for _, band := range telemetry.TokenExpiryBands {
+		m[band] = 0
+	}
+	return m
+}
+
+func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
+	if c.pageSize > 0 {
+		return append(base, transport.WithPage(1, c.pageSize))
+	}
+	return base
+}
+
+func (c *Collector) recordFailure(
+	ctx context.Context,
+	key snapshot.PartitionKey,
+	interval time.Duration,
+	collectedAt time.Time,
+	err error,
+) {
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		return
+	}
+	cov := snapshot.CoverageUnavailable
+	if transport.IsDeniedOrHidden(err) {
+		cov = snapshot.CoverageDenied
+	}
+	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, safeErrorMessage(err))
+}
+
+func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) snapshot.PartitionKey {
+	orgID := org.ID
+	if orgID == "" {
+		c.mu.RLock()
+		if st := c.orgState[effectiveName]; st != nil && st.resolvedOrgID != "" {
+			orgID = st.resolvedOrgID
+		}
+		c.mu.RUnlock()
+	}
+	if orgID == "" {
+		orgID = effectiveName
+	}
+	return snapshot.PartitionKey{
+		Product:        productName,
+		Host:           host,
+		OrganizationID: orgID,
+		Collector:      collectorName,
+		Scope:          telemetry.ScopeOrganization,
+	}
+}
+
+func (c *Collector) ensureOrgStateLocked(effectiveName string) *orgRuntimeState {
+	st := c.orgState[effectiveName]
+	if st == nil {
+		st = &orgRuntimeState{}
+		c.orgState[effectiveName] = st
+	}
+	return st
+}
+
+// sanitizeUpstreamError strips unvetted upstream error body details, raw payloads,
+// and PII/token-bearing messages while preserving *transport.Error classification
+// for scheduler backoff and denied-read suspension.
+func sanitizeUpstreamError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var te *transport.Error
+	if errors.As(err, &te) {
+		return &transport.Error{
+			Class:          te.Class,
+			AuthScope:      te.AuthScope,
+			RouteTemplate:  te.RouteTemplate,
+			PathTemplate:   te.PathTemplate,
+			StatusCode:     te.StatusCode,
+			RetryAfter:     te.RetryAfter,
+			RateLimitReset: te.RateLimitReset,
+			MayBeHidden:    te.MayBeHidden,
+			Attempts:       te.Attempts,
+			Message:        safeClassSummary(te.Class, te.StatusCode),
+		}
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	if cls := transport.ErrorClassOf(err); cls != "" {
+		return fmt.Errorf("access collection failed (%s)", cls)
+	}
+	return errors.New("access collection failed")
+}
+
+func safeClassSummary(class transport.ErrorClass, statusCode int) string {
+	switch class {
+	case transport.ClassDenied:
+		return "upstream access denied"
+	case transport.ClassHidden:
+		return "upstream resource hidden or inaccessible"
+	case transport.ClassAbsent:
+		return "upstream resource not found"
+	case transport.ClassRateLimited:
+		return "upstream rate limit exceeded"
+	case transport.ClassTransient:
+		if statusCode >= 500 {
+			return fmt.Sprintf("upstream server error (status %d)", statusCode)
+		}
+		return "upstream transient transport error"
+	case transport.ClassMalformed:
+		return "upstream malformed response"
+	case transport.ClassCanceled:
+		return "request canceled"
+	default:
+		return "upstream transport error"
+	}
+}
+
+func safeErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	return sanitizeUpstreamError(err).Error()
+}
+
+func extractHost(origin, fallbackURL string) string {
+	for _, raw := range []string{origin, fallbackURL} {
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			return u.Host
+		}
+	}
+	return "unknown"
+}

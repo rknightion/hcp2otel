@@ -99,6 +99,7 @@ var approvedRoutes = compileApprovedRoutes([]approvedRouteDef{
 	{AuthScopeAPI, "/api/v2/agents/{agent_id}", "agents", agentSafeIncludes},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/teams", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/teams/{team_id}", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/teams/{team_id}/authentication-tokens", "team_tokens", nil},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/team-tokens", "team_tokens", nil},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/metrics-tokens", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/policies", "policy_checks", nil},
