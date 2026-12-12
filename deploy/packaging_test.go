@@ -326,6 +326,24 @@ func TestComposePackagingAndConfig(t *testing.T) {
 			t.Fatalf("docker compose config failed: %v\n%s", err, string(out))
 		}
 	}
+
+	rawDeployDoc, err := os.ReadFile(filepath.Join(root, "docs", "deployment.md"))
+	if err != nil {
+		t.Fatalf("read docs/deployment.md: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{"docker-compose.yaml", string(rawCompose)},
+		{"docs/deployment.md", string(rawDeployDoc)},
+	} {
+		for _, want := range []string{"chown 65532:65532", "chmod 0400"} {
+			if !strings.Contains(tc.text, want) {
+				t.Errorf("%s missing Compose secret permission guidance %q", tc.name, want)
+			}
+		}
+	}
 }
 
 func TestSystemdUnitHardening(t *testing.T) {
@@ -345,25 +363,26 @@ func TestSystemdUnitHardening(t *testing.T) {
 	}
 
 	wantService := map[string]string{
-		"Type":                    "simple",
-		"DynamicUser":             "yes",
-		"StateDirectory":          "hcp2otel",
-		"StateDirectoryMode":      "0750",
-		"ConfigurationDirectory":  "hcp2otel",
-		"ReadOnlyPaths":           "/etc/hcp2otel",
-		"KillSignal":              "SIGTERM",
-		"TimeoutStopSec":          "30",
-		"Restart":                 "on-failure",
-		"ProtectSystem":           "strict",
-		"ProtectHome":             "yes",
-		"PrivateTmp":              "yes",
-		"PrivateDevices":          "yes",
-		"NoNewPrivileges":         "yes",
-		"CapabilityBoundingSet":   "",
-		"RestrictAddressFamilies": "AF_INET AF_INET6",
-		"MemoryDenyWriteExecute":  "yes",
-		"SystemCallFilter":        "@system-service",
-		"UMask":                   "0077",
+		"Type":                       "simple",
+		"DynamicUser":                "yes",
+		"StateDirectory":             "hcp2otel",
+		"StateDirectoryMode":         "0750",
+		"ConfigurationDirectory":     "hcp2otel",
+		"ConfigurationDirectoryMode": "0755",
+		"ReadOnlyPaths":              "/etc/hcp2otel",
+		"KillSignal":                 "SIGTERM",
+		"TimeoutStopSec":             "30",
+		"Restart":                    "on-failure",
+		"ProtectSystem":              "strict",
+		"ProtectHome":                "yes",
+		"PrivateTmp":                 "yes",
+		"PrivateDevices":             "yes",
+		"NoNewPrivileges":            "yes",
+		"CapabilityBoundingSet":      "",
+		"RestrictAddressFamilies":    "AF_INET AF_INET6",
+		"MemoryDenyWriteExecute":     "yes",
+		"SystemCallFilter":           "@system-service",
+		"UMask":                      "0077",
 	}
 	for k, want := range wantService {
 		got, ok := svcSec[k]

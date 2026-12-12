@@ -228,6 +228,9 @@ func (c *Config) ApplyDefaults() {
 	if c.Admin.Listen == "" {
 		c.Admin.Listen = DefaultAdminListen
 	}
+	if c.Admin.StatusPage == nil {
+		c.Admin.StatusPage = boolPtr(true)
+	}
 	if c.Webhook.Listen == "" {
 		c.Webhook.Listen = DefaultWebhookListen
 	}

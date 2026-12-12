@@ -8,6 +8,10 @@
         "listen": {
           "type": "string",
           "description": "Host:port for the private admin and health listener (default 127.0.0.1:8080)."
+        },
+        "status_page": {
+          "type": "boolean",
+          "description": "Enable the read-only HTML admin status page on the admin listener (default true)."
         }
       },
       "additionalProperties": false,
