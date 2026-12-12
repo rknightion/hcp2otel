@@ -1,0 +1,228 @@
+package fixture_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
+)
+
+func TestAPISurfaceClassificationMatchesCatalogue(t *testing.T) {
+	cat, err := fixture.LoadCatalogue()
+	if err != nil {
+		t.Fatalf("LoadCatalogue: %v", err)
+	}
+	sc, err := fixture.LoadSurfaceClassification()
+	if err != nil {
+		t.Fatalf("LoadSurfaceClassification: %v", err)
+	}
+	if err := fixture.ValidateClassification(cat, sc); err != nil {
+		t.Fatalf("ValidateClassification: %v", err)
+	}
+	if sc.TotalSpecGETOperations != 248 || sc.TotalDocumentedGaps != 3 || sc.TotalOperations != 251 {
+		t.Fatalf("unexpected totals: spec=%d gaps=%d total=%d",
+			sc.TotalSpecGETOperations, sc.TotalDocumentedGaps, sc.TotalOperations)
+	}
+
+	byPath := make(map[string]fixture.OperationClassification, len(sc.Operations))
+	byTag := make(map[string][]fixture.OperationClassification)
+	for _, op := range sc.Operations {
+		byPath[op.Method+" "+op.Path] = op
+		byTag[op.Tag] = append(byTag[op.Tag], op)
+	}
+
+	requiredTags := []string{
+		"queries",
+		"change-requests",
+		"feature-sets",
+		"subscriptions",
+		"developer-portal",
+		"registry",
+		"teams",
+		"team-access",
+		"team-projects",
+		"admin-saml-settings",
+		"saml-idp-certificates",
+		"ip-allowlists",
+		"oauth-clients",
+		"oauth-tokens",
+		"authentication-tokens",
+		"token-ttl-policies",
+		"recoverable-items",
+		"state-versions",
+		"state-version-outputs",
+		"workspace-transfers",
+		"audit-trails",
+		"explorer",
+		"native-metrics",
+		"webhooks",
+	}
+	for _, tag := range requiredTags {
+		if len(byTag[tag]) == 0 {
+			t.Errorf("expected operations for tag %q in surface classification", tag)
+		}
+	}
+
+	mustExclude := []string{
+		"GET /email-recipient-statuses/unsubscribe",
+		"GET /applies/{id}/errored-state",
+		"GET /workspaces/{workspace_id}/vars",
+		"GET /workspaces/{workspace_id}/all-vars",
+		"GET /workspaces/{workspace_id}/current-state-version-outputs",
+		"GET /state-versions/{state_version_id}/outputs",
+		"GET /plans/{id}/json-output",
+		"GET /plans/{id}/json-output-redacted",
+		"GET /assessment-results/{id}/log-output",
+		"GET /assessment-results/{id}/sanitized-plan",
+		"GET /policy-checks/{id}/output",
+		"GET /admin/saml-settings",
+		"GET /organizations/{organization_name}/ssh-keys",
+		"GET /organizations/{organization_name}/oauth-tokens",
+		"GET /organizations/{organization_name}/relationships/data-retention-policy",
+		"GET /workspaces/{workspace_id}/relationships/data-retention-policy",
+	}
+	for _, key := range mustExclude {
+		op, ok := byPath[key]
+		if !ok {
+			t.Errorf("missing required sensitive/admin operation %q", key)
+			continue
+		}
+		if op.Collector != fixture.CollectorExcluded {
+			t.Errorf("%s collector = %q, want excluded", key, op.Collector)
+		}
+		if strings.TrimSpace(op.ExclusionReason) == "" {
+			t.Errorf("%s missing exclusion_reason", key)
+		}
+	}
+
+	forbiddenAllowlisted := []string{
+		"token", "secret", "password", "private-key", "ssh-key", "hmac-key",
+		"value", "state", "json-state", "json-state-outputs", "encrypted-dek",
+		"email", "ip-address", "log-read-url", "hosted-state-download-url",
+	}
+	for _, op := range sc.Operations {
+		for _, field := range op.SafeFields.Allowlisted {
+			if slices.Contains(forbiddenAllowlisted, field) {
+				t.Errorf("%s %s allowlisted forbidden sensitive field %q", op.Method, op.Path, field)
+			}
+		}
+	}
+
+	// Verify docs/api-surface.md exists and is linked from docs/reads.md.
+	apiSurfacePath := filepath.Join("..", "..", "..", "docs", "api-surface.md")
+	apiSurfaceBytes, err := os.ReadFile(apiSurfacePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", apiSurfacePath, err)
+	}
+	if !strings.Contains(string(apiSurfaceBytes), fixture.PinnedOpenAPIRevision) {
+		t.Errorf("docs/api-surface.md missing OpenAPI revision %q", fixture.PinnedOpenAPIRevision)
+	}
+	readsPath := filepath.Join("..", "..", "..", "docs", "reads.md")
+	readsBytes, err := os.ReadFile(readsPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", readsPath, err)
+	}
+	if !strings.Contains(string(readsBytes), "api-surface.md") {
+		t.Errorf("docs/reads.md must link to api-surface.md")
+	}
+}
+
+func TestValidateClassificationRejectsViolations(t *testing.T) {
+	cat, err := fixture.LoadCatalogue()
+	if err != nil {
+		t.Fatalf("LoadCatalogue: %v", err)
+	}
+	base, err := fixture.LoadSurfaceClassification()
+	if err != nil {
+		t.Fatalf("LoadSurfaceClassification: %v", err)
+	}
+
+	cloneSC := func() *fixture.SurfaceClassification {
+		cp := *base
+		cp.Operations = slices.Clone(base.Operations)
+		return &cp
+	}
+
+	t.Run("missing GET operation", func(t *testing.T) {
+		sc := cloneSC()
+		sc.Operations = sc.Operations[:len(sc.Operations)-1]
+		if err := fixture.ValidateClassification(cat, sc); err == nil {
+			t.Fatal("expected error for missing operation")
+		}
+	})
+
+	t.Run("invalid enum", func(t *testing.T) {
+		sc := cloneSC()
+		sc.Operations[0].CloudAvailability = "bogus_cloud"
+		if err := fixture.ValidateClassification(cat, sc); err == nil {
+			t.Fatal("expected error for invalid cloud_availability enum")
+		}
+	})
+
+	t.Run("missing exclusion reason on excluded entry", func(t *testing.T) {
+		sc := cloneSC()
+		idx := slices.IndexFunc(sc.Operations, func(o fixture.OperationClassification) bool {
+			return o.Collector == fixture.CollectorExcluded
+		})
+		if idx < 0 {
+			t.Fatal("expected at least one excluded operation")
+		}
+		sc.Operations[idx].ExclusionReason = "   "
+		if err := fixture.ValidateClassification(cat, sc); err == nil {
+			t.Fatal("expected error for blank exclusion_reason on excluded entry")
+		}
+	})
+
+	t.Run("missing exclusion reason on deferred_candidate", func(t *testing.T) {
+		sc := cloneSC()
+		idx := slices.IndexFunc(sc.Operations, func(o fixture.OperationClassification) bool {
+			return o.Collector == fixture.CollectorDeferredCandidate
+		})
+		if idx < 0 {
+			t.Fatal("expected at least one deferred_candidate operation")
+		}
+		sc.Operations[idx].ExclusionReason = ""
+		if err := fixture.ValidateClassification(cat, sc); err == nil {
+			t.Fatal("expected error for empty exclusion_reason on deferred_candidate")
+		}
+	})
+
+	t.Run("outbound non-GET write route rejected", func(t *testing.T) {
+		sc := cloneSC()
+		sc.Operations[0].Method = "POST"
+		if err := fixture.ValidateClassification(cat, sc); err == nil {
+			t.Fatal("expected error for non-GET outbound route")
+		}
+	})
+
+	t.Run("sensitive payload assigned to active collector rejected", func(t *testing.T) {
+		sc := cloneSC()
+		idx := slices.IndexFunc(sc.Operations, func(o fixture.OperationClassification) bool {
+			return o.Collector == fixture.CollectorInventory
+		})
+		if idx < 0 {
+			t.Fatal("expected at least one inventory operation")
+		}
+		sc.Operations[idx].SafeFields.Sensitivity = fixture.SensitivitySensitivePayload
+		if err := fixture.ValidateClassification(cat, sc); err == nil {
+			t.Fatal("expected error for active collector consuming sensitive_payload")
+		}
+	})
+
+	t.Run("tfe_only assigned to active collector rejected", func(t *testing.T) {
+		sc := cloneSC()
+		idx := slices.IndexFunc(sc.Operations, func(o fixture.OperationClassification) bool {
+			return o.Collector == fixture.CollectorInventory
+		})
+		if idx < 0 {
+			t.Fatal("expected at least one inventory operation")
+		}
+		sc.Operations[idx].CloudAvailability = fixture.CloudTFEOnly
+		if err := fixture.ValidateClassification(cat, sc); err == nil {
+			t.Fatal("expected error for active collector consuming tfe_only surface")
+		}
+	})
+}
