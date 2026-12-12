@@ -183,9 +183,14 @@ func writePaginated(w http.ResponseWriter, r *http.Request, items []map[string]a
 		nextPage = page + 1
 	}
 
+	pageItems := items[start:end]
+	if pageItems == nil {
+		pageItems = []map[string]any{}
+	}
+
 	w.Header().Set("Content-Type", "application/vnd.api+json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"data": items[start:end],
+		"data": pageItems,
 		"meta": map[string]any{
 			"pagination": map[string]any{
 				"current-page": page,
@@ -894,5 +899,88 @@ func TestAdversarialCanarySecretAndFreeTextRedaction(t *testing.T) {
 		"organization_scoped": "true",
 	}); !ok || got != 1 {
 		t.Errorf("expected bounded unknown provider count = 1, got %v (ok=%v)", got, ok)
+	}
+
+	// Verify malformed attribute payload containing a canary never leaks it into errors or partition LastError.
+	srv.oauthClients = []map[string]any{
+		{
+			"id":   "oc-bad",
+			"type": "oauth-clients",
+			"attributes": map[string]any{
+				"service-provider": 12345,
+				"secret":           "CANARY_OAUTH_SECRET_999",
+			},
+		},
+	}
+	clk.Advance(vcs.DefaultInterval)
+	_, err = c.Collect(context.Background(), org, client)
+	if err == nil {
+		t.Fatal("expected decode error on malformed service-provider type")
+	}
+	errView := store.Read()
+	errCombined := err.Error() + "\n" + fmt.Sprintf("%+v", errView.Partitions)
+	for _, canary := range canaries {
+		if strings.Contains(errCombined, canary) {
+			t.Errorf("canary %q leaked into error or partition status", canary)
+		}
+	}
+}
+
+func TestCollectTransientAndUnauthorizedPreservesPriorAndJobRun(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	store, cat := newTestStore(t, clk)
+
+	srv := newMockVCSServer("job-org", "org-job-01")
+	srv.vcsEvents = []map[string]any{
+		{"id": "ve-1", "type": "vcs-events", "attributes": map[string]any{"level": "info"}},
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	c, err := vcs.NewCollector(vcs.Config{
+		Writer:    store,
+		Catalogue: cat,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "job-org", ID: "org-job-01"}
+	client := newTestClient(t, ts.URL, "job-org", clk)
+	job := c.Job(org, client)
+
+	if err := job.Run(context.Background(), scheduler.RunContext{Clock: clk}); err != nil {
+		t.Fatalf("job.Run healthy: %v", err)
+	}
+
+	// 500 on oauth-clients fails fast and keeps prior good gauges intact.
+	srv.setStatus("/api/v2/organizations/job-org/oauth-clients", http.StatusInternalServerError)
+	clk.Advance(vcs.DefaultInterval)
+	if err := job.Run(context.Background(), scheduler.RunContext{Clock: clk}); err == nil {
+		t.Fatal("expected error on 500 Internal Server Error")
+	}
+
+	view500 := store.Read()
+	if len(view500.Partitions) != 1 || view500.Partitions[0].ReportedCoverage != snapshot.CoverageUnavailable {
+		t.Fatalf("expected CoverageUnavailable after 500, got %+v", view500.Partitions)
+	}
+	if got, ok := findGaugeValue(t, view500.Gauges, vcs.MetricVCSEventCount, map[string]string{
+		"level":            "info",
+		"suggested_action": "none",
+	}); !ok || got != 1 {
+		t.Errorf("expected prior vcs.event gauge preserved across 500, got %v (ok=%v)", got, ok)
+	}
+
+	// 401 on vcs-events fails fast as CoverageDenied (never partial).
+	srv.setStatus("/api/v2/organizations/job-org/oauth-clients", 0)
+	srv.setStatus("/api/v2/organizations/job-org/vcs-events", http.StatusUnauthorized)
+	clk.Advance(vcs.DefaultInterval)
+	if err := job.Run(context.Background(), scheduler.RunContext{Clock: clk}); err == nil {
+		t.Fatal("expected error on 401 Unauthorized")
+	}
+	view401 := store.Read()
+	if len(view401.Partitions) != 1 || view401.Partitions[0].ReportedCoverage != snapshot.CoverageDenied {
+		t.Fatalf("expected CoverageDenied after 401, got %+v", view401.Partitions)
 	}
 }
