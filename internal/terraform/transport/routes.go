@@ -68,6 +68,7 @@ var (
 	agentSafeIncludes      = []string{"agent_pool"}
 	assessmentSafeIncludes = []string{"workspace"}
 	runChildSafeIncludes   = []string{"run"}
+	taskStageSafeIncludes  = []string{"run", "task_results", "policy_evaluations"}
 )
 
 type approvedRouteDef struct {
@@ -102,19 +103,23 @@ var approvedRoutes = compileApprovedRoutes([]approvedRouteDef{
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/team-tokens", "team_tokens", nil},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/metrics-tokens", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/policies", "policy_checks", nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/policy-sets", "policy_checks", nil},
 	{AuthScopeAPI, "/api/v2/policies/{policy_id}", "policy_checks", nil},
 	{AuthScopeAPI, "/api/v2/runs/{run_id}/policy-checks", "policy_checks", runChildSafeIncludes},
 	{AuthScopeAPI, "/api/v2/policy-checks/{id}", "policy_checks", runChildSafeIncludes},
 	{AuthScopeAPI, "/api/v2/runs/{run_id}/tf-policy-evaluations", "policy_checks", runChildSafeIncludes},
 	{AuthScopeAPI, "/api/v2/tf-policy-evaluations/{id}", "policy_checks", runChildSafeIncludes},
+	{AuthScopeAPI, "/api/v2/task-stages/{task_stage_id}/policy-evaluations", "policy_checks", nil},
+	{AuthScopeAPI, "/api/v2/policy-evaluations/{policy_evaluation_id}", "policy_checks", nil},
 	{AuthScopeAPI, "/api/v2/cost-estimates/{id}", "cost_estimate", nil},
 	{AuthScopeAPI, "/api/v2/plans/{id}", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/runs/{id}/plan", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/applies/{id}", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/configuration-versions/{configuration_version_id}", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/runs/{run_id}/configuration-version", telemetry.ValueUnknown, nil},
-	{AuthScopeAPI, "/api/v2/runs/{run_id}/task-stages", telemetry.ValueUnknown, runChildSafeIncludes},
-	{AuthScopeAPI, "/api/v2/task-stages/{task_stage_id}", telemetry.ValueUnknown, runChildSafeIncludes},
+	{AuthScopeAPI, "/api/v2/runs/{run_id}/task-stages", telemetry.ValueUnknown, taskStageSafeIncludes},
+	{AuthScopeAPI, "/api/v2/task-stages/{task_stage_id}", telemetry.ValueUnknown, taskStageSafeIncludes},
+	{AuthScopeAPI, "/api/v2/task-results/{task_result_id}", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/workspaces/{workspace_id}/current-state-version", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/state-versions/{state_version_id}", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/stacks", telemetry.ValueUnknown, nil},
