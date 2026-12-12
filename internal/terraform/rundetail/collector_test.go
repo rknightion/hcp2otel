@@ -1847,3 +1847,331 @@ func TestFallbackWorkspaceAdmissionEnforcedAcrossBatches(t *testing.T) {
 		t.Fatalf("project rollup count = %v (ok=%v), want 2", v, ok)
 	}
 }
+
+type failingDeltaWriter struct {
+	*snapshot.Store
+	mu         sync.Mutex
+	failApply  bool
+	applyCalls int
+}
+
+func (w *failingDeltaWriter) ApplyDeltas(deltas ...telemetry.Observation) error {
+	w.mu.Lock()
+	w.applyCalls++
+	shouldFail := w.failApply
+	w.mu.Unlock()
+	if shouldFail {
+		return errors.New("injected writer ApplyDeltas failure")
+	}
+	return w.Store.ApplyDeltas(deltas...)
+}
+
+func TestApplyDeltasFailureRetainsAndReplaysUnappliedBundle(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+
+	var mu sync.Mutex
+	planCalls := 0
+	ts, _, _ := startMockMetadataServer(t, func(path string) routeResponse {
+		if path == "/api/v2/plans/plan-replay-01" {
+			mu.Lock()
+			planCalls++
+			mu.Unlock()
+			return routeResponse{
+				status: http.StatusOK,
+				body: map[string]any{
+					"data": map[string]any{
+						"id":   "plan-replay-01",
+						"type": "plans",
+						"attributes": map[string]any{
+							"status":                "finished",
+							"has-changes":           true,
+							"resource-additions":    3,
+							"resource-changes":      0,
+							"resource-destructions": 0,
+							"resource-imports":      0,
+							"status-timestamps": map[string]any{
+								"queued-at":   "2026-12-12T11:50:00Z",
+								"started-at":  "2026-12-12T11:50:10Z",
+								"finished-at": "2026-12-12T11:50:40Z",
+							},
+						},
+					},
+				},
+			}
+		}
+		return routeResponse{status: http.StatusNotFound}
+	})
+
+	store, cat := newExtendedStore(t, clk)
+	writer := &failingDeltaWriter{Store: store, failApply: true}
+	cp := openTestCheckpoints(t, clk)
+	logSink := &recordingLogSink{}
+
+	col, err := rundetail.NewCollector(rundetail.Config{
+		Writer:      writer,
+		Checkpoints: cp,
+		Catalogue:   cat,
+		LogSink:     logSink,
+		Clock:       clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "replay-org", ID: "org-replay-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.Name, clk)
+
+	// Tick 1: CommitPage succeeds, then ApplyDeltas fails.
+	_, err = col.EnrichChanges(context.Background(), org, client, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:             "run-replay-01",
+				OrganizationID: org.ID,
+				WorkspaceID:    "ws-replay-01",
+				ProjectID:      "prj-replay-01",
+				Terminal:       true,
+				PlanID:         "plan-replay-01",
+			},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected injected ApplyDeltas error on tick 1")
+	}
+	// Already-committed run must not be requeued for re-fetch, and no logs/deltas
+	// should have been delivered yet.
+	if got := col.PendingCount(org); got != 0 {
+		t.Fatalf("PendingCount = %d, want 0 (committed run should replay via pending bundle)", got)
+	}
+	if len(logSink.snapshot()) != 0 {
+		t.Fatalf("expected 0 log events delivered before ApplyDeltas succeeded, got %d", len(logSink.snapshot()))
+	}
+	if v, ok := counterSum(store.Read(), rundetail.MetricPlanCount, telemetry.ScopeOrganization, nil); ok || v != 0 {
+		t.Fatalf("expected 0 counters in store before replay, got %v", v)
+	}
+
+	// Tick 2: Writer recovers; replay succeeds without re-fetching plan-replay-01.
+	writer.mu.Lock()
+	writer.failApply = false
+	writer.mu.Unlock()
+
+	res2, err := col.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("tick 2 replay Collect: %v", err)
+	}
+	if res2.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("tick 2 coverage = %q, want healthy", res2.Coverage)
+	}
+
+	mu.Lock()
+	calls := planCalls
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected plan-replay-01 fetched only once (not re-fetched on replay), got %d", calls)
+	}
+
+	// Tick 3 (idle): verify zero duplicate deltas or logs.
+	if _, err := col.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("tick 3 idle Collect: %v", err)
+	}
+
+	view := store.Read()
+	if v, ok := counterSum(view, rundetail.MetricPlanCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrStatus:     "finished",
+		rundetail.AttrHasChanges: "true",
+	}); !ok || v != 1 {
+		t.Fatalf("replayed plan count = %v (ok=%v), want 1", v, ok)
+	}
+	if v, ok := counterSum(view, rundetail.MetricPlanResourceChanges, telemetry.ScopeOrganization, map[string]string{
+		rundetail.AttrChangeType: "addition",
+	}); !ok || v != 3 {
+		t.Fatalf("replayed planned additions = %v (ok=%v), want 3", v, ok)
+	}
+	if execHist, ok := histogramByAttrs(view, rundetail.MetricPlanDuration, map[string]string{
+		telemetry.AttrPhase:  "execution",
+		telemetry.AttrStatus: "finished",
+	}); !ok || execHist.Count != 1 || execHist.Sum != 30 {
+		t.Fatalf("replayed execution histogram = %+v (ok=%v), want count=1 sum=30", execHist, ok)
+	}
+	if logs := logSink.snapshot(); len(logs) != 1 {
+		t.Fatalf("expected 1 replayed LogEvent delivered, got %d", len(logs))
+	}
+}
+
+func TestDeniedEntryClearedOnRecoveryBeforeRecheckAndWhenTerminallyDeduplicated(t *testing.T) {
+	t.Run("recovers via new transition before recheck interval", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+		var mu sync.Mutex
+		deny := true
+		ts, _, _ := startMockMetadataServer(t, func(path string) routeResponse {
+			mu.Lock()
+			defer mu.Unlock()
+			if path == "/api/v2/plans/plan-rec-1" {
+				if deny {
+					return routeResponse{status: http.StatusForbidden}
+				}
+				return routeResponse{
+					status: http.StatusOK,
+					body: map[string]any{
+						"data": map[string]any{
+							"id":   "plan-rec-1",
+							"type": "plans",
+							"attributes": map[string]any{
+								"status":      "finished",
+								"has-changes": false,
+							},
+						},
+					},
+				}
+			}
+			return routeResponse{status: http.StatusNotFound}
+		})
+
+		store, cat := newExtendedStore(t, clk)
+		cp := openTestCheckpoints(t, clk)
+		col, err := rundetail.NewCollector(rundetail.Config{
+			Writer:                    store,
+			Checkpoints:               cp,
+			Catalogue:                 cat,
+			CapabilityRecheckInterval: 1 * time.Hour,
+			Clock:                     clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "rec-early-org", ID: "org-rec-early", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.Name, clk)
+
+		res1, err := col.EnrichChanges(context.Background(), org, client, []runs.ChangedRun{
+			{Kind: runs.ChangeDiscovered, Run: runs.RunRecord{ID: "R1", OrganizationID: org.ID, WorkspaceID: "ws-1", Status: "planning", PlanID: "plan-rec-1"}},
+		})
+		if err != nil {
+			t.Fatalf("tick 1: %v", err)
+		}
+		if res1.Coverage != snapshot.CoverageDenied {
+			t.Fatalf("tick 1 coverage = %q, want denied", res1.Coverage)
+		}
+
+		// Restore permissions and send a new run transition BEFORE CapabilityRecheckInterval.
+		mu.Lock()
+		deny = false
+		mu.Unlock()
+		clk.Advance(2 * time.Minute)
+
+		res2, err := col.EnrichChanges(context.Background(), org, client, []runs.ChangedRun{
+			{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "R1", OrganizationID: org.ID, WorkspaceID: "ws-1", Status: "planned_and_finished", Terminal: true, PlanID: "plan-rec-1"}},
+		})
+		if err != nil {
+			t.Fatalf("tick 2: %v", err)
+		}
+		if res2.Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("expected CoverageHealthy immediately on recovery before recheck, got %q", res2.Coverage)
+		}
+
+		// Subsequent idle tick stays healthy.
+		clk.Advance(1 * time.Minute)
+		res3, err := col.Collect(context.Background(), org, client)
+		if err != nil {
+			t.Fatalf("tick 3 idle: %v", err)
+		}
+		if res3.Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("idle tick after recovery coverage = %q, want healthy", res3.Coverage)
+		}
+	})
+
+	t.Run("recheck target already terminally deduplicated clears degraded coverage", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+		var mu sync.Mutex
+		deny := true
+		ts, _, _ := startMockMetadataServer(t, func(path string) routeResponse {
+			mu.Lock()
+			defer mu.Unlock()
+			if path == "/api/v2/plans/plan-ext-1" {
+				if deny {
+					return routeResponse{status: http.StatusForbidden}
+				}
+				return routeResponse{
+					status: http.StatusOK,
+					body: map[string]any{
+						"data": map[string]any{
+							"id":   "plan-ext-1",
+							"type": "plans",
+							"attributes": map[string]any{
+								"status":      "finished",
+								"has-changes": false,
+							},
+						},
+					},
+				}
+			}
+			return routeResponse{status: http.StatusNotFound}
+		})
+
+		store, cat := newExtendedStore(t, clk)
+		cp := openTestCheckpoints(t, clk)
+		colA, err := rundetail.NewCollector(rundetail.Config{
+			Writer:                    store,
+			Checkpoints:               cp,
+			Catalogue:                 cat,
+			CapabilityRecheckInterval: 1 * time.Hour,
+			Clock:                     clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("colA NewCollector: %v", err)
+		}
+		colB, err := rundetail.NewCollector(rundetail.Config{
+			Writer:      store,
+			Checkpoints: cp,
+			Catalogue:   cat,
+			Clock:       clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("colB NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "rec-dedup-org", ID: "org-rec-dedup", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.Name, clk)
+
+		// Tick 1 on colA: R1 gets 403 -> retained in colA's deniedMap.
+		res1, err := colA.EnrichChanges(context.Background(), org, client, []runs.ChangedRun{
+			{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "R1", OrganizationID: org.ID, WorkspaceID: "ws-1", Terminal: true, PlanID: "plan-ext-1"}},
+		})
+		if err != nil {
+			t.Fatalf("colA tick 1: %v", err)
+		}
+		if res1.Coverage != snapshot.CoverageDenied {
+			t.Fatalf("colA tick 1 coverage = %q, want denied", res1.Coverage)
+		}
+
+		// Another collector instance resolves plan-ext-1 in the shared checkpoint.Store.
+		mu.Lock()
+		deny = false
+		mu.Unlock()
+		if _, err := colB.EnrichChanges(context.Background(), org, client, []runs.ChangedRun{
+			{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "R2", OrganizationID: org.ID, WorkspaceID: "ws-1", Terminal: true, PlanID: "plan-ext-1"}},
+		}); err != nil {
+			t.Fatalf("colB EnrichChanges: %v", err)
+		}
+
+		// Advance past CapabilityRecheckInterval so colA pops R1; terminal dedup skips
+		// the HTTP fetch (succeeded == 0), yet degradedCoverage must still clear.
+		clk.Advance(1 * time.Hour)
+		res2, err := colA.Collect(context.Background(), org, client)
+		if err != nil {
+			t.Fatalf("colA recheck Collect: %v", err)
+		}
+		if res2.Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("expected CoverageHealthy after deduplicated recheck, got %q", res2.Coverage)
+		}
+
+		clk.Advance(1 * time.Minute)
+		res3, err := colA.Collect(context.Background(), org, client)
+		if err != nil {
+			t.Fatalf("colA idle Collect after recheck: %v", err)
+		}
+		if res3.Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("idle tick after deduplicated recheck coverage = %q, want healthy", res3.Coverage)
+		}
+	})
+}

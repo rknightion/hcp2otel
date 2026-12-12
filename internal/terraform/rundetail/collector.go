@@ -34,6 +34,12 @@ const (
 	entityConfigVersion entityKind = "cv"
 )
 
+type pendingBundle struct {
+	deltas              []telemetry.Observation
+	logEvents           []otlp.LogEvent
+	newFallbackAdmitted []string
+}
+
 type orgRuntimeState struct {
 	opMu sync.Mutex
 
@@ -50,6 +56,8 @@ type orgRuntimeState struct {
 	recheckAfter     time.Time
 	degradedCoverage snapshot.Coverage
 	degradedErrMsg   string
+
+	pending *pendingBundle
 
 	fallbackAdmitted    []string
 	fallbackAdmittedSet map[string]struct{}
@@ -552,14 +560,35 @@ func (c *Collector) CollectAt(
 	st.opMu.Lock()
 	defer st.opMu.Unlock()
 
+	var replayedLogs []otlp.LogEvent
+	if st.pending != nil {
+		baseRC := c.resolveOrgContext(org, client, st, nil)
+		basePartKey := snapshot.PartitionKey{
+			Product:        productName,
+			Host:           baseRC.host,
+			OrganizationID: baseRC.orgID,
+			Collector:      collectorName,
+			Scope:          telemetry.ScopeOrganization,
+		}
+		var err error
+		replayedLogs, err = c.flushPendingBundle(ctx, st, basePartKey, interval, collectedAt, effectiveName)
+		if err != nil {
+			return CollectResult{}, err
+		}
+	}
+
 	batch, deferred := st.dequeueBatch(c.maxBatchPerTick)
+	ranRecheck := false
 	if len(batch) < c.maxBatchPerTick && st.hasDeniedRetained() && !collectedAt.Before(st.recheckAfter) {
 		seenInBatch := make(map[string]struct{}, len(batch))
 		for _, ch := range batch {
 			seenInBatch[ch.Run.ID] = struct{}{}
 		}
 		recheckItems := st.popDeniedRecheck(c.maxBatchPerTick-len(batch), seenInBatch)
-		batch = append(batch, recheckItems...)
+		if len(recheckItems) > 0 {
+			ranRecheck = true
+			batch = append(batch, recheckItems...)
+		}
 	}
 
 	rc := c.resolveOrgContext(org, client, st, batch)
@@ -583,6 +612,7 @@ func (c *Collector) CollectAt(
 				CollectedAt:      collectedAt,
 				Coverage:         st.degradedCoverage,
 				DeferredRuns:     deferred,
+				LogEvents:        replayedLogs,
 			}, nil
 		}
 		if err := c.writer.Publish(snapshot.PartitionUpdate{
@@ -600,6 +630,7 @@ func (c *Collector) CollectAt(
 			CollectedAt:      collectedAt,
 			Coverage:         snapshot.CoverageHealthy,
 			DeferredRuns:     deferred,
+			LogEvents:        replayedLogs,
 		}, nil
 	}
 
@@ -645,21 +676,18 @@ func (c *Collector) CollectAt(
 		}
 	}
 	st.markMemDedup(metricsBundle.dedupIDs)
-	for _, wsID := range metricsBundle.newFallbackAdmitted {
-		if _, exists := st.fallbackAdmittedSet[wsID]; !exists {
-			st.fallbackAdmittedSet[wsID] = struct{}{}
-			st.fallbackAdmitted = append(st.fallbackAdmitted, wsID)
+
+	// Checkpoint commit succeeded, so retain unapplied deltas/logs and advance
+	// queue/denied state BEFORE attempting ApplyDeltas/LogSink. That way an
+	// ApplyDeltas or LogSink failure replays the exact committed bundle instead
+	// of losing observations behind deduplication.
+	if len(metricsBundle.deltas) > 0 || len(metricsBundle.logEvents) > 0 || len(metricsBundle.newFallbackAdmitted) > 0 {
+		st.pending = &pendingBundle{
+			deltas:              metricsBundle.deltas,
+			logEvents:           metricsBundle.logEvents,
+			newFallbackAdmitted: metricsBundle.newFallbackAdmitted,
 		}
 	}
-
-	if len(metricsBundle.deltas) > 0 {
-		if err := c.writer.ApplyDeltas(metricsBundle.deltas...); err != nil {
-			st.requeueFront(batch, c.maxQueueSize)
-			c.recordFailure(ctx, partKey, interval, collectedAt, err)
-			return CollectResult{}, fmt.Errorf("rundetail: apply deltas for %q: %w", effectiveName, err)
-		}
-	}
-
 	if len(outcome.failedRuns) > 0 {
 		st.requeueFront(outcome.failedRuns, c.maxQueueSize)
 		deferred = st.queueLen()
@@ -667,12 +695,9 @@ func (c *Collector) CollectAt(
 	if len(outcome.deniedRuns) > 0 {
 		st.retainDenied(outcome.deniedRuns, c.maxQueueSize)
 	}
+	c.pruneRecoveredDenied(st, streamKey, batch, outcome)
 
-	if c.logSink != nil && len(metricsBundle.logEvents) > 0 {
-		_, _ = c.logSink.ExportLogs(ctx, metricsBundle.logEvents)
-	}
-
-	coverage, complete, publishErr := c.resolveCoverage(outcome, st)
+	coverage, complete, publishErr := c.resolveCoverage(outcome, st, ranRecheck)
 	if coverage == snapshot.CoverageHealthy && !st.hasDeniedRetained() && len(outcome.failedRuns) == 0 {
 		st.degradedCoverage = ""
 		st.degradedErrMsg = ""
@@ -687,6 +712,12 @@ func (c *Collector) CollectAt(
 		}
 	}
 
+	flushedLogs, flushErr := c.flushPendingBundle(ctx, st, partKey, interval, collectedAt, effectiveName)
+	if flushErr != nil {
+		return CollectResult{}, flushErr
+	}
+	allLogs := combineLogEvents(replayedLogs, flushedLogs)
+
 	if publishErr != nil {
 		_ = c.writer.RecordFailure(partKey, coverage, interval, collectedAt, publishErr.Error())
 		return CollectResult{
@@ -699,7 +730,7 @@ func (c *Collector) CollectAt(
 			Plans:               outcome.plans,
 			Applies:             outcome.applies,
 			ConfigVersions:      outcome.configVersions,
-			LogEvents:           metricsBundle.logEvents,
+			LogEvents:           allLogs,
 			DeniedCount:         outcome.deniedCount,
 			AbsentCount:         outcome.absentCount,
 			TransientErrorCount: outcome.transientCount,
@@ -736,7 +767,7 @@ func (c *Collector) CollectAt(
 		Plans:               outcome.plans,
 		Applies:             outcome.applies,
 		ConfigVersions:      outcome.configVersions,
-		LogEvents:           metricsBundle.logEvents,
+		LogEvents:           allLogs,
 		DeniedCount:         outcome.deniedCount,
 		AbsentCount:         outcome.absentCount,
 		TransientErrorCount: outcome.transientCount,
@@ -820,6 +851,7 @@ type fetchBatchOutcome struct {
 	deniedRuns        []runs.ChangedRun
 	attempted         int
 	succeeded         int
+	skippedTerminal   int
 	deniedCount       int
 	absentCount       int
 	transientCount    int
@@ -862,6 +894,7 @@ func (c *Collector) fetchBatchEntities(
 		}
 		if seenTerm {
 			// Entity already reached a terminal state; skip needless re-fetch.
+			out.skippedTerminal++
 			continue
 		}
 
@@ -1359,7 +1392,134 @@ func resourceChangeCounts(additions, changes, destructions, imports *int) []reso
 	return out
 }
 
-func (c *Collector) resolveCoverage(outcome fetchBatchOutcome, st *orgRuntimeState) (snapshot.Coverage, bool, error) {
+func (c *Collector) flushPendingBundle(
+	ctx context.Context,
+	st *orgRuntimeState,
+	partKey snapshot.PartitionKey,
+	interval time.Duration,
+	collectedAt time.Time,
+	effectiveName string,
+) ([]otlp.LogEvent, error) {
+	if st.pending == nil {
+		return nil, nil
+	}
+	if len(st.pending.deltas) > 0 {
+		if err := c.writer.ApplyDeltas(st.pending.deltas...); err != nil {
+			c.recordFailure(ctx, partKey, interval, collectedAt, err)
+			return nil, fmt.Errorf("rundetail: apply deltas for %q: %w", effectiveName, err)
+		}
+		st.pending.deltas = nil
+		for _, wsID := range st.pending.newFallbackAdmitted {
+			if _, exists := st.fallbackAdmittedSet[wsID]; !exists {
+				st.fallbackAdmittedSet[wsID] = struct{}{}
+				st.fallbackAdmitted = append(st.fallbackAdmitted, wsID)
+			}
+		}
+		st.pending.newFallbackAdmitted = nil
+	}
+
+	var delivered []otlp.LogEvent
+	if len(st.pending.logEvents) > 0 {
+		if c.logSink != nil {
+			res, err := c.logSink.ExportLogs(ctx, st.pending.logEvents)
+			if err != nil {
+				c.recordFailure(ctx, partKey, interval, collectedAt, err)
+				return nil, fmt.Errorf("rundetail: export logs for %q: %w", effectiveName, err)
+			}
+			if !res.Acknowledged() {
+				ackErr := fmt.Errorf("rundetail: log sink did not acknowledge %d events (status=%s)", len(st.pending.logEvents), res.Status)
+				c.recordFailure(ctx, partKey, interval, collectedAt, ackErr)
+				return nil, ackErr
+			}
+		}
+		delivered = st.pending.logEvents
+		st.pending.logEvents = nil
+	}
+	st.pending = nil
+	return delivered, nil
+}
+
+func combineLogEvents(a, b []otlp.LogEvent) []otlp.LogEvent {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	out := make([]otlp.LogEvent, 0, len(a)+len(b))
+	out = append(out, a...)
+	out = append(out, b...)
+	return out
+}
+
+func (c *Collector) pruneRecoveredDenied(
+	st *orgRuntimeState,
+	streamKey checkpoint.StreamKey,
+	batch []runs.ChangedRun,
+	outcome fetchBatchOutcome,
+) {
+	if !st.hasDeniedRetained() {
+		return
+	}
+
+	unresolvedRuns := make(map[string]struct{}, len(outcome.failedRuns)+len(outcome.deniedRuns))
+	for _, ch := range outcome.failedRuns {
+		unresolvedRuns[ch.Run.ID] = struct{}{}
+	}
+	for _, ch := range outcome.deniedRuns {
+		unresolvedRuns[ch.Run.ID] = struct{}{}
+	}
+	resolvedBatchRuns := make(map[string]struct{}, len(batch))
+	for _, ch := range batch {
+		if _, bad := unresolvedRuns[ch.Run.ID]; !bad {
+			resolvedBatchRuns[ch.Run.ID] = struct{}{}
+		}
+	}
+
+	succeededEntities := make(map[string]struct{}, len(outcome.plans)+len(outcome.applies)+len(outcome.configVersions))
+	for _, p := range outcome.plans {
+		succeededEntities[string(entityPlan)+":"+p.ID] = struct{}{}
+	}
+	for _, a := range outcome.applies {
+		succeededEntities[string(entityApply)+":"+a.ID] = struct{}{}
+	}
+	for _, cv := range outcome.configVersions {
+		succeededEntities[string(entityConfigVersion)+":"+cv.ID] = struct{}{}
+	}
+
+	isResolvedEntity := func(kind entityKind, id string) bool {
+		if id == "" {
+			return true
+		}
+		if _, ok := succeededEntities[string(kind)+":"+id]; ok {
+			return true
+		}
+		seenTerm, err := c.hasDedup(st, streamKey, terminalDedupID(kind, id))
+		return err == nil && seenTerm
+	}
+
+	var remaining []string
+	for _, id := range st.deniedOrder {
+		ch, ok := st.deniedMap[id]
+		if !ok {
+			continue
+		}
+		if _, resolvedInBatch := resolvedBatchRuns[id]; resolvedInBatch {
+			delete(st.deniedMap, id)
+			continue
+		}
+		if isResolvedEntity(entityPlan, ch.Run.PlanID) &&
+			isResolvedEntity(entityApply, ch.Run.ApplyID) &&
+			isResolvedEntity(entityConfigVersion, ch.Run.ConfigurationVersionID) {
+			delete(st.deniedMap, id)
+			continue
+		}
+		remaining = append(remaining, id)
+	}
+	st.deniedOrder = remaining
+}
+
+func (c *Collector) resolveCoverage(outcome fetchBatchOutcome, st *orgRuntimeState, ranRecheck bool) (snapshot.Coverage, bool, error) {
 	if outcome.transientCount > 0 {
 		if outcome.succeeded > 0 {
 			// Preserve partial progress on metrics while signaling transient retry.
@@ -1374,11 +1534,17 @@ func (c *Collector) resolveCoverage(outcome fetchBatchOutcome, st *orgRuntimeSta
 		if outcome.absentCount > 0 {
 			return snapshot.CoveragePartial, false, nil
 		}
-		if st.hasDeniedRetained() || (st.degradedCoverage != "" && st.degradedCoverage != snapshot.CoverageHealthy) {
+		if st.hasDeniedRetained() {
 			if st.degradedCoverage != "" {
 				return st.degradedCoverage, false, nil
 			}
 			return snapshot.CoveragePartial, false, nil
+		}
+		if ranRecheck || outcome.skippedTerminal > 0 {
+			return snapshot.CoverageHealthy, true, nil
+		}
+		if st.degradedCoverage != "" && st.degradedCoverage != snapshot.CoverageHealthy {
+			return st.degradedCoverage, false, nil
 		}
 		return snapshot.CoverageHealthy, true, nil
 	}
