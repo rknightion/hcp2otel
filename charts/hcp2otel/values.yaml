@@ -1,0 +1,200 @@
+# Single-writer safety: hcp2otel uses an exclusive file lock on a local bbolt
+# checkpoint store and MUST NOT run more than one active replica.
+replicaCount: 1
+
+strategy:
+  type: Recreate
+
+nameOverride: ""
+fullnameOverride: ""
+
+commonLabels: {}
+podAnnotations: {}
+podLabels: {}
+
+image:
+  repository: ghcr.io/rknightion/hcp2otel
+  # Defaults to Chart.appVersion when empty.
+  tag: ""
+  # Optional immutable digest (e.g. sha256:...) appended instead of tag when set.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+  annotations: {}
+  name: ""
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+terminationGracePeriodSeconds: 30
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Durable single-writer state volume mounted at /var/lib/hcp2otel.
+persistence:
+  enabled: true
+  existingClaim: ""
+  storageClassName: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 1Gi
+  annotations: {}
+  labels: {}
+
+# Mount credentials exclusively from pre-existing Kubernetes Secrets under /run/secrets/...
+# Never embed inline tokens, passwords, or Secret resources in Helm values.
+existingSecret:
+  name: hcp2otel-secrets
+  # 256 decimal = 0400 octal. With pod fsGroup: 65532, UID 65532 reads mounted files safely.
+  defaultMode: 0400
+  mountPath: /run/secrets/hcp2otel
+  items:
+    - key: terraform_example_token
+      path: terraform_example_token
+
+# Optional extra pre-existing Secret mounts under /run/secrets/...
+secretMounts: []
+
+# Private ClusterIP Service for admin (/healthz, /readyz, /status) and optional Prometheus (/metrics).
+service:
+  type: ClusterIP
+  adminPort: 8080
+  metricsPort: 9464
+  annotations: {}
+  labels: {}
+
+probes:
+  liveness:
+    initialDelaySeconds: 10
+    periodSeconds: 15
+    timeoutSeconds: 3
+    failureThreshold: 3
+    successThreshold: 1
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+    successThreshold: 1
+
+# Optional Prometheus Operator ServiceMonitor (requires prometheus.enabled: true).
+serviceMonitor:
+  enabled: false
+  namespace: ""
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+  annotations: {}
+  honorLabels: false
+  relabelings: []
+  metricRelabelings: []
+
+# Optional NetworkPolicy isolating admin, metrics, and webhook listeners.
+networkPolicy:
+  enabled: false
+  # Allow kubelet/namespace probes to admin (8080). Leave empty to allow same-namespace pods.
+  adminFrom: []
+  # Restrict Prometheus /metrics scrapes when prometheus.enabled is true.
+  metricsFrom: []
+  # Restrict webhook ingress controller traffic when webhook.enabled is true.
+  webhookFrom: []
+  # Allow outbound HTTPS (443), DNS (53), and OTLP collector egress.
+  allowExternalEgress: true
+  otlpPort: 4318
+
+# --- Application configuration rendered into /etc/hcp2otel/config.yaml ---
+terraform:
+  api_url: https://app.terraform.io
+  organizations:
+    - name: example
+      principal: shared-reader
+      token_file: /run/secrets/hcp2otel/terraform_example_token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+
+otlp:
+  enabled: true
+  endpoint: https://collector.example:4318
+  protocol: http/protobuf
+  timeout: 10s
+  compression: none
+  tls: {}
+  metrics: {}
+  logs: {}
+  traces: {}
+
+prometheus:
+  enabled: false
+  listen: 0.0.0.0:9464
+  path: /metrics
+
+cardinality:
+  workspace_limit: 1000
+
+scheduler:
+  requests_per_second: 10
+  organization_runs_per_minute: 20
+  workers: 4
+
+checkpoint:
+  directory: /var/lib/hcp2otel
+  max_outbox_bytes: 67108864
+
+admin:
+  listen: 0.0.0.0:8080
+
+# Isolated webhook listener, separate Service, and disabled-by-default Ingress.
+# Ingress strictly targets ONLY the webhook service and never exposes admin or metrics.
+webhook:
+  enabled: false
+  listen: 0.0.0.0:8081
+  service:
+    port: 8081
+    annotations: {}
+    labels: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    labels: {}
+    hosts:
+      - host: hcp2otel-webhook.example.invalid
+        paths:
+          - path: /webhooks/terraform
+            pathType: Prefix
+    tls: []
