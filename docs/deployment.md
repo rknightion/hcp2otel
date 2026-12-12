@@ -35,13 +35,14 @@ Build the image locally:
 docker build -t hcp2otel:local .
 ```
 
-The synthetic Compose stack in [deploy/compose/docker-compose.yaml](../deploy/compose/docker-compose.yaml) and [deploy/compose/config.example.yaml](../deploy/compose/config.example.yaml) demonstrates the hardened runtime layout:
+The synthetic Compose stack in [deploy/compose/docker-compose.yaml](../deploy/compose/docker-compose.yaml) and [deploy/compose/config.example.yaml](../deploy/compose/config.example.yaml) demonstrates the hardened runtime layout. Because standalone Docker Compose ignores `uid`, `gid`, and `mode` on file-backed secrets, set host ownership to `65532:65532` with mode `0400`:
 
 ```sh
 mkdir -p deploy/compose/secrets
 printf '%s\n' 'replace-with-example-token' > deploy/compose/secrets/terraform_example_token
 printf '%s\n' 'replace-with-sandbox-token' > deploy/compose/secrets/terraform_sandbox_token
-chmod 0440 deploy/compose/secrets/terraform_*_token
+sudo chown 65532:65532 deploy/compose/secrets/terraform_*_token
+sudo chmod 0400 deploy/compose/secrets/terraform_*_token
 docker compose -f deploy/compose/docker-compose.yaml up -d
 ```
 
@@ -62,7 +63,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now hcp2otel
 ```
 
-The unit uses `DynamicUser=yes`, `StateDirectory=hcp2otel` (`0750`), `ConfigurationDirectory=hcp2otel`, `ReadOnlyPaths=/etc/hcp2otel`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `RestrictAddressFamilies=AF_INET AF_INET6`, `MemoryDenyWriteExecute=yes`, `SystemCallFilter=@system-service`, and `UMask=0077`. `ExecStartPre` runs `--check-config` before starting the exporter.
+The unit uses `DynamicUser=yes`, `StateDirectory=hcp2otel` (`0750`), `ConfigurationDirectory=hcp2otel` (`0755`, traversable by the dynamic user while `/etc/hcp2otel/secrets` stays `0700` `root:root`), `ReadOnlyPaths=/etc/hcp2otel`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `RestrictAddressFamilies=AF_INET AF_INET6`, `MemoryDenyWriteExecute=yes`, `SystemCallFilter=@system-service`, and `UMask=0077`. `ExecStartPre` runs `--check-config` before starting the exporter.
 
 ## Durable single-writer state
 
@@ -78,7 +79,7 @@ The unit uses `DynamicUser=yes`, `StateDirectory=hcp2otel` (`0750`), `Configurat
 Prefer `token_file` over `token_env` so bearer tokens never sit in process environments or unit files:
 
 - In systemd, `LoadCredential=terraform-example-token:/etc/hcp2otel/secrets/terraform-example-token` copies root-owned `0400` files into the unit's `CREDENTIALS_DIRECTORY` runtime directory, readable only by the dynamic service UID.
-- In Docker Compose, mount host secret files into `/run/secrets/` with permissions readable by UID `65532`. On non-Swarm hosts, ensure the host files grant read access to UID `65532` (for example `chown 65532:65532` with mode `0400`).
+- In Docker Compose, mount host secret files into `/run/secrets/` with permissions readable by UID/GID `65532:65532`. Because standalone Compose ignores `uid`, `gid`, and `mode` on file-backed secrets, set host ownership to `65532:65532` and mode `0400` (`sudo chown 65532:65532` and `sudo chmod 0400`).
 - `hcp2otel` resolves secrets once at startup after passing `--check-config`. Restart the container or service (`systemctl restart hcp2otel`) to pick up rotated credentials.
 
 ## Listener binding and network isolation
