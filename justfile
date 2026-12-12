@@ -36,6 +36,36 @@ lint:
 build:
     go build -trimpath -o bin/hcp2otel ./cmd/hcp2otel
 
+[private]
+_build-linux arch:
+    mkdir -p dist
+    version="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"; \
+    commit="${COMMIT:-$(git rev-parse --short=12 HEAD 2>/dev/null || echo none)}"; \
+    if [ -n "${DATE:-}" ]; then \
+        build_date="$DATE"; \
+    elif [ -n "${SOURCE_DATE_EPOCH:-}" ]; then \
+        build_date="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"; \
+    else \
+        build_date="$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD 2>/dev/null || echo 1970-01-01T00:00:00Z)"; \
+    fi; \
+    CGO_ENABLED=0 GOOS=linux GOARCH="{{ arch }}" GOWORK=off \
+        go build -trimpath -buildvcs=false \
+        -ldflags="-s -w -X main.version=${version} -X main.commit=${commit} -X main.date=${build_date}" \
+        -o "dist/hcp2otel-linux-{{ arch }}" ./cmd/hcp2otel
+
+# Build a reproducible static Linux amd64 binary into dist/.
+[group('build')]
+build-linux-amd64: (_build-linux "amd64")
+
+# Build a reproducible static Linux arm64 binary into dist/.
+[group('build')]
+build-linux-arm64: (_build-linux "arm64")
+
+# Build reproducible static Linux amd64 and arm64 binaries into dist/.
+[group('build')]
+build-static: build-linux-amd64 build-linux-arm64
+    (cd dist && sha256sum hcp2otel-linux-amd64 hcp2otel-linux-arm64 > SHA256SUMS)
+
 # Run race-enabled Go tests and exercise the CLI.
 [group('check')]
 [no-exit-message]

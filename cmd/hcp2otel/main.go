@@ -16,7 +16,11 @@ import (
 	"github.com/rknightion/hcp2otel/internal/config"
 )
 
-var version = "dev"
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -51,7 +55,11 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 2
 	}
 	if *showVersion {
-		_, _ = fmt.Fprintln(stdout, "hcp2otel", version)
+		if commit == "none" && date == "unknown" {
+			_, _ = fmt.Fprintln(stdout, "hcp2otel", version)
+		} else {
+			_, _ = fmt.Fprintf(stdout, "hcp2otel %s (commit=%s, date=%s)\n", version, commit, date)
+		}
 		return 0
 	}
 	if *demoMode {
