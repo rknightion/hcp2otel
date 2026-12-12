@@ -1,0 +1,66 @@
+# Synthetic single-writer Docker Compose example for hcp2otel.
+# Prepare local secret files before starting. Standalone Docker Compose
+# silently ignores uid/gid/mode on file-backed secrets, so set host ownership
+# and permissions to UID/GID 65532:65532 before starting:
+#   mkdir -p deploy/compose/secrets
+#   printf '%s\n' 'replace-with-example-token' > deploy/compose/secrets/terraform_example_token
+#   printf '%s\n' 'replace-with-sandbox-token' > deploy/compose/secrets/terraform_sandbox_token
+#   sudo chown 65532:65532 deploy/compose/secrets/terraform_*_token
+#   sudo chmod 0400 deploy/compose/secrets/terraform_*_token
+#
+# Healthcheck note:
+#   The runtime image uses gcr.io/distroless/static-debian12:nonroot and omits
+#   shells and HTTP clients (sh, curl, wget), so in-container exec healthchecks
+#   are intentionally omitted. Probe http://127.0.0.1:8080/healthz (liveness)
+#   and http://127.0.0.1:8080/readyz (readiness) from the host or orchestrator.
+
+services:
+  hcp2otel:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: hcp2otel:local
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    command:
+      - --config
+      - /etc/hcp2otel/config.yaml
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9464:9464"
+    volumes:
+      - ./config.example.yaml:/etc/hcp2otel/config.yaml:ro
+      - hcp2otel_state:/var/lib/hcp2otel
+    # Swarm honours uid/gid/mode below; standalone Compose binds the host files directly.
+    secrets:
+      - source: terraform_example_token
+        target: /run/secrets/terraform_example_token
+        uid: "65532"
+        gid: "65532"
+        mode: 0400
+      - source: terraform_sandbox_token
+        target: /run/secrets/terraform_sandbox_token
+        uid: "65532"
+        gid: "65532"
+        mode: 0400
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    restart: unless-stopped
+    # Single-writer checkpoint store: never scale beyond 1 replica on this volume.
+    deploy:
+      replicas: 1
+
+volumes:
+  hcp2otel_state:
+
+secrets:
+  terraform_example_token:
+    file: ./secrets/terraform_example_token
+  terraform_sandbox_token:
+    file: ./secrets/terraform_sandbox_token
