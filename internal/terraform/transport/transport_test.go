@@ -1807,3 +1807,55 @@ func TestCursorPaginationAndAuditNativeMetricsEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestFollowUpCollectorApprovedRoutesAndSensitiveRejections(t *testing.T) {
+	approved := []string{
+		"/api/v2/organizations/example-org/feature-sets",
+		"/api/v2/subscriptions/sub-example01",
+		"/api/v2/organizations/example-org/vcs-events",
+		"/api/v2/organizations/example-org/oauth-clients",
+		"/api/v2/organizations/example-org/github-app-installations",
+		"/api/v2/policy-evaluations/polseteval-1/policy-set-outcomes",
+		"/api/v2/policy-set-outcomes/polsetout-1",
+		"/api/v2/tf-policy-evaluations/tfpoleval-1/tf-policy-set-outcomes",
+		"/api/v2/tf-policy-set-outcomes/tfpolout-1",
+		"/api/v2/task-results/taskres-1/outcomes",
+		"/api/v2/organizations/example-org/token-ttl-policies",
+		"/api/v2/organizations/example-org/authentication-token",
+		"/api/v2/agent-pools/apool-1/authentication-tokens",
+		"/api/v2/stacks/st-1/stack-deployments",
+		"/api/v2/stacks/st-1/stack-deployments/prod/stack-deployment-runs",
+		"/api/v2/organizations/example-org/recoverable-items",
+		"/api/v2/workspace-transfers",
+		"/api/v2/organizations/example-org/hyok-configurations",
+		"/api/v2/hyok-configurations/hyok-1/hyok-customer-key-versions",
+	}
+	for _, p := range approved {
+		if _, ok := transport.MatchApprovedRoute(transport.AuthScopeAPI, p); !ok {
+			t.Errorf("expected AuthScopeAPI to approve %q", p)
+		}
+		if _, ok := transport.MatchApprovedRoute(transport.AuthScopeAudit, p); ok {
+			t.Errorf("expected AuthScopeAudit to reject %q", p)
+		}
+		if _, ok := transport.MatchApprovedRoute(transport.AuthScopeNativeMetrics, p); ok {
+			t.Errorf("expected AuthScopeNativeMetrics to reject %q", p)
+		}
+	}
+
+	// Sensitive sibling routes must remain strictly rejected.
+	rejected := []string{
+		"/api/v2/task-results/taskres-1/body",
+		"/api/v2/policy-sets/polset-1/parameters",
+		"/api/v2/oauth-clients/oc-1/oauth-tokens",
+		"/api/v2/hyok-encrypted-data-keys/edk-1",
+		"/api/v2/authentication-tokens/at-1",
+		"/api/v2/users/user-1/authentication-tokens",
+		"/api/v2/feature-sets",
+		"/api/v2/github-app-installations/123/repos",
+	}
+	for _, p := range rejected {
+		if _, ok := transport.MatchApprovedRoute(transport.AuthScopeAPI, p); ok {
+			t.Errorf("expected sensitive/excluded route %q to remain rejected", p)
+		}
+	}
+}
