@@ -1,0 +1,26 @@
+# Synthetic Prometheus-only metrics configuration for hcp2otel.
+# OTLP metrics, logs, and traces are disabled; Prometheus /metrics pull is enabled.
+terraform:
+  api_url: https://app.terraform.io
+  organizations:
+    - name: example-org
+      principal: shared-reader
+      token_file: /run/secrets/terraform_example_token
+
+otlp:
+  enabled: false
+
+prometheus:
+  enabled: true
+  listen: 127.0.0.1:9464
+  path: /metrics
+
+cardinality:
+  workspace_limit: 1000
+
+checkpoint:
+  directory: /var/lib/hcp2otel
+
+admin:
+  listen: 127.0.0.1:8080
+  status_page: true

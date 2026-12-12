@@ -1,0 +1,26 @@
+# Synthetic OTLP-only minimal configuration for hcp2otel.
+# Replace organisation names, OTLP endpoint, and secret file path before deploying.
+terraform:
+  api_url: https://app.terraform.io
+  organizations:
+    - name: example-org
+      principal: shared-reader
+      token_file: /run/secrets/terraform_example_token
+
+otlp:
+  enabled: true
+  endpoint: https://collector.example:4318
+  protocol: http/protobuf
+
+prometheus:
+  enabled: false
+
+cardinality:
+  workspace_limit: 1000
+
+checkpoint:
+  directory: /var/lib/hcp2otel
+
+admin:
+  listen: 127.0.0.1:8080
+  status_page: true
