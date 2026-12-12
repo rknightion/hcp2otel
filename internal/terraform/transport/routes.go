@@ -123,6 +123,8 @@ var approvedRoutes = compileApprovedRoutes([]approvedRouteDef{
 	{AuthScopeAPI, "/api/v2/stack-configurations/{stack_configuration_id}/stack-deployment-groups", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/stack-deployment-groups/{stack_deployment_group_id}/stack-deployment-runs", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/stack-deployment-runs/{stack_deployment_run_id}/stack-deployment-steps", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/registry-modules", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/registry-providers", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/workspaces/{workspace_id}/notification-configurations", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/projects/{project_id}/notification-configurations", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/workspaces/{workspace_id}/run-triggers", telemetry.ValueUnknown, nil},
