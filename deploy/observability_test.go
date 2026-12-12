@@ -622,12 +622,12 @@ func TestObservability_DualExportPathAgreement(t *testing.T) {
 			RequestsPerSecond:         50,
 			OrganizationRunsPerMinute: 120,
 			Workers:                   4,
-			InventoryInterval:         config.Duration(150 * time.Millisecond),
-			RunsInterval:              config.Duration(150 * time.Millisecond),
+			InventoryInterval:         config.Duration(2 * time.Second),
+			RunsInterval:              config.Duration(2 * time.Second),
 			RunsInitialLookback:       config.Duration(10 * 365 * 24 * time.Hour),
-			AssessmentsInterval:       config.Duration(250 * time.Millisecond),
-			AgentsInterval:            config.Duration(250 * time.Millisecond),
-			TokensInterval:            config.Duration(250 * time.Millisecond),
+			AssessmentsInterval:       config.Duration(2 * time.Second),
+			AgentsInterval:            config.Duration(2 * time.Second),
+			TokensInterval:            config.Duration(2 * time.Second),
 		},
 		Checkpoint: config.CheckpointConfig{Directory: t.TempDir()},
 		Admin:      config.AdminConfig{Listen: config.DefaultAdminListen},
@@ -642,7 +642,7 @@ func TestObservability_DualExportPathAgreement(t *testing.T) {
 		app.WithOutboxDrainInterval(100*time.Millisecond),
 		app.WithOptionalCollectors(app.OptionalCollectors{
 			Governance:         true,
-			GovernanceInterval: 300 * time.Millisecond,
+			GovernanceInterval: 2 * time.Second,
 		}),
 	)
 	if err != nil {
@@ -664,13 +664,14 @@ func TestObservability_DualExportPathAgreement(t *testing.T) {
 	for time.Now().Before(deadline) {
 		fams := scrapePrometheus(t, svc.PrometheusURL())
 		latest := otlpRecv.latestMetrics()
+		_, hasWS := fams["hcp_terraform_workspace_count"]
 		_, hasAssess := fams["hcp_terraform_assessment_count"]
 		_, hasAgents := fams["hcp_terraform_agent_count"]
 		_, hasTokens := fams["hcp_terraform_token_count"]
 		_, hasGov := fams["hcp_terraform_governance_execution_count"]
 		_, hasDur := fams["hcp_terraform_run_duration_seconds"]
 		otlpWS, okWS := sumOTLPMetricOrgScope(latest, telemetry.MetricWorkspaceCount, "org-example-01")
-		if hasAssess && hasAgents && hasTokens && hasGov && hasDur && okWS && otlpWS > 0 && len(otlpRecv.allLogs()) > 0 {
+		if hasWS && hasAssess && hasAgents && hasTokens && hasGov && hasDur && okWS && otlpWS > 0 && len(otlpRecv.allLogs()) > 0 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
