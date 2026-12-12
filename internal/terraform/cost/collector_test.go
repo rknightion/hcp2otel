@@ -448,8 +448,8 @@ func TestNegativeDeltasMixedCurrenciesAndExactDecimalSums(t *testing.T) {
 		"delta-monthly-cost":        "-42.50",
 		"currency":                  "EUR",
 	})
-	// Unrecognized currency -> telemetry.ValueUnknown ("unknown"), NEVER summed with USD or EUR!
-	srv.setEstimate("ce-unk-cur", map[string]any{
+	// GBP distinct from USD and EUR.
+	srv.setEstimate("ce-gbp-pos", map[string]any{
 		"status":                    "finished",
 		"resources-count":           1,
 		"matched-resources-count":   1,
@@ -457,7 +457,7 @@ func TestNegativeDeltasMixedCurrenciesAndExactDecimalSums(t *testing.T) {
 		"prior-monthly-cost":        "10.00",
 		"proposed-monthly-cost":     "60.00",
 		"delta-monthly-cost":        "50.00",
-		"currency":                  "XYZ",
+		"currency":                  "GBP",
 	})
 
 	ts := srv.start(t)
@@ -485,7 +485,7 @@ func TestNegativeDeltasMixedCurrenciesAndExactDecimalSums(t *testing.T) {
 		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-1", OrganizationID: "org-1", WorkspaceID: "ws-1", Status: "applied", CostEstimateID: "ce-usd-neg"}},
 		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-2", OrganizationID: "org-1", WorkspaceID: "ws-2", Status: "applied", CostEstimateID: "ce-usd-pos"}},
 		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-3", OrganizationID: "org-1", WorkspaceID: "ws-3", Status: "applied", CostEstimateID: "ce-eur-neg"}},
-		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-4", OrganizationID: "org-1", WorkspaceID: "ws-4", Status: "applied", CostEstimateID: "ce-unk-cur"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-4", OrganizationID: "org-1", WorkspaceID: "ws-4", Status: "applied", CostEstimateID: "ce-gbp-pos"}},
 	})
 
 	if _, err := collector.CollectAt(context.Background(), orgCfg, client, now, time.Minute); err != nil {
@@ -494,7 +494,7 @@ func TestNegativeDeltasMixedCurrenciesAndExactDecimalSums(t *testing.T) {
 
 	view := store.ReadAt(now)
 
-	// Org rollup: USD = -125.50 + 20.20 = -105.30; EUR = -42.50; unknown = 50.00.
+	// Org rollup: USD = -125.50 + 20.20 = -105.30; EUR = -42.50; GBP = 50.00.
 	orgDeltas := map[string]float64{}
 	for _, o := range findObservations(view.Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization) {
 		orgDeltas[attrVal(o, telemetry.AttrCurrency)] = o.Value
@@ -508,8 +508,8 @@ func TestNegativeDeltasMixedCurrenciesAndExactDecimalSums(t *testing.T) {
 	if math.Abs(orgDeltas["EUR"]-(-42.50)) > 1e-12 {
 		t.Fatalf("EUR org delta = %v, want -42.50", orgDeltas["EUR"])
 	}
-	if math.Abs(orgDeltas[telemetry.ValueUnknown]-50.00) > 1e-12 {
-		t.Fatalf("unknown currency org delta = %v, want 50.00", orgDeltas[telemetry.ValueUnknown])
+	if math.Abs(orgDeltas["GBP"]-50.00) > 1e-12 {
+		t.Fatalf("GBP currency org delta = %v, want 50.00", orgDeltas["GBP"])
 	}
 
 	// Verify prior and proposed gauges are also emitted and separated by currency.
@@ -535,7 +535,7 @@ func TestNegativeDeltasMixedCurrenciesAndExactDecimalSums(t *testing.T) {
 	}
 	projDeltas := findObservations(view.Gauges, telemetry.MetricCostDelta, telemetry.ScopeProject)
 	if len(projDeltas) != 3 {
-		t.Fatalf("expected 3 complete project delta series (prj-1 USD, prj-1 EUR, prj-2 unknown), got %d", len(projDeltas))
+		t.Fatalf("expected 3 complete project delta series (prj-1 USD, prj-1 EUR, prj-2 GBP), got %d", len(projDeltas))
 	}
 
 	// Verify Prometheus exposition renders negative gauge values cleanly.
@@ -1141,5 +1141,486 @@ func TestSchedulerSuspendsOn403DeniedAndDefaultCatalogueCompatibility(t *testing
 	}
 	if strings.Contains(st.Jobs[0].LastError, "Standard") {
 		t.Fatalf("scheduler LastError leaked upstream error-message: %q", st.Jobs[0].LastError)
+	}
+}
+
+func TestUnsupportedAndOmittedCurrenciesWithheld(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	srv := newMockCostServer()
+	srv.setEstimate("ce-inr", map[string]any{
+		"status":                    "finished",
+		"resources-count":           2,
+		"matched-resources-count":   2,
+		"unmatched-resources-count": 0,
+		"prior-monthly-cost":        "1000.00",
+		"proposed-monthly-cost":     "1500.00",
+		"delta-monthly-cost":        "500.00",
+		"currency":                  "INR",
+	})
+	srv.setEstimate("ce-brl", map[string]any{
+		"status":                    "finished",
+		"resources-count":           2,
+		"matched-resources-count":   2,
+		"unmatched-resources-count": 0,
+		"prior-monthly-cost":        "200.00",
+		"proposed-monthly-cost":     "350.00",
+		"delta-monthly-cost":        "150.00",
+		"currency":                  "BRL",
+	})
+	srv.setEstimate("ce-omitted", map[string]any{
+		"status":                    "finished",
+		"resources-count":           1,
+		"matched-resources-count":   1,
+		"unmatched-resources-count": 0,
+		"prior-monthly-cost":        "10.00",
+		"proposed-monthly-cost":     "35.00",
+		"delta-monthly-cost":        "25.00",
+	})
+	srv.setEstimate("ce-usd", map[string]any{
+		"status":                    "finished",
+		"resources-count":           1,
+		"matched-resources-count":   1,
+		"unmatched-resources-count": 0,
+		"prior-monthly-cost":        "10.00",
+		"proposed-monthly-cost":     "22.50",
+		"delta-monthly-cost":        "12.50",
+		"currency":                  "USD",
+	})
+	srv.setEstimate("ce-eur", map[string]any{
+		"status":                    "finished",
+		"resources-count":           1,
+		"matched-resources-count":   1,
+		"unmatched-resources-count": 0,
+		"prior-monthly-cost":        "40.00",
+		"proposed-monthly-cost":     "30.00",
+		"delta-monthly-cost":        "-10.00",
+		"currency":                  "EUR",
+	})
+
+	ts := srv.start(t)
+	client := newTestClient(t, ts.URL, "example", clk)
+
+	collector, err := cost.NewCollector(cost.Config{
+		Writer:                 store,
+		Catalogue:              cat,
+		FinancialDetailEnabled: true,
+		Clock:                  clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	orgCfg := config.OrganizationConfig{Name: "example", ID: "org-1"}
+	collector.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-inr", OrganizationID: "org-1", WorkspaceID: "ws-inr", ProjectID: "prj-1", Status: "applied", CostEstimateID: "ce-inr"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-brl", OrganizationID: "org-1", WorkspaceID: "ws-brl", ProjectID: "prj-1", Status: "applied", CostEstimateID: "ce-brl"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-omitted", OrganizationID: "org-1", WorkspaceID: "ws-omitted", ProjectID: "prj-1", Status: "applied", CostEstimateID: "ce-omitted"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-usd", OrganizationID: "org-1", WorkspaceID: "ws-usd", ProjectID: "prj-1", Status: "applied", CostEstimateID: "ce-usd"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-eur", OrganizationID: "org-1", WorkspaceID: "ws-eur", ProjectID: "prj-1", Status: "applied", CostEstimateID: "ce-eur"}},
+	})
+
+	res, err := collector.CollectAt(context.Background(), orgCfg, client, now, time.Minute)
+	if err != nil {
+		t.Fatalf("CollectAt: %v", err)
+	}
+	if res.StatusCounts[cost.StatusComplete] != 5 {
+		t.Fatalf("expected 5 complete coverage counts, got %+v", res.StatusCounts)
+	}
+
+	view := store.ReadAt(now)
+	for _, g := range view.Gauges {
+		if g.Instrument == telemetry.MetricCostDelta || g.Instrument == cost.MetricCostPrior || g.Instrument == cost.MetricCostProposed {
+			cur := attrVal(g, telemetry.AttrCurrency)
+			if cur != "USD" && cur != "EUR" {
+				t.Fatalf("unexpected monetary observation with non-known currency %q: %+v", cur, g)
+			}
+		}
+	}
+
+	orgDeltas := map[string]float64{}
+	for _, o := range findObservations(view.Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization) {
+		orgDeltas[attrVal(o, telemetry.AttrCurrency)] = o.Value
+	}
+	if len(orgDeltas) != 2 || orgDeltas["USD"] != 12.5 || orgDeltas["EUR"] != -10.0 {
+		t.Fatalf("expected only USD=12.5 and EUR=-10.0, got %+v", orgDeltas)
+	}
+
+	counts := findObservations(view.Gauges, cost.MetricCostEstimateCount, telemetry.ScopeOrganization)
+	if len(counts) != 1 || attrVal(counts[0], telemetry.AttrStatus) != "complete" || counts[0].Value != 5 {
+		t.Fatalf("expected cost.estimate.count{status=complete}=5, got %+v", counts)
+	}
+}
+
+func TestRestartRestoresTrackedEstimatesAndPendingRetries(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	cat := extendedCatalogue(t)
+
+	srv := newMockCostServer()
+	srv.setEstimate("ce-done", map[string]any{
+		"status":                    "finished",
+		"resources-count":           2,
+		"matched-resources-count":   2,
+		"unmatched-resources-count": 0,
+		"prior-monthly-cost":        "100.00",
+		"proposed-monthly-cost":     "142.50",
+		"delta-monthly-cost":        "42.50",
+		"currency":                  "USD",
+	})
+	srv.setHTTPStatus("ce-retry", http.StatusTooManyRequests, "rate limited")
+	ts := srv.start(t)
+	client := newTestClient(t, ts.URL, "example", clk)
+	orgCfg := config.OrganizationConfig{Name: "example", ID: "org-1", APIURL: ts.URL}
+
+	t.Run("financial detail enabled survives restart with zero run notifications", func(t *testing.T) {
+		cpDir := t.TempDir()
+		cp1, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("checkpoint.Open 1: %v", err)
+		}
+		store1, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore 1: %v", err)
+		}
+		c1, err := cost.NewCollector(cost.Config{
+			Writer:                 store1,
+			Checkpoints:            cp1,
+			Catalogue:              cat,
+			MaxFetchesPerTick:      1,
+			FinancialDetailEnabled: true,
+			Clock:                  clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector 1: %v", err)
+		}
+
+		c1.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+			{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-done", OrganizationID: "org-1", WorkspaceID: "ws-1", ProjectID: "prj-1", Status: "applied", CostEstimateID: "ce-done"}},
+			{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-retry", OrganizationID: "org-1", WorkspaceID: "ws-2", ProjectID: "prj-1", Status: "applied", CostEstimateID: "ce-retry"}},
+		})
+
+		// Tick 1 fetches ce-done (MaxFetchesPerTick=1), leaves ce-retry queued.
+		res1, err := c1.CollectAt(context.Background(), orgCfg, client, now, time.Minute)
+		if err != nil {
+			t.Fatalf("CollectAt 1: %v", err)
+		}
+		if res1.FetchesSucceeded != 1 || res1.PendingQueueLen != 1 {
+			t.Fatalf("unexpected pre-restart result: %+v", res1)
+		}
+		if err := cp1.Close(); err != nil {
+			t.Fatalf("cp1.Close: %v", err)
+		}
+
+		// Upstream recovers for ce-retry while restarted process comes up with zero new run notifications.
+		srv.setEstimate("ce-retry", map[string]any{
+			"status":                    "finished",
+			"resources-count":           1,
+			"matched-resources-count":   1,
+			"unmatched-resources-count": 0,
+			"prior-monthly-cost":        "10.00",
+			"proposed-monthly-cost":     "17.50",
+			"delta-monthly-cost":        "7.50",
+			"currency":                  "USD",
+		})
+
+		cp2, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("checkpoint.Open 2: %v", err)
+		}
+		defer cp2.Close()
+		store2, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore 2: %v", err)
+		}
+		c2, err := cost.NewCollector(cost.Config{
+			Writer:                 store2,
+			Checkpoints:            cp2,
+			Catalogue:              cat,
+			FinancialDetailEnabled: true,
+			Clock:                  clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector 2: %v", err)
+		}
+
+		// Zero OnRunsChanged calls on c2! CollectAt must restore ce-done + drain pending ce-retry.
+		res2, err := c2.CollectAt(context.Background(), orgCfg, client, now.Add(time.Minute), time.Minute)
+		if err != nil {
+			t.Fatalf("CollectAt 2: %v", err)
+		}
+		if res2.FetchesAttempted != 1 || res2.FetchesSucceeded != 1 || res2.PendingQueueLen != 0 {
+			t.Fatalf("unexpected post-restart fetch counts: %+v", res2)
+		}
+		if res2.StatusCounts[cost.StatusComplete] != 2 {
+			t.Fatalf("expected 2 complete estimates after restart, got %+v", res2.StatusCounts)
+		}
+		if srv.fetchCount("ce-done") != 1 {
+			t.Fatalf("expected ce-done NOT refetched after restart, got %d fetches", srv.fetchCount("ce-done"))
+		}
+
+		view := store2.ReadAt(now.Add(time.Minute))
+		orgDeltas := findObservations(view.Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization)
+		if len(orgDeltas) != 1 || orgDeltas[0].Value != 50.0 {
+			t.Fatalf("expected restored+drained org delta 50.0 USD, got %+v", orgDeltas)
+		}
+	})
+
+	t.Run("financial detail off persists zero monetary amounts in checkpoint", func(t *testing.T) {
+		cpDir := t.TempDir()
+		cp1, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+		store1, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		c1, err := cost.NewCollector(cost.Config{
+			Writer:                 store1,
+			Checkpoints:            cp1,
+			Catalogue:              cat,
+			FinancialDetailEnabled: false,
+			Clock:                  clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		srv.setEstimate("ce-secret-amt", map[string]any{
+			"status":                    "finished",
+			"resources-count":           1,
+			"matched-resources-count":   1,
+			"unmatched-resources-count": 0,
+			"prior-monthly-cost":        "777111.22",
+			"proposed-monthly-cost":     "888222.33",
+			"delta-monthly-cost":        "111111.11",
+			"currency":                  "USD",
+		})
+		c1.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+			{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-sec", OrganizationID: "org-1", WorkspaceID: "ws-1", Status: "applied", CostEstimateID: "ce-secret-amt"}},
+		})
+		if _, err := c1.CollectAt(context.Background(), orgCfg, client, now, time.Minute); err != nil {
+			t.Fatalf("CollectAt: %v", err)
+		}
+
+		cur, ok, err := cp1.Cursor(cost.StreamKey(mustURLHost(t, ts.URL), "org-1"))
+		if err != nil || !ok {
+			t.Fatalf("Cursor: ok=%v err=%v", ok, err)
+		}
+		for _, secret := range []string{"777111.22", "888222.33", "111111.11", "USD"} {
+			if strings.Contains(cur.Token, secret) {
+				t.Fatalf("checkpoint token leaked monetary detail %q when FinancialDetailEnabled=false: %s", secret, cur.Token)
+			}
+		}
+		_ = cp1.Close()
+
+		// Reopen and verify coverage survives with zero monetary amounts.
+		cp2, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("checkpoint.Open 2: %v", err)
+		}
+		defer cp2.Close()
+		store2, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore 2: %v", err)
+		}
+		c2, err := cost.NewCollector(cost.Config{
+			Writer:                 store2,
+			Checkpoints:            cp2,
+			Catalogue:              cat,
+			FinancialDetailEnabled: false,
+			Clock:                  clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector 2: %v", err)
+		}
+		res2, err := c2.CollectAt(context.Background(), orgCfg, client, now.Add(time.Minute), time.Minute)
+		if err != nil {
+			t.Fatalf("CollectAt 2: %v", err)
+		}
+		if res2.StatusCounts[cost.StatusComplete] != 1 {
+			t.Fatalf("expected restored complete count 1, got %+v", res2.StatusCounts)
+		}
+	})
+}
+
+func TestInventoryReconciliationPrunesDisappearedWorkspaces(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	srv := newMockCostServer()
+	srv.setEstimate("ce-a", map[string]any{
+		"status":                    "finished",
+		"resources-count":           1,
+		"matched-resources-count":   1,
+		"unmatched-resources-count": 0,
+		"delta-monthly-cost":        "100.00",
+		"currency":                  "USD",
+	})
+	srv.setEstimate("ce-b", map[string]any{
+		"status":                    "finished",
+		"resources-count":           1,
+		"matched-resources-count":   1,
+		"unmatched-resources-count": 0,
+		"delta-monthly-cost":        "250.00",
+		"currency":                  "USD",
+	})
+	ts := srv.start(t)
+	host := mustURLHost(t, ts.URL)
+	client := newTestClient(t, ts.URL, "example", clk)
+
+	invAandB := buildTestInventory(t, "example", "org-1", host, map[string]string{
+		"ws-a": "prj-1",
+		"ws-b": "prj-2",
+	}, 100)
+	invAandB.CollectedAt = now
+	inv := newStaticInventoryProvider(invAandB)
+
+	collector, err := cost.NewCollector(cost.Config{
+		Writer:                 store,
+		Inventory:              inv,
+		Catalogue:              cat,
+		InventoryMaxAge:        5 * time.Minute,
+		FinancialDetailEnabled: true,
+		Clock:                  clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	orgCfg := config.OrganizationConfig{Name: "example", ID: "org-1"}
+	collector.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-a", OrganizationID: "org-1", WorkspaceID: "ws-a", ProjectID: "prj-1", Status: "applied", CostEstimateID: "ce-a"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-b", OrganizationID: "org-1", WorkspaceID: "ws-b", ProjectID: "prj-2", Status: "applied", CostEstimateID: "ce-b"}},
+	})
+	if _, err := collector.CollectAt(context.Background(), orgCfg, client, now, time.Minute); err != nil {
+		t.Fatalf("CollectAt 1: %v", err)
+	}
+
+	// Verify initial total is 350 USD across ws-a and ws-b.
+	view1 := store.ReadAt(now)
+	org1 := findObservations(view1.Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization)
+	if len(org1) != 1 || org1[0].Value != 350.0 {
+		t.Fatalf("expected initial org delta 350.0, got %+v", org1)
+	}
+
+	// Publish a PARTIAL inventory partition removing ws-b -> MUST NOT prune ws-b while inventory is partial/not healthy.
+	invPartKey := snapshot.PartitionKey{Product: "terraform", Host: host, OrganizationID: "org-1", Collector: "inventory", Scope: telemetry.ScopeOrganization}
+	if err := store.Publish(snapshot.PartitionUpdate{
+		Key:         invPartKey,
+		Coverage:    snapshot.CoveragePartial,
+		CollectedAt: now.Add(time.Minute),
+		Interval:    5 * time.Minute,
+		Complete:    true,
+	}); err != nil {
+		t.Fatalf("publish partial inventory: %v", err)
+	}
+	invOnlyA := buildTestInventory(t, "example", "org-1", host, map[string]string{
+		"ws-a": "prj-1",
+	}, 100)
+	invOnlyA.CollectedAt = now.Add(time.Minute)
+	inv.mu.Lock()
+	inv.snaps["example"] = invOnlyA
+	inv.mu.Unlock()
+
+	resPartial, err := collector.CollectAt(context.Background(), orgCfg, client, now.Add(time.Minute), time.Minute)
+	if err != nil {
+		t.Fatalf("CollectAt partial inv: %v", err)
+	}
+	if resPartial.StatusCounts[cost.StatusComplete] != 2 {
+		t.Fatalf("partial inventory should NOT prune ws-b, got %+v", resPartial.StatusCounts)
+	}
+
+	// Now publish a fresh HEALTHY inventory removing ws-b -> ws-b MUST be pruned from coverage & totals!
+	if err := store.Publish(snapshot.PartitionUpdate{
+		Key:         invPartKey,
+		Coverage:    snapshot.CoverageHealthy,
+		CollectedAt: now.Add(2 * time.Minute),
+		Interval:    5 * time.Minute,
+		Complete:    true,
+	}); err != nil {
+		t.Fatalf("publish healthy inventory: %v", err)
+	}
+	invOnlyA.CollectedAt = now.Add(2 * time.Minute)
+	inv.mu.Lock()
+	inv.snaps["example"] = invOnlyA
+	inv.mu.Unlock()
+
+	resPruned, err := collector.CollectAt(context.Background(), orgCfg, client, now.Add(2*time.Minute), time.Minute)
+	if err != nil {
+		t.Fatalf("CollectAt pruned: %v", err)
+	}
+	if resPruned.StatusCounts[cost.StatusComplete] != 1 || len(resPruned.Records) != 1 || resPruned.Records[0].WorkspaceID != "ws-a" {
+		t.Fatalf("expected ws-b pruned leaving only ws-a, got records=%+v counts=%+v", resPruned.Records, resPruned.StatusCounts)
+	}
+
+	view2 := store.ReadAt(now.Add(2 * time.Minute))
+	org2 := findObservations(view2.Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization)
+	if len(org2) != 1 || org2[0].Value != 100.0 {
+		t.Fatalf("expected org delta 100.0 after ws-b pruned, got %+v", org2)
+	}
+	for _, o := range view2.Gauges {
+		if o.WorkspaceID == "ws-b" || o.ProjectID == "prj-2" {
+			t.Fatalf("pruned workspace ws-b / project prj-2 still emitted metric %+v", o)
+		}
+	}
+}
+
+func TestMaxTrackedRunsBoundEnforcedAcrossWorkspaces(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	srv := newMockCostServer()
+	ts := srv.start(t)
+	client := newTestClient(t, ts.URL, "example", clk)
+
+	collector, err := cost.NewCollector(cost.Config{
+		Writer:               store,
+		Catalogue:            cat,
+		MaxTrackedRunsPerOrg: 3,
+		Clock:                clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	orgCfg := config.OrganizationConfig{Name: "example", ID: "org-1"}
+	// 5 distinct workspaces, 1 run each, staggered ObservedAt.
+	collector.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, ObservedAt: now.Add(1 * time.Second), Run: runs.RunRecord{ID: "run-1", OrganizationID: "org-1", WorkspaceID: "ws-1", Status: "planned_and_finished"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now.Add(2 * time.Second), Run: runs.RunRecord{ID: "run-2", OrganizationID: "org-1", WorkspaceID: "ws-2", Status: "planned_and_finished"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now.Add(3 * time.Second), Run: runs.RunRecord{ID: "run-3", OrganizationID: "org-1", WorkspaceID: "ws-3", Status: "planned_and_finished"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now.Add(4 * time.Second), Run: runs.RunRecord{ID: "run-4", OrganizationID: "org-1", WorkspaceID: "ws-4", Status: "planned_and_finished"}},
+		{Kind: runs.ChangeCompleted, ObservedAt: now.Add(5 * time.Second), Run: runs.RunRecord{ID: "run-5", OrganizationID: "org-1", WorkspaceID: "ws-5", Status: "planned_and_finished"}},
+	})
+
+	res, err := collector.CollectAt(context.Background(), orgCfg, client, now.Add(6*time.Second), time.Minute)
+	if err != nil {
+		t.Fatalf("CollectAt: %v", err)
+	}
+	if len(res.Records) != 3 {
+		t.Fatalf("expected strictly <= 3 tracked runs, got %d (%+v)", len(res.Records), res.Records)
+	}
+	gotIDs := []string{res.Records[0].RunID, res.Records[1].RunID, res.Records[2].RunID}
+	wantIDs := []string{"run-3", "run-4", "run-5"}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("expected oldest workspaces evicted deterministically leaving %v, got %v", wantIDs, gotIDs)
 	}
 }

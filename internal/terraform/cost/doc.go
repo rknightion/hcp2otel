@@ -18,11 +18,17 @@
 //     when [ExtraInstruments] are registered on the telemetry catalogue.
 //   - When FinancialDetailEnabled is true, [telemetry.MetricCostDelta] (and
 //     optional prior/proposed gauges via [ExtraInstruments]) are emitted
-//     strictly separated by normalized ISO-4217 currency (with unrecognized codes
-//     mapped to [telemetry.ValueUnknown]) and bounded at workspace scope via
+//     strictly separated by normalized ISO-4217 currency; estimates with
+//     omitted or unsupported currencies keep coverage counts while withholding
+//     monetary amounts, and workspace scope is bounded via
 //     [telemetry.EntityAdmitter].
 //   - Upstream error-message strings and per-resource pricing breakdowns are
-//     strictly excluded from parsing, telemetry, snapshots, and errors.
+//     strictly excluded from parsing, telemetry, snapshots, checkpoints, and errors.
+//   - Optional [checkpoint.Store] persistence preserves tracked cost state and
+//     pending retries across restarts independently of runs transition
+//     deduplication (never persisting monetary amounts when
+//     FinancialDetailEnabled is false), and fresh complete inventory snapshots
+//     prune disappeared workspaces.
 //
 // App wiring (#12):
 //   - Register [Collector] on [runs.Collector.RegisterObserver].

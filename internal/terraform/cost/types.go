@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/rknightion/hcp2otel/internal/checkpoint"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
@@ -35,6 +36,10 @@ const (
 	// DefaultMaxTrackedRunsPerOrg bounds how many run estimate records are
 	// retained in memory per organization.
 	DefaultMaxTrackedRunsPerOrg = 10_000
+
+	// DefaultInventoryMaxAge bounds how old an inventory snapshot may be before
+	// it is no longer treated as authoritative for pruning disappeared workspaces.
+	DefaultInventoryMaxAge = 15 * time.Minute
 )
 
 // EstimateStatus classifies a run's cost-estimate coverage into a bounded enum.
@@ -152,9 +157,17 @@ func ExtraInstruments() []telemetry.Instrument {
 type Config struct {
 	// Writer receives published cost gauge partitions and failure coverage. Required.
 	Writer snapshot.Writer
+	// Checkpoints optionally persists tracked cost state and pending retries
+	// across process restarts independently of runs transition deduplication.
+	// When FinancialDetailEnabled is false, no monetary amounts are persisted.
+	Checkpoints *checkpoint.Store
 	// Inventory supplies immutable OrgInventory snapshots for workspace-to-project
-	// joins and shared workspace cardinality admission. Optional.
+	// joins, shared workspace cardinality admission, and pruning disappeared workspaces.
+	// Optional.
 	Inventory inventory.Provider
+	// InventoryMaxAge sets the maximum age of an inventory snapshot considered
+	// authoritative for pruning disappeared workspaces (defaults to DefaultInventoryMaxAge).
+	InventoryMaxAge time.Duration
 	// Catalogue validates emitted telemetry observations. When nil, uses
 	// Writer's catalogue if exposed, otherwise telemetry.DefaultCatalogue().
 	Catalogue *telemetry.Catalogue

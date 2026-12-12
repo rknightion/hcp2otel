@@ -3,6 +3,7 @@ package cost
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rknightion/hcp2otel/internal/checkpoint"
 	"github.com/rknightion/hcp2otel/internal/config"
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
@@ -24,7 +26,20 @@ import (
 const (
 	productName   = "terraform"
 	collectorName = "cost"
+
+	persistedStateVersion = 1
 )
+
+// StreamKey returns the canonical checkpoint.StreamKey used by the cost
+// collector for an API host and immutable organization ID.
+func StreamKey(host, orgID string) checkpoint.StreamKey {
+	return checkpoint.StreamKey{
+		Product:      productName,
+		Source:       host,
+		Organization: orgID,
+		Stream:       collectorName,
+	}
+}
 
 var _ runs.ChangeObserver = (*Collector)(nil)
 
@@ -63,6 +78,9 @@ type orgRuntimeState struct {
 	stateMu sync.Mutex
 
 	resolvedOrgID string
+	resolvedHost  string
+	restoredKey   checkpoint.StreamKey
+	hasRestored   bool
 	nextSeq       uint64
 
 	pendingQueue []pendingFetch
@@ -101,11 +119,13 @@ type catalogueSpecs struct {
 // telemetry under strict financial-detail opt-in and privacy controls.
 type Collector struct {
 	writer                    snapshot.Writer
+	checkpoints               *checkpoint.Store
 	inventory                 inventory.Provider
 	catalogue                 *telemetry.Catalogue
 	admitter                  *telemetry.EntityAdmitter
 	specs                     catalogueSpecs
 	interval                  time.Duration
+	inventoryMaxAge           time.Duration
 	capabilityRecheckInterval time.Duration
 	maxFetchesPerTick         int
 	maxTrackedRunsPerOrg      int
@@ -152,6 +172,10 @@ func NewCollector(cfg Config) (*Collector, error) {
 	if interval <= 0 {
 		interval = DefaultInterval
 	}
+	inventoryMaxAge := cfg.InventoryMaxAge
+	if inventoryMaxAge <= 0 {
+		inventoryMaxAge = DefaultInventoryMaxAge
+	}
 	recheck := cfg.CapabilityRecheckInterval
 	if recheck <= 0 {
 		recheck = scheduler.DefaultCapabilityRecheckInterval
@@ -177,11 +201,13 @@ func NewCollector(cfg Config) (*Collector, error) {
 
 	return &Collector{
 		writer:                    cfg.Writer,
+		checkpoints:               cfg.Checkpoints,
 		inventory:                 cfg.Inventory,
 		catalogue:                 cat,
 		admitter:                  admitter,
 		specs:                     specs,
 		interval:                  interval,
+		inventoryMaxAge:           inventoryMaxAge,
 		capabilityRecheckInterval: recheck,
 		maxFetchesPerTick:         maxFetches,
 		maxTrackedRunsPerOrg:      maxTracked,
@@ -263,9 +289,40 @@ func (c *Collector) OnRunsChanged(_ context.Context, org config.OrganizationConf
 	}
 	effectiveName := org.EffectiveName()
 	st := c.getOrgState(effectiveName)
+	inv, hasInv := c.lookupInventory(org)
 
 	st.stateMu.Lock()
 	defer st.stateMu.Unlock()
+
+	orgID := org.ID
+	if orgID == "" && hasInv && inv.OrganizationID != "" {
+		orgID = inv.OrganizationID
+	}
+	if orgID == "" && st.resolvedOrgID != "" {
+		orgID = st.resolvedOrgID
+	}
+	if orgID == "" {
+		for _, ch := range changes {
+			if ch.Run.OrganizationID != "" {
+				orgID = ch.Run.OrganizationID
+				break
+			}
+		}
+	}
+	if orgID == "" {
+		orgID = effectiveName
+	}
+	host := st.resolvedHost
+	if host == "" && hasInv && inv.Host != "" {
+		host = inv.Host
+	}
+	if host == "" {
+		host = extractHost("", org.EffectiveAPIURL())
+	}
+	streamKey := StreamKey(host, orgID)
+	_ = c.ensureRestoredLocked(st, streamKey)
+
+	var latestObservedAt time.Time
 
 	for _, ch := range changes {
 		run := ch.Run
@@ -295,6 +352,9 @@ func (c *Collector) OnRunsChanged(_ context.Context, org config.OrganizationConf
 		}
 		if !run.UpdatedAt.IsZero() {
 			tr.UpdatedAt = run.UpdatedAt
+		}
+		if observedAt.After(latestObservedAt) {
+			latestObservedAt = observedAt
 		}
 		tr.Seq = st.nextSeq
 		tr.ObservedAt = observedAt
@@ -366,6 +426,10 @@ func (c *Collector) OnRunsChanged(_ context.Context, org config.OrganizationConf
 	}
 
 	c.pruneTrackedRunsLocked(st)
+	if latestObservedAt.IsZero() {
+		latestObservedAt = c.clock().UTC()
+	}
+	_ = c.persistOrgStateLocked(st, streamKey, latestObservedAt)
 }
 
 // Collect processes up to MaxFetchesPerTick queued cost-estimate reads for org
@@ -398,6 +462,13 @@ func (c *Collector) CollectAt(
 
 	rc := c.resolveOrgContext(org, client, st)
 	partKey := c.partitionKey(rc.host, rc.orgID)
+	streamKey := StreamKey(rc.host, rc.orgID)
+
+	if err := c.ensureRestored(st, streamKey); err != nil {
+		safeErr := sanitizeError(err)
+		c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+		return CollectResult{}, safeErr
+	}
 
 	toFetch := c.popPendingBatch(st)
 
@@ -491,6 +562,7 @@ func (c *Collector) CollectAt(
 	if attempted > 0 && succeeded == 0 {
 		if sawDenied {
 			c.requeueFront(st, deniedItems)
+			_ = c.persistOrgState(st, streamKey, collectedAt)
 			c.recordFailure(ctx, partKey, interval, collectedAt, lastDeniedErr)
 			return CollectResult{
 				OrganizationName: org.Name,
@@ -504,6 +576,7 @@ func (c *Collector) CollectAt(
 			}, lastDeniedErr
 		}
 		if sawTransient {
+			_ = c.persistOrgState(st, streamKey, collectedAt)
 			c.recordFailure(ctx, partKey, interval, collectedAt, lastTransientErr)
 			return CollectResult{
 				OrganizationName: org.Name,
@@ -522,6 +595,16 @@ func (c *Collector) CollectAt(
 	// estimates as unavailable rather than dropping the healthy workspace data.
 	for _, item := range deniedItems {
 		c.applyNonFetchStatus(st, item, StatusUnavailable, false, collectedAt)
+	}
+
+	if c.shouldReconcileInventory(rc, collectedAt) {
+		c.reconcileTrackedRunsWithInventory(st, rc.inventory.Workspaces)
+	}
+
+	if err := c.persistOrgState(st, streamKey, collectedAt); err != nil {
+		safeErr := sanitizeError(err)
+		c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+		return CollectResult{}, safeErr
 	}
 
 	remainingQueue := c.queueDepth(st)
@@ -783,17 +866,47 @@ func (c *Collector) pruneTrackedRunsLocked(st *orgRuntimeState) {
 	}
 	latestByWS := latestRunIDByWorkspace(st.trackedRuns)
 	evictable := make([]*trackedRunState, 0, len(st.trackedRuns))
+	protected := make([]*trackedRunState, 0, len(latestByWS))
 	for id, tr := range st.trackedRuns {
 		if tr.WorkspaceID != "" && latestByWS[tr.WorkspaceID] == id {
+			protected = append(protected, tr)
 			continue
 		}
 		evictable = append(evictable, tr)
 	}
 	slices.SortFunc(evictable, compareTrackedRunOrder)
-	excess := len(st.trackedRuns) - c.maxTrackedRunsPerOrg
-	for i := 0; i < excess && i < len(evictable); i++ {
-		delete(st.trackedRuns, evictable[i].RunID)
+	for _, tr := range evictable {
+		if len(st.trackedRuns) <= c.maxTrackedRunsPerOrg {
+			return
+		}
+		delete(st.trackedRuns, tr.RunID)
 	}
+	if len(st.trackedRuns) <= c.maxTrackedRunsPerOrg {
+		return
+	}
+	// Fallback when distinct observed workspaces exceed MaxTrackedRunsPerOrg:
+	// evict the oldest workspace's latest run deterministically by ObservedAt,
+	// Seq, then RunID so the configured bound is strictly enforced.
+	slices.SortFunc(protected, compareLatestFallbackOrder)
+	for _, tr := range protected {
+		if len(st.trackedRuns) <= c.maxTrackedRunsPerOrg {
+			return
+		}
+		delete(st.trackedRuns, tr.RunID)
+	}
+}
+
+func compareLatestFallbackOrder(a, b *trackedRunState) int {
+	if !a.ObservedAt.Equal(b.ObservedAt) {
+		if a.ObservedAt.Before(b.ObservedAt) {
+			return -1
+		}
+		return 1
+	}
+	if c := cmp.Compare(a.Seq, b.Seq); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.RunID, b.RunID)
 }
 
 func latestRunIDByWorkspace(runsMap map[string]*trackedRunState) map[string]string {
@@ -861,6 +974,7 @@ func (c *Collector) resolveOrgContext(
 		orgID = org.EffectiveName()
 	}
 	st.resolvedOrgID = orgID
+	st.resolvedHost = host
 	st.stateMu.Unlock()
 
 	var projByWS map[string]string
@@ -1164,6 +1278,9 @@ func (c *Collector) buildCurrencyAmountObservations(
 			continue
 		}
 		cur := c.specs.currency.Normalize(amt.currency)
+		if cur == "" || cur == telemetry.ValueUnknown {
+			continue
+		}
 		addRat(orgRats, cur, val)
 
 		if amt.workspaceID == "" {
@@ -1379,4 +1496,323 @@ func extractHost(origin, fallbackURL string) string {
 		}
 	}
 	return "unknown"
+}
+
+func (c *Collector) shouldReconcileInventory(rc resolvedOrgContext, collectedAt time.Time) bool {
+	if !rc.hasInventory || rc.inventory.OrganizationID != rc.orgID {
+		return false
+	}
+	if rc.inventory.CollectedAt.IsZero() || rc.inventory.Workspaces == nil {
+		return false
+	}
+	if err := rc.inventory.Admission.Validate(); err != nil {
+		return false
+	}
+	if collectedAt.Sub(rc.inventory.CollectedAt) > c.inventoryMaxAge {
+		return false
+	}
+	if reader, ok := c.writer.(snapshot.Reader); ok {
+		invPart := snapshot.PartitionKey{
+			Product:        productName,
+			Host:           rc.host,
+			OrganizationID: rc.orgID,
+			Collector:      "inventory",
+			Scope:          telemetry.ScopeOrganization,
+		}
+		view := reader.ReadAt(collectedAt)
+		for _, p := range view.Partitions {
+			if p.Key == invPart {
+				return !p.Expired && p.ReportedCoverage == snapshot.CoverageHealthy
+			}
+		}
+	}
+	return true
+}
+
+func (c *Collector) reconcileTrackedRunsWithInventory(st *orgRuntimeState, visibleWorkspaces map[string]inventory.WorkspaceRecord) {
+	st.stateMu.Lock()
+	defer st.stateMu.Unlock()
+
+	for runID, tr := range st.trackedRuns {
+		if tr.WorkspaceID == "" {
+			continue
+		}
+		if _, exists := visibleWorkspaces[tr.WorkspaceID]; !exists {
+			delete(st.trackedRuns, runID)
+		}
+	}
+
+	if len(st.pendingQueue) > 0 {
+		kept := st.pendingQueue[:0]
+		for _, item := range st.pendingQueue {
+			if item.WorkspaceID != "" {
+				if _, exists := visibleWorkspaces[item.WorkspaceID]; !exists {
+					delete(st.queuedKeys, dedupKey{CostEstimateID: item.CostEstimateID, RunStatus: item.RunStatus})
+					continue
+				}
+			}
+			kept = append(kept, item)
+		}
+		st.pendingQueue = kept
+	}
+}
+
+type persistedCostEstimate struct {
+	ID                      string         `json:"id"`
+	RawStatus               string         `json:"raw_status,omitempty"`
+	Terminal                bool           `json:"terminal,omitempty"`
+	Status                  EstimateStatus `json:"status"`
+	ResourcesCount          *int           `json:"resources_count,omitempty"`
+	MatchedResourcesCount   *int           `json:"matched_resources_count,omitempty"`
+	UnmatchedResourcesCount *int           `json:"unmatched_resources_count,omitempty"`
+	Currency                string         `json:"currency,omitempty"`
+	DeltaMonthlyCost        string         `json:"delta_monthly_cost,omitempty"`
+	PriorMonthlyCost        string         `json:"prior_monthly_cost,omitempty"`
+	ProposedMonthlyCost     string         `json:"proposed_monthly_cost,omitempty"`
+	FetchedAt               time.Time      `json:"fetched_at,omitempty"`
+}
+
+type persistedTrackedRun struct {
+	RunID          string         `json:"run_id"`
+	CostEstimateID string         `json:"cost_estimate_id,omitempty"`
+	OrganizationID string         `json:"organization_id,omitempty"`
+	WorkspaceID    string         `json:"workspace_id,omitempty"`
+	ProjectID      string         `json:"project_id,omitempty"`
+	RunStatus      string         `json:"run_status,omitempty"`
+	CreatedAt      time.Time      `json:"created_at,omitempty"`
+	UpdatedAt      time.Time      `json:"updated_at,omitempty"`
+	Seq            uint64         `json:"seq,omitempty"`
+	HasEstimate    bool           `json:"has_estimate,omitempty"`
+	Status         EstimateStatus `json:"status"`
+	ObservedAt     time.Time      `json:"observed_at,omitempty"`
+}
+
+type persistedOrgState struct {
+	Version           int                     `json:"version"`
+	ResolvedOrgID     string                  `json:"resolved_org_id,omitempty"`
+	NextSeq           uint64                  `json:"next_seq,omitempty"`
+	PendingQueue      []pendingFetch          `json:"pending_queue,omitempty"`
+	FetchedKeys       []dedupKey              `json:"fetched_keys,omitempty"`
+	TerminalEstimates []string                `json:"terminal_estimates,omitempty"`
+	Estimates         []persistedCostEstimate `json:"estimates,omitempty"`
+	TrackedRuns       []persistedTrackedRun   `json:"tracked_runs,omitempty"`
+}
+
+func (c *Collector) ensureRestored(st *orgRuntimeState, key checkpoint.StreamKey) error {
+	if c.checkpoints == nil {
+		return nil
+	}
+	st.stateMu.Lock()
+	defer st.stateMu.Unlock()
+	return c.ensureRestoredLocked(st, key)
+}
+
+func (c *Collector) ensureRestoredLocked(st *orgRuntimeState, key checkpoint.StreamKey) error {
+	if c.checkpoints == nil {
+		return nil
+	}
+	if st.hasRestored && st.restoredKey == key {
+		return nil
+	}
+	cur, ok, err := c.checkpoints.Cursor(key)
+	if err != nil {
+		return err
+	}
+	st.hasRestored = true
+	st.restoredKey = key
+	if !ok || cur.Token == "" {
+		return nil
+	}
+	var snap persistedOrgState
+	if err := json.Unmarshal([]byte(cur.Token), &snap); err != nil {
+		return fmt.Errorf("decode persisted cost state: %w", err)
+	}
+	if snap.ResolvedOrgID != "" && st.resolvedOrgID == "" {
+		st.resolvedOrgID = snap.ResolvedOrgID
+	}
+	if snap.NextSeq > st.nextSeq {
+		st.nextSeq = snap.NextSeq
+	}
+	for _, k := range snap.FetchedKeys {
+		c.recordFetchedKeyLocked(st, k)
+	}
+	for _, ceID := range snap.TerminalEstimates {
+		if ceID != "" {
+			st.terminalEstimates[ceID] = true
+		}
+	}
+	for _, pe := range snap.Estimates {
+		if pe.ID == "" {
+			continue
+		}
+		if _, exists := st.estimatesByID[pe.ID]; exists {
+			continue
+		}
+		est := parsedCostEstimate{
+			ID:                      pe.ID,
+			RawStatus:               pe.RawStatus,
+			Terminal:                pe.Terminal,
+			Status:                  pe.Status,
+			ResourcesCount:          cloneIntPtr(pe.ResourcesCount),
+			MatchedResourcesCount:   cloneIntPtr(pe.MatchedResourcesCount),
+			UnmatchedResourcesCount: cloneIntPtr(pe.UnmatchedResourcesCount),
+			FetchedAt:               pe.FetchedAt,
+		}
+		if c.financialDetailEnabled {
+			normCur := c.specs.currency.Normalize(pe.Currency)
+			if normCur != "" && normCur != telemetry.ValueUnknown {
+				est.Currency = normCur
+				if state, rat, raw := parseDecimalString(pe.DeltaMonthlyCost); state == decimalValid {
+					est.DeltaRat = rat
+					est.DeltaRaw = raw
+				}
+				if state, rat, raw := parseDecimalString(pe.PriorMonthlyCost); state == decimalValid {
+					est.PriorRat = rat
+					est.PriorRaw = raw
+				}
+				if state, rat, raw := parseDecimalString(pe.ProposedMonthlyCost); state == decimalValid {
+					est.ProposedRat = rat
+					est.ProposedRaw = raw
+				}
+			}
+		}
+		c.storeEstimateLocked(st, est)
+		if est.Terminal {
+			st.terminalEstimates[est.ID] = true
+		}
+	}
+	for _, item := range snap.PendingQueue {
+		k := dedupKey{CostEstimateID: item.CostEstimateID, RunStatus: item.RunStatus}
+		if st.queuedKeys[k] || st.fetchedKeys[k] || st.terminalEstimates[item.CostEstimateID] {
+			continue
+		}
+		st.pendingQueue = append(st.pendingQueue, item)
+		st.queuedKeys[k] = true
+	}
+	for _, ptr := range snap.TrackedRuns {
+		if ptr.RunID == "" {
+			continue
+		}
+		if _, exists := st.trackedRuns[ptr.RunID]; exists {
+			continue
+		}
+		tr := &trackedRunState{
+			RunID:          ptr.RunID,
+			CostEstimateID: ptr.CostEstimateID,
+			OrganizationID: ptr.OrganizationID,
+			WorkspaceID:    ptr.WorkspaceID,
+			ProjectID:      ptr.ProjectID,
+			RunStatus:      ptr.RunStatus,
+			CreatedAt:      ptr.CreatedAt,
+			UpdatedAt:      ptr.UpdatedAt,
+			Seq:            ptr.Seq,
+			Status:         ptr.Status,
+			ObservedAt:     ptr.ObservedAt,
+		}
+		if ptr.HasEstimate && ptr.CostEstimateID != "" {
+			if est, found := st.estimatesByID[ptr.CostEstimateID]; found {
+				tr.Estimate = est.clone()
+				tr.HasEstimate = true
+			}
+		}
+		st.trackedRuns[ptr.RunID] = tr
+	}
+	c.pruneTrackedRunsLocked(st)
+	return nil
+}
+
+func (c *Collector) persistOrgState(st *orgRuntimeState, key checkpoint.StreamKey, now time.Time) error {
+	if c.checkpoints == nil {
+		return nil
+	}
+	st.stateMu.Lock()
+	defer st.stateMu.Unlock()
+	return c.persistOrgStateLocked(st, key, now)
+}
+
+func (c *Collector) persistOrgStateLocked(st *orgRuntimeState, key checkpoint.StreamKey, now time.Time) error {
+	if c.checkpoints == nil {
+		return nil
+	}
+	snap := persistedOrgState{
+		Version:       persistedStateVersion,
+		ResolvedOrgID: st.resolvedOrgID,
+		NextSeq:       st.nextSeq,
+		PendingQueue:  slices.Clone(st.pendingQueue),
+		FetchedKeys:   slices.Clone(st.fetchedOrder),
+	}
+	if len(st.terminalEstimates) > 0 {
+		snap.TerminalEstimates = make([]string, 0, len(st.terminalEstimates))
+		for id := range st.terminalEstimates {
+			snap.TerminalEstimates = append(snap.TerminalEstimates, id)
+		}
+		slices.Sort(snap.TerminalEstimates)
+	}
+	if len(st.estimateOrder) > 0 {
+		snap.Estimates = make([]persistedCostEstimate, 0, len(st.estimateOrder))
+		for _, id := range st.estimateOrder {
+			est, ok := st.estimatesByID[id]
+			if !ok {
+				continue
+			}
+			pe := persistedCostEstimate{
+				ID:                      est.ID,
+				RawStatus:               est.RawStatus,
+				Terminal:                est.Terminal,
+				Status:                  est.Status,
+				ResourcesCount:          cloneIntPtr(est.ResourcesCount),
+				MatchedResourcesCount:   cloneIntPtr(est.MatchedResourcesCount),
+				UnmatchedResourcesCount: cloneIntPtr(est.UnmatchedResourcesCount),
+				FetchedAt:               est.FetchedAt,
+			}
+			// Never persist monetary amounts or currency into checkpoint.Store
+			// when FinancialDetailEnabled is false.
+			if c.financialDetailEnabled && est.Currency != "" && est.Currency != telemetry.ValueUnknown && est.DeltaRaw != "" {
+				pe.Currency = est.Currency
+				pe.DeltaMonthlyCost = est.DeltaRaw
+				pe.PriorMonthlyCost = est.PriorRaw
+				pe.ProposedMonthlyCost = est.ProposedRaw
+			}
+			snap.Estimates = append(snap.Estimates, pe)
+		}
+	}
+	if len(st.trackedRuns) > 0 {
+		ids := make([]string, 0, len(st.trackedRuns))
+		for id := range st.trackedRuns {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		snap.TrackedRuns = make([]persistedTrackedRun, 0, len(ids))
+		for _, id := range ids {
+			tr := st.trackedRuns[id]
+			snap.TrackedRuns = append(snap.TrackedRuns, persistedTrackedRun{
+				RunID:          tr.RunID,
+				CostEstimateID: tr.CostEstimateID,
+				OrganizationID: tr.OrganizationID,
+				WorkspaceID:    tr.WorkspaceID,
+				ProjectID:      tr.ProjectID,
+				RunStatus:      tr.RunStatus,
+				CreatedAt:      tr.CreatedAt,
+				UpdatedAt:      tr.UpdatedAt,
+				Seq:            tr.Seq,
+				HasEstimate:    tr.HasEstimate,
+				Status:         tr.Status,
+				ObservedAt:     tr.ObservedAt,
+			})
+		}
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return fmt.Errorf("encode cost checkpoint state: %w", err)
+	}
+	if now.IsZero() {
+		now = c.clock().UTC()
+	}
+	_, err = c.checkpoints.CommitPage(key, checkpoint.PageCommit{
+		Cursor: &checkpoint.Cursor{
+			Token:     string(raw),
+			UpdatedAt: now.UTC(),
+		},
+	})
+	return err
 }

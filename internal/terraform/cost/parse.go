@@ -41,6 +41,9 @@ type parsedCostEstimate struct {
 	DeltaRat                *big.Rat
 	PriorRat                *big.Rat
 	ProposedRat             *big.Rat
+	DeltaRaw                string
+	PriorRaw                string
+	ProposedRaw             string
 	FetchedAt               time.Time
 }
 
@@ -110,9 +113,9 @@ func decodeCostEstimateResource(
 		return out, nil
 	}
 
-	deltaState, deltaRat := parseDecimalField(attrs.DeltaMonthlyCost)
-	priorState, priorRat := parseDecimalField(attrs.PriorMonthlyCost)
-	proposedState, proposedRat := parseDecimalField(attrs.ProposedMonthlyCost)
+	deltaState, deltaRat, deltaRaw := parseDecimalField(attrs.DeltaMonthlyCost)
+	priorState, priorRat, priorRaw := parseDecimalField(attrs.PriorMonthlyCost)
+	proposedState, proposedRat, proposedRaw := parseDecimalField(attrs.ProposedMonthlyCost)
 
 	hasNegativeCount := (attrs.ResourcesCount != nil && *attrs.ResourcesCount < 0) ||
 		(attrs.MatchedResourcesCount != nil && *attrs.MatchedResourcesCount < 0) ||
@@ -135,22 +138,28 @@ func decodeCostEstimateResource(
 		out.Status = StatusComplete
 	}
 
-	// Never store or expose monetary amounts unless financial detail is opted in,
-	// and never fabricate a delta when the value is absent/malformed or when zero
+	// Never store or expose monetary amounts unless financial detail is opted in
+	// and the currency is a distinct known ISO code from telemetry.KnownCurrencies.
+	// Never fabricate a delta when the value is absent/malformed or when zero
 	// of the estimate's non-zero resources were matched.
 	if !includeAmounts {
 		return out, nil
 	}
 
-	out.Currency = currencySpec.Normalize(attrs.Currency)
+	normalizedCur := currencySpec.Normalize(attrs.Currency)
+	currencyKnown := normalizedCur != "" && normalizedCur != telemetry.ValueUnknown
+	out.Currency = normalizedCur
 	if (out.Status == StatusComplete || out.Status == StatusPartial) &&
-		deltaState == decimalValid && !zeroMatchedOfNonZero {
+		deltaState == decimalValid && !zeroMatchedOfNonZero && currencyKnown {
 		out.DeltaRat = deltaRat
+		out.DeltaRaw = deltaRaw
 		if priorState == decimalValid {
 			out.PriorRat = priorRat
+			out.PriorRaw = priorRaw
 		}
 		if proposedState == decimalValid {
 			out.ProposedRat = proposedRat
+			out.ProposedRaw = proposedRaw
 		}
 	}
 
@@ -165,31 +174,35 @@ const (
 	decimalValid
 )
 
-func parseDecimalField(raw json.RawMessage) (decimalFieldState, *big.Rat) {
+func parseDecimalField(raw json.RawMessage) (decimalFieldState, *big.Rat, string) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return decimalAbsent, nil
+		return decimalAbsent, nil, ""
 	}
 	var s string
 	if err := json.Unmarshal(trimmed, &s); err != nil {
-		return decimalMalformed, nil
+		return decimalMalformed, nil, ""
 	}
-	s = strings.TrimSpace(s)
+	return parseDecimalString(s)
+}
+
+func parseDecimalString(raw string) (decimalFieldState, *big.Rat, string) {
+	s := strings.TrimSpace(raw)
 	if s == "" {
-		return decimalAbsent, nil
+		return decimalAbsent, nil, ""
 	}
 	if !isStrictDecimalString(s) {
-		return decimalMalformed, nil
+		return decimalMalformed, nil, ""
 	}
 	rat, ok := new(big.Rat).SetString(s)
 	if !ok {
-		return decimalMalformed, nil
+		return decimalMalformed, nil, ""
 	}
 	f, _ := rat.Float64()
 	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return decimalMalformed, nil
+		return decimalMalformed, nil, ""
 	}
-	return decimalValid, rat
+	return decimalValid, rat, s
 }
 
 func isStrictDecimalString(s string) bool {
