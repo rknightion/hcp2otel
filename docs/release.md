@@ -41,9 +41,11 @@ Download the release assets and verify checksums, signatures, and SLSA build pro
 # 1. Verify archive SHA-256 digests
 sha256sum -c hcp2otel_<version>_SHA256SUMS
 
-# 2. Verify keyless Cosign signature on the checksums file (signed by binaries.yml reusable)
+# 2. Verify keyless Cosign signature on the checksums file (signed by pinned binaries.yml reusable;
+#    replace --certificate-identity-regexp with --certificate-identity and the exact 40-hex SHA
+#    from .github/workflows/release.yml if you want to pin a single reusable workflow revision)
 cosign verify-blob \
-  --certificate-identity "https://github.com/rknightion/.github/.github/workflows/binaries.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7" \
+  --certificate-identity-regexp '^https://github\.com/rknightion/\.github/\.github/workflows/binaries\.yml@[0-9a-f]{40}$' \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   --certificate-github-workflow-repository "rknightion/hcp2otel" \
   --bundle hcp2otel_<version>_SHA256SUMS.sigstore.json \
@@ -53,9 +55,9 @@ cosign verify-blob \
 gh attestation verify hcp2otel_<version>_linux_amd64.tar.gz --repo rknightion/hcp2otel
 gh attestation verify oci://ghcr.io/rknightion/hcp2otel@sha256:<digest> --repo rknightion/hcp2otel
 
-# 4. Verify keyless Cosign signature on the OCI container image or Helm chart (signed by container-publish.yml reusable)
+# 4. Verify keyless Cosign signature on the OCI container image or Helm chart (signed by pinned container-publish.yml reusable)
 cosign verify \
-  --certificate-identity "https://github.com/rknightion/.github/.github/workflows/container-publish.yml@760958a49b02f7889874fa65b2a1230ebdf34eb7" \
+  --certificate-identity-regexp '^https://github\.com/rknightion/\.github/\.github/workflows/container-publish\.yml@[0-9a-f]{40}$' \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   --certificate-github-workflow-repository "rknightion/hcp2otel" \
   "ghcr.io/rknightion/hcp2otel@sha256:<digest>"
