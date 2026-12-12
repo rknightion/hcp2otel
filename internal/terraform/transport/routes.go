@@ -121,6 +121,8 @@ var approvedRoutes = compileApprovedRoutes([]approvedRouteDef{
 	{AuthScopeAPI, "/api/v2/stacks/{stack_id}", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/workspaces/{workspace_id}/notification-configurations", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/projects/{project_id}/notification-configurations", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/workspaces/{workspace_id}/run-triggers", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/varsets", telemetry.ValueUnknown, nil},
 
 	// Audit Trail API route (AuthScopeAudit only).
 	{AuthScopeAudit, "/api/v2/organization/audit-trail", "audit_trail", nil},
