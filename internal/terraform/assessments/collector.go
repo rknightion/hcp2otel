@@ -27,13 +27,14 @@ const (
 var _ Provider = (*Collector)(nil)
 
 type workspaceCache struct {
-	hasFetched    bool
-	lastAttemptAt time.Time
-	fetchedAt     time.Time
-	denied        bool
-	neverAssessed bool
-	detail        *AssessmentDetail
-	lastSuccessAt time.Time
+	hasFetched      bool
+	lastAttemptTick uint64
+	lastAttemptAt   time.Time
+	fetchedAt       time.Time
+	denied          bool
+	neverAssessed   bool
+	detail          *AssessmentDetail
+	lastSuccessAt   time.Time
 
 	hasState    bool
 	lastState   Result
@@ -41,10 +42,12 @@ type workspaceCache struct {
 }
 
 type orgRuntimeState struct {
-	collectMu     sync.Mutex
-	resolvedOrgID string
-	workspaces    map[string]*workspaceCache
-	hints         map[string]string
+	collectMu          sync.Mutex
+	resolvedOrgID      string
+	tickSeq            uint64
+	workspaces         map[string]*workspaceCache
+	hints              map[string]string
+	pendingDriftEvents []DriftEvent
 }
 
 // Collector reads current health and drift assessment results for eligible
@@ -264,6 +267,8 @@ func (c *Collector) CollectAt(
 
 	c.mu.Lock()
 	st.resolvedOrgID = orgID
+	st.tickSeq++
+	tickSeq := st.tickSeq
 	c.pruneWorkspacesLocked(st, inv.Workspaces)
 	targets := c.selectBackfillTargetsLocked(st, wsIDs, inv.Workspaces)
 	c.mu.Unlock()
@@ -272,7 +277,7 @@ func (c *Collector) CollectAt(
 
 	c.mu.Lock()
 	for _, res := range results {
-		c.applyFetchResultLocked(st, res)
+		c.applyFetchResultLocked(st, res, tickSeq)
 		delete(st.hints, res.workspaceID)
 	}
 	if interruptedErr != nil {
@@ -281,7 +286,7 @@ func (c *Collector) CollectAt(
 		return OrgAssessments{}, interruptedErr
 	}
 
-	snap, events, eligibleCount, deniedCount, firstDeniedErr := c.buildSnapshotLocked(
+	snap, events, commits, eligibleCount, deniedCount, firstDeniedErr := c.buildSnapshotLocked(
 		st,
 		org,
 		orgID,
@@ -327,17 +332,34 @@ func (c *Collector) CollectAt(
 		})
 	}
 
+	var toEmit []DriftEvent
 	c.mu.Lock()
 	c.snapshots[effectiveName] = snap.Clone()
 	if org.Name != effectiveName {
 		c.aliases[org.Name] = effectiveName
 	}
+	c.commitDriftStatesLocked(st, commits)
+	if c.driftSink != nil {
+		if len(events) > 0 {
+			st.pendingDriftEvents = append(st.pendingDriftEvents, events...)
+		}
+		if len(st.pendingDriftEvents) > 0 {
+			toEmit = slices.Clone(st.pendingDriftEvents)
+		}
+	}
 	c.mu.Unlock()
 
-	if c.driftSink != nil && len(events) > 0 {
-		if err := c.driftSink.EmitDriftEvents(ctx, events); err != nil {
+	if c.driftSink != nil && len(toEmit) > 0 {
+		if err := c.driftSink.EmitDriftEvents(ctx, toEmit); err != nil {
 			return snap, fmt.Errorf("assessments: emit drift events for %q: %w", effectiveName, err)
 		}
+		c.mu.Lock()
+		if len(st.pendingDriftEvents) <= len(toEmit) {
+			st.pendingDriftEvents = nil
+		} else {
+			st.pendingDriftEvents = slices.Clone(st.pendingDriftEvents[len(toEmit):])
+		}
+		c.mu.Unlock()
 	}
 
 	return snap, nil
@@ -562,11 +584,17 @@ func (c *Collector) selectBackfillTargetsLocked(
 		return nil
 	}
 
+	type scoredCandidate struct {
+		id              string
+		effectiveAge    uint64
+		lastAttemptTick uint64
+		lastAttemptAt   time.Time
+	}
+
 	var (
-		hinted   []backfillTarget
-		unseen   []backfillTarget
-		diverged []string
-		cached   []string
+		hinted     []backfillTarget
+		unseen     []backfillTarget
+		candidates []scoredCandidate
 	)
 
 	seenTarget := make(map[string]struct{})
@@ -586,27 +614,39 @@ func (c *Collector) selectBackfillTargetsLocked(
 			seenTarget[id] = struct{}{}
 			continue
 		}
-		if explorerDiverged(ws, wc) {
-			diverged = append(diverged, id)
-		} else {
-			cached = append(cached, id)
+		age := uint64(0)
+		if st.tickSeq > wc.lastAttemptTick {
+			age = st.tickSeq - wc.lastAttemptTick
 		}
-	}
-
-	sortByOldestAttempt := func(ids []string) {
-		slices.SortFunc(ids, func(a, b string) int {
-			wa, wb := st.workspaces[a], st.workspaces[b]
-			if ta, tb := wa.lastAttemptAt, wb.lastAttemptAt; !ta.Equal(tb) {
-				if ta.Before(tb) {
-					return -1
-				}
-				return 1
-			}
-			return cmp.Compare(a, b)
+		if explorerDiverged(ws, wc) {
+			// Give Explorer-diverged workspaces a bounded 1-tick priority bonus so
+			// newly diverged workspaces refresh first while persistent disagreement
+			// cannot starve older non-divergent cached workspaces across ticks.
+			age++
+		}
+		candidates = append(candidates, scoredCandidate{
+			id:              id,
+			effectiveAge:    age,
+			lastAttemptTick: wc.lastAttemptTick,
+			lastAttemptAt:   wc.lastAttemptAt,
 		})
 	}
-	sortByOldestAttempt(diverged)
-	sortByOldestAttempt(cached)
+
+	slices.SortFunc(candidates, func(a, b scoredCandidate) int {
+		if c := cmp.Compare(b.effectiveAge, a.effectiveAge); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.lastAttemptTick, b.lastAttemptTick); c != 0 {
+			return c
+		}
+		if !a.lastAttemptAt.Equal(b.lastAttemptAt) {
+			if a.lastAttemptAt.Before(b.lastAttemptAt) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.id, b.id)
+	})
 
 	targets := make([]backfillTarget, 0, min(c.backfillBudget, len(wsIDs)))
 	appendUpToBudget := func(items []backfillTarget) {
@@ -617,23 +657,19 @@ func (c *Collector) selectBackfillTargetsLocked(
 			targets = append(targets, item)
 		}
 	}
-	appendIDsUpToBudget := func(ids []string) {
-		for _, id := range ids {
-			if len(targets) >= c.backfillBudget {
-				return
-			}
-			if _, ok := seenTarget[id]; ok {
-				continue
-			}
-			seenTarget[id] = struct{}{}
-			targets = append(targets, backfillTarget{workspaceID: id})
-		}
-	}
 
 	appendUpToBudget(hinted)
 	appendUpToBudget(unseen)
-	appendIDsUpToBudget(diverged)
-	appendIDsUpToBudget(cached)
+	for _, cand := range candidates {
+		if len(targets) >= c.backfillBudget {
+			break
+		}
+		if _, ok := seenTarget[cand.id]; ok {
+			continue
+		}
+		seenTarget[cand.id] = struct{}{}
+		targets = append(targets, backfillTarget{workspaceID: cand.id})
+	}
 	return targets
 }
 
@@ -653,7 +689,7 @@ func explorerDiverged(ws inventory.WorkspaceRecord, wc *workspaceCache) bool {
 	return false
 }
 
-func (c *Collector) applyFetchResultLocked(st *orgRuntimeState, res fetchOutcome) {
+func (c *Collector) applyFetchResultLocked(st *orgRuntimeState, res fetchOutcome, tickSeq uint64) {
 	if st.workspaces == nil {
 		st.workspaces = make(map[string]*workspaceCache)
 	}
@@ -663,6 +699,7 @@ func (c *Collector) applyFetchResultLocked(st *orgRuntimeState, res fetchOutcome
 		st.workspaces[res.workspaceID] = wc
 	}
 	wc.hasFetched = true
+	wc.lastAttemptTick = tickSeq
 	wc.lastAttemptAt = res.fetchedAt
 	wc.fetchedAt = res.fetchedAt
 	wc.denied = res.denied
@@ -688,6 +725,12 @@ func (c *Collector) pruneWorkspacesLocked(st *orgRuntimeState, active map[string
 	}
 }
 
+type driftStateCommit struct {
+	workspaceID string
+	state       Result
+	drifted     bool
+}
+
 func (c *Collector) buildSnapshotLocked(
 	st *orgRuntimeState,
 	org config.OrganizationConfig,
@@ -697,12 +740,13 @@ func (c *Collector) buildSnapshotLocked(
 	wsIDs []string,
 	collectedAt time.Time,
 	fetchedThisTick int,
-) (OrgAssessments, []DriftEvent, int, int, error) {
+) (OrgAssessments, []DriftEvent, []driftStateCommit, int, int, error) {
 	wsResults := make(map[string]WorkspaceAssessment, len(wsIDs))
 	counts := make(map[Result]int)
 
 	var (
 		events          []DriftEvent
+		commits         []driftStateCommit
 		firstDeniedErr  error
 		eligibleCount   int
 		deniedCount     int
@@ -750,8 +794,11 @@ func (c *Collector) buildSnapshotLocked(
 			}
 		}
 
-		if ev, ok := detectDriftTransition(st, orgID, ws, wa, collectedAt); ok {
+		if ev, ok, commit := evaluateDriftTransition(wc, orgID, ws, wa, collectedAt); ok {
 			events = append(events, ev)
+			commits = append(commits, commit)
+		} else {
+			commits = append(commits, commit)
 		}
 	}
 
@@ -781,7 +828,7 @@ func (c *Collector) buildSnapshotLocked(
 		Counts:           counts,
 	}
 
-	return snap, events, eligibleCount, deniedCount, firstDeniedErr
+	return snap, events, commits, eligibleCount, deniedCount, firstDeniedErr
 }
 
 func classifyWorkspace(
@@ -889,29 +936,41 @@ func classifyWorkspace(
 	return wa
 }
 
-func detectDriftTransition(
-	st *orgRuntimeState,
+func (c *Collector) commitDriftStatesLocked(st *orgRuntimeState, commits []driftStateCommit) {
+	if len(commits) == 0 {
+		return
+	}
+	if st.workspaces == nil {
+		st.workspaces = make(map[string]*workspaceCache, len(commits))
+	}
+	for _, cm := range commits {
+		wc := st.workspaces[cm.workspaceID]
+		if wc == nil {
+			wc = &workspaceCache{}
+			st.workspaces[cm.workspaceID] = wc
+		}
+		wc.hasState = true
+		wc.lastState = cm.state
+		wc.lastDrifted = cm.drifted
+	}
+}
+
+func evaluateDriftTransition(
+	wc *workspaceCache,
 	orgID string,
 	ws inventory.WorkspaceRecord,
 	wa WorkspaceAssessment,
 	observedAt time.Time,
-) (DriftEvent, bool) {
-	if st.workspaces == nil {
-		st.workspaces = make(map[string]*workspaceCache)
-	}
-	wc := st.workspaces[ws.ID]
-	if wc == nil {
-		wc = &workspaceCache{}
-		st.workspaces[ws.ID] = wc
-	}
-
+) (DriftEvent, bool, driftStateCommit) {
 	currDrifted := wa.Result == ResultDrifted
-	if !wc.hasState {
-		wc.hasState = true
-		wc.lastState = wa.Result
-		wc.lastDrifted = currDrifted
+	commit := driftStateCommit{
+		workspaceID: ws.ID,
+		state:       wa.Result,
+		drifted:     currDrifted,
+	}
+	if wc == nil || !wc.hasState {
 		if !currDrifted {
-			return DriftEvent{}, false
+			return DriftEvent{}, false, commit
 		}
 		ev := DriftEvent{
 			OrganizationID:   orgID,
@@ -926,16 +985,11 @@ func detectDriftTransition(
 			ObservedTime:     observedAt,
 		}
 		ev.EventID = computeDriftEventID(orgID, ws.ID, wa.AssessmentID, string(ResultUnknown), string(wa.Result), wa.AssessmentCreatedAt, observedAt)
-		return ev, true
+		return ev, true, commit
 	}
 
-	prevState := wc.lastState
-	prevDrifted := wc.lastDrifted
-	wc.lastState = wa.Result
-	wc.lastDrifted = currDrifted
-
-	if prevDrifted == currDrifted {
-		return DriftEvent{}, false
+	if wc.lastDrifted == currDrifted {
+		return DriftEvent{}, false, commit
 	}
 
 	ev := DriftEvent{
@@ -943,15 +997,15 @@ func detectDriftTransition(
 		ProjectID:        ws.ProjectID,
 		WorkspaceID:      ws.ID,
 		AssessmentID:     wa.AssessmentID,
-		PreviousState:    prevState,
+		PreviousState:    wc.lastState,
 		CurrentState:     wa.Result,
 		Drifted:          currDrifted,
 		ResourcesDrifted: cloneIntPtr(wa.ResourcesDrifted),
 		SourceTime:       wa.AssessmentCreatedAt,
 		ObservedTime:     observedAt,
 	}
-	ev.EventID = computeDriftEventID(orgID, ws.ID, wa.AssessmentID, string(prevState), string(wa.Result), wa.AssessmentCreatedAt, observedAt)
-	return ev, true
+	ev.EventID = computeDriftEventID(orgID, ws.ID, wa.AssessmentID, string(wc.lastState), string(wa.Result), wa.AssessmentCreatedAt, observedAt)
+	return ev, true, commit
 }
 
 func (c *Collector) buildObservations(

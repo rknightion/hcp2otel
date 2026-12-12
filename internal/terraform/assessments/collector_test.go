@@ -1136,3 +1136,298 @@ func TestCollectorValidationErrors(t *testing.T) {
 		t.Fatalf("expected ErrorTransient when inventory snapshot is missing, got %v", err)
 	}
 }
+
+type failingDriftSink struct {
+	mu      sync.Mutex
+	failErr error
+	events  []assessments.DriftEvent
+}
+
+func (s *failingDriftSink) EmitDriftEvents(_ context.Context, events []assessments.DriftEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failErr != nil {
+		return s.failErr
+	}
+	s.events = append(s.events, events...)
+	return nil
+}
+
+func (s *failingDriftSink) setErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failErr = err
+}
+
+func (s *failingDriftSink) Events() []assessments.DriftEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]assessments.DriftEvent, len(s.events))
+	copy(out, s.events)
+	return out
+}
+
+type failingWriter struct {
+	snapshot.Writer
+	mu         sync.Mutex
+	publishErr error
+}
+
+func (w *failingWriter) Publish(update snapshot.PartitionUpdate) error {
+	w.mu.Lock()
+	err := w.publishErr
+	w.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return w.Writer.Publish(update)
+}
+
+func (w *failingWriter) setPublishErr(err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.publishErr = err
+}
+
+func TestDriftTransitionRetainedOnPublishOrSinkFailure(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	var phase atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		p := phase.Load()
+		drifted := p == 1 || p == 2
+		asmtID := "asmt-r0"
+		if drifted {
+			asmtID = "asmt-r1"
+		}
+		if p == 3 {
+			asmtID = "asmt-r3"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"id":   asmtID,
+				"type": "assessment-results",
+				"attributes": map[string]any{
+					"succeeded":            true,
+					"drifted":              drifted,
+					"all-checks-succeeded": true,
+					"checks-failed":        0,
+					"checks-errored":       0,
+					"created-at":           clk.Now().UTC().Format(time.RFC3339),
+				},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	baseStore, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	writer := &failingWriter{Writer: baseStore}
+	invProv := &staticInventoryProvider{}
+	admitter, _ := telemetry.NewEntityAdmitter(10)
+	admission, _ := admitter.Admit("org-retry-01", []string{"ws-r1"})
+	invProv.set("retry-org", inventory.OrgInventory{
+		OrganizationName: "retry-org",
+		OrganizationID:   "org-retry-01",
+		Host:             "127.0.0.1",
+		CollectedAt:      start,
+		Admission:        admission,
+		Workspaces: map[string]inventory.WorkspaceRecord{
+			"ws-r1": {ID: "ws-r1", ProjectID: "prj-r1", AssessmentsEnabled: true},
+		},
+	})
+
+	sink := &failingDriftSink{}
+	coll, err := assessments.NewCollector(assessments.Config{
+		Writer:    writer,
+		Inventory: invProv,
+		DriftSink: sink,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	ctx := context.Background()
+	org := config.OrganizationConfig{Name: "retry-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk, 1)
+
+	// Tick 0: initial clean baseline.
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("tick 0 Collect: %v", err)
+	}
+
+	// Tick 1: clean -> drifted, but writer.Publish fails -> baseline must not advance.
+	phase.Store(1)
+	clk.Advance(15 * time.Minute)
+	writer.setPublishErr(errors.New("simulated publish error"))
+	if _, err := coll.Collect(ctx, org, client); err == nil {
+		t.Fatal("expected publish error on tick 1")
+	}
+	if len(sink.Events()) != 0 {
+		t.Fatalf("expected 0 delivered events on publish failure, got %+v", sink.Events())
+	}
+
+	// Tick 2: Publish succeeds, but DriftSink returns error (e.g. OTLP partial rejection) -> event must be retained.
+	writer.setPublishErr(nil)
+	sink.setErr(errors.New("simulated otlp partial rejection"))
+	clk.Advance(15 * time.Minute)
+	if _, err := coll.Collect(ctx, org, client); err == nil {
+		t.Fatal("expected sink error on tick 2")
+	}
+	if len(sink.Events()) != 0 {
+		t.Fatalf("expected 0 delivered events while sink fails, got %+v", sink.Events())
+	}
+
+	// Tick 3: state remains drifted, sink recovers -> retained clean->drifted transition is delivered now.
+	phase.Store(2)
+	sink.setErr(nil)
+	clk.Advance(15 * time.Minute)
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("tick 3 Collect: %v", err)
+	}
+	events := sink.Events()
+	if len(events) != 1 {
+		t.Fatalf("expected exactly 1 retained drift event delivered on tick 3, got %d: %+v", len(events), events)
+	}
+	if events[0].PreviousState != assessments.ResultClean || events[0].CurrentState != assessments.ResultDrifted || !events[0].Drifted {
+		t.Fatalf("unexpected delivered transition: %+v", events[0])
+	}
+
+	// Tick 4: steady state drifted -> must NOT duplicate the delivered event.
+	clk.Advance(15 * time.Minute)
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("tick 4 Collect: %v", err)
+	}
+	if len(sink.Events()) != 1 {
+		t.Fatalf("expected no duplicate event on steady tick 4, got %d", len(sink.Events()))
+	}
+
+	// Tick 5: drifted -> clean while sink fails, followed by Tick 6 recovery -> transition retained across state change.
+	phase.Store(3)
+	sink.setErr(errors.New("transient sink outage"))
+	clk.Advance(15 * time.Minute)
+	if _, err := coll.Collect(ctx, org, client); err == nil {
+		t.Fatal("expected sink error on tick 5")
+	}
+	sink.setErr(nil)
+	clk.Advance(15 * time.Minute)
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("tick 6 Collect: %v", err)
+	}
+	events = sink.Events()
+	if len(events) != 2 {
+		t.Fatalf("expected 2 total transitions after recovery, got %d: %+v", len(events), events)
+	}
+	if events[1].PreviousState != assessments.ResultDrifted || events[1].CurrentState != assessments.ResultClean || events[1].Drifted {
+		t.Fatalf("unexpected second transition: %+v", events[1])
+	}
+}
+
+func TestExplorerDivergenceDoesNotStarveOrdinaryCachedRefreshes(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	var (
+		mu          sync.Mutex
+		fetchCounts = make(map[string]int)
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		now := clk.Now().UTC()
+		mu.Lock()
+		fetchCounts[r.URL.Path]++
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"id":   "asmt-fresh",
+				"type": "assessment-results",
+				"attributes": map[string]any{
+					"succeeded":            true,
+					"drifted":              false,
+					"all-checks-succeeded": true,
+					"checks-failed":        0,
+					"checks-errored":       0,
+					"created-at":           now.Format(time.RFC3339),
+				},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	invProv := &staticInventoryProvider{}
+	admitter, _ := telemetry.NewEntityAdmitter(10)
+	wsIDs := []string{"ws-div-01", "ws-div-02", "ws-div-03", "ws-ok-01", "ws-ok-02"}
+	admission, _ := admitter.Admit("org-div-01", wsIDs)
+
+	boolPtr := func(v bool) *bool { return &v }
+	// 3 persistently Explorer-divergent workspaces (>= BackfillBudget=2) where Explorer reports
+	// drifted=true while current-assessment-result consistently reports drifted=false, plus 2
+	// ordinary cached workspaces where Explorer agrees (drifted=false).
+	invProv.set("div-org", inventory.OrgInventory{
+		OrganizationName: "div-org",
+		OrganizationID:   "org-div-01",
+		Host:             "127.0.0.1",
+		CollectedAt:      start,
+		Admission:        admission,
+		Workspaces: map[string]inventory.WorkspaceRecord{
+			"ws-div-01": {ID: "ws-div-01", ProjectID: "prj-1", AssessmentsEnabled: true, Drifted: boolPtr(true), AllChecksSucceeded: boolPtr(true)},
+			"ws-div-02": {ID: "ws-div-02", ProjectID: "prj-1", AssessmentsEnabled: true, Drifted: boolPtr(true), AllChecksSucceeded: boolPtr(true)},
+			"ws-div-03": {ID: "ws-div-03", ProjectID: "prj-1", AssessmentsEnabled: true, Drifted: boolPtr(true), AllChecksSucceeded: boolPtr(true)},
+			"ws-ok-01":  {ID: "ws-ok-01", ProjectID: "prj-1", AssessmentsEnabled: true, Drifted: boolPtr(false), AllChecksSucceeded: boolPtr(true)},
+			"ws-ok-02":  {ID: "ws-ok-02", ProjectID: "prj-1", AssessmentsEnabled: true, Drifted: boolPtr(false), AllChecksSucceeded: boolPtr(true)},
+		},
+	})
+
+	coll, err := assessments.NewCollector(assessments.Config{
+		Writer:           store,
+		Inventory:        invProv,
+		BackfillBudget:   2,
+		OverdueThreshold: 1 * time.Hour,
+		Clock:            clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	ctx := context.Background()
+	org := config.OrganizationConfig{Name: "div-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk, 1)
+
+	// Run 8 ticks at 15m intervals (2 hours total, well past OverdueThreshold=1h).
+	var lastSnap assessments.OrgAssessments
+	for tick := 0; tick < 8; tick++ {
+		if tick > 0 {
+			clk.Advance(15 * time.Minute)
+		}
+		snap, err := coll.Collect(ctx, org, client)
+		if err != nil {
+			t.Fatalf("tick %d Collect: %v", tick, err)
+		}
+		if snap.FetchedThisTick > 2 {
+			t.Fatalf("tick %d exceeded BackfillBudget=2: fetched %d", tick, snap.FetchedThisTick)
+		}
+		lastSnap = snap
+	}
+
+	mu.Lock()
+	ok1Count := fetchCounts["/api/v2/workspaces/ws-ok-01/current-assessment-result"]
+	ok2Count := fetchCounts["/api/v2/workspaces/ws-ok-02/current-assessment-result"]
+	mu.Unlock()
+
+	if ok1Count < 2 || ok2Count < 2 {
+		t.Fatalf("ordinary cached workspaces starved by persistent Explorer divergence: ws-ok-01=%d ws-ok-02=%d", ok1Count, ok2Count)
+	}
+	if lastSnap.Workspaces["ws-ok-01"].Result != assessments.ResultClean || lastSnap.Workspaces["ws-ok-02"].Result != assessments.ResultClean {
+		t.Fatalf("ordinary cached workspaces went stale instead of refreshing: ws-ok-01=%q ws-ok-02=%q",
+			lastSnap.Workspaces["ws-ok-01"].Result, lastSnap.Workspaces["ws-ok-02"].Result)
+	}
+}
