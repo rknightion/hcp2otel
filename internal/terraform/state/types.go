@@ -238,6 +238,7 @@ type WorkspaceState struct {
 	ProjectID        string
 	HasState         bool
 	Denied           bool
+	AccessUnknown    bool
 	Metadata         StateVersionMetadata
 	ResourceCount    *int
 	HasResourceDelta bool

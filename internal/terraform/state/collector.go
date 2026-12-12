@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"sync"
@@ -197,45 +198,50 @@ func (c *Collector) CollectAt(
 		resetPoints   []telemetry.EntityPoint
 
 		deniedCount    int
+		ambiguousCount int
 		readableCount  int
-		firstDeniedErr error
 	)
 
 	for _, wsID := range wsIDs {
 		wsRec := inv.Workspaces[wsID]
 		prev, hasPrev := prevBaselines[wsID]
 
-		meta, hasState, denied, countExplicitlyNull, err := fetchCurrentStateMetadata(ctx, client, wsID)
+		res, err := fetchCurrentStateMetadata(ctx, client, wsID, prev, hasPrev, wsRec)
 		if err != nil {
 			c.recordFailure(ctx, partKey, interval, collectedAt, err)
 			return OrgStateSnapshot{}, err
 		}
 
 		wsState := WorkspaceState{
-			WorkspaceID: wsID,
-			ProjectID:   wsRec.ProjectID,
-			HasState:    hasState,
-			Denied:      denied,
-			Metadata:    meta,
+			WorkspaceID:   wsID,
+			ProjectID:     wsRec.ProjectID,
+			HasState:      res.outcome == stateAccessOK,
+			Denied:        res.outcome == stateAccessDenied,
+			AccessUnknown: res.outcome == stateAccessAmbiguousNotFound,
+			Metadata:      res.meta,
 		}
 
-		if denied {
+		switch res.outcome {
+		case stateAccessDenied:
 			deniedCount++
-			if firstDeniedErr == nil {
-				firstDeniedErr = fmt.Errorf("state: current-state-version denied for workspace %q", wsID)
-			}
 			// Retain prior baseline when access is denied so recovery does not lose history.
 			if hasPrev {
 				nextBaselines[wsID] = prev
 			}
 			wsStates[wsID] = wsState
 			continue
-		}
-
-		readableCount++
-
-		if !hasState {
-			// 404 (ClassAbsent): workspace has no state version yet; not an error.
+		case stateAccessAmbiguousNotFound:
+			ambiguousCount++
+			// An ambiguous 404 (MayBeHidden without confirmed absence) may indicate
+			// missing state-read permission. Retain any prior baseline intact and do
+			// not fabricate zero counts or overwrite prior state as confirmed empty.
+			if hasPrev {
+				nextBaselines[wsID] = prev
+			}
+			wsStates[wsID] = wsState
+			continue
+		case stateAccessConfirmedAbsent:
+			readableCount++
 			if wsRec.ResourceCount != nil {
 				v := *wsRec.ResourceCount
 				wsState.ResourceCount = &v
@@ -248,6 +254,9 @@ func (c *Collector) CollectAt(
 			wsStates[wsID] = wsState
 			continue
 		}
+
+		readableCount++
+		meta := res.meta
 
 		if meta.Serial != nil {
 			serialPoints = append(serialPoints, telemetry.EntityPoint{
@@ -275,7 +284,7 @@ func (c *Collector) CollectAt(
 			})
 		}
 
-		resolvedCount := resolveResourceCount(meta, countExplicitlyNull, wsRec)
+		resolvedCount := resolveResourceCount(meta, res.countExplicitlyNull, wsRec)
 		if resolvedCount != nil {
 			v := *resolvedCount
 			wsState.ResourceCount = &v
@@ -331,12 +340,23 @@ func (c *Collector) CollectAt(
 		wsStates[wsID] = wsState
 	}
 
-	// If every visible workspace was denied, surface CoverageDenied and return the
-	// classified error so the scheduler suspends polling until capability recheck.
-	if len(wsIDs) > 0 && deniedCount == len(wsIDs) && readableCount == 0 {
-		err := &transport.Error{
-			Class:   transport.ClassDenied,
-			Message: fmt.Sprintf("all %d visible workspaces denied current-state-version access", deniedCount),
+	// If no visible workspace was readable (all denied or ambiguous 404), surface
+	// CoverageDenied and return a classified error so the scheduler suspends
+	// polling until the next capability recheck and prior baselines stay intact.
+	if len(wsIDs) > 0 && readableCount == 0 && (deniedCount > 0 || ambiguousCount > 0) {
+		var err *transport.Error
+		if deniedCount > 0 {
+			err = &transport.Error{
+				Class:   transport.ClassDenied,
+				Message: fmt.Sprintf("all %d visible workspaces inaccessible for current-state-version (%d denied, %d ambiguous 404)", len(wsIDs), deniedCount, ambiguousCount),
+			}
+		} else {
+			err = &transport.Error{
+				Class:       transport.ClassHidden,
+				StatusCode:  http.StatusNotFound,
+				MayBeHidden: true,
+				Message:     fmt.Sprintf("all %d visible workspaces returned ambiguous 404 for current-state-version", ambiguousCount),
+			}
 		}
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return OrgStateSnapshot{}, err
@@ -368,7 +388,7 @@ func (c *Collector) CollectAt(
 	}
 
 	coverage := snapshot.CoverageHealthy
-	if deniedCount > 0 {
+	if deniedCount > 0 || ambiguousCount > 0 {
 		coverage = snapshot.CoveragePartial
 	}
 
@@ -501,14 +521,42 @@ type stateVersionAttributes struct {
 	TerraformVersion   string              `json:"terraform-version"`
 }
 
+type stateAccessOutcome uint8
+
+const (
+	stateAccessOK stateAccessOutcome = iota
+	stateAccessConfirmedAbsent
+	stateAccessDenied
+	stateAccessAmbiguousNotFound
+)
+
+type stateFetchResult struct {
+	meta                StateVersionMetadata
+	outcome             stateAccessOutcome
+	countExplicitlyNull bool
+}
+
+func isConfirmedNoState404(err error, prev workspaceBaseline, hasPrev bool, wsRec inventory.WorkspaceRecord) bool {
+	if !transport.MayBeHidden(err) {
+		return true
+	}
+	if hasPrev && prev.hasState {
+		return false
+	}
+	return wsRec.ResourceCount != nil && *wsRec.ResourceCount == 0
+}
+
 func fetchCurrentStateMetadata(
 	ctx context.Context,
 	client *transport.Client,
 	wsID string,
-) (StateVersionMetadata, bool, bool, bool, error) {
+	prev workspaceBaseline,
+	hasPrev bool,
+	wsRec inventory.WorkspaceRecord,
+) (stateFetchResult, error) {
 	escapedWS, err := transport.EscapePathSegment(wsID)
 	if err != nil {
-		return StateVersionMetadata{}, false, false, false, &transport.Error{
+		return stateFetchResult{}, &transport.Error{
 			Class:   transport.ClassMalformed,
 			Message: fmt.Sprintf("invalid workspace id %q: %v", wsID, err),
 			Cause:   err,
@@ -519,18 +567,20 @@ func fetchCurrentStateMetadata(
 	res, err := client.GetJSONAPIResource(ctx, "/api/v2/workspaces/"+escapedWS+"/current-state-version")
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) {
-			return StateVersionMetadata{}, false, true, false, nil
+			return stateFetchResult{outcome: stateAccessDenied}, nil
 		}
 		if transport.IsAbsent(err) {
-			// Workspace has no state version yet; not an error.
-			return StateVersionMetadata{}, false, false, false, nil
+			if isConfirmedNoState404(err, prev, hasPrev, wsRec) {
+				return stateFetchResult{outcome: stateAccessConfirmedAbsent}, nil
+			}
+			return stateFetchResult{outcome: stateAccessAmbiguousNotFound}, nil
 		}
-		return StateVersionMetadata{}, false, false, false, fmt.Errorf("fetch current state version for %q: %w", wsID, err)
+		return stateFetchResult{}, fmt.Errorf("fetch current state version for %q: %w", wsID, err)
 	}
 
 	var attrs stateVersionAttributes
 	if err := res.Data.DecodeAttributes(&attrs); err != nil {
-		return StateVersionMetadata{}, false, false, false, &transport.Error{
+		return stateFetchResult{}, &transport.Error{
 			Class:   transport.ClassMalformed,
 			Message: fmt.Sprintf("decode state version %q attributes", res.Data.ID),
 			Cause:   err,
@@ -562,7 +612,11 @@ func fetchCurrentStateMetadata(
 	if attrs.CreatedAt != nil && !attrs.CreatedAt.IsZero() {
 		meta.CreatedAt = attrs.CreatedAt.UTC()
 	}
-	return meta, true, false, countExplicitlyNull, nil
+	return stateFetchResult{
+		meta:                meta,
+		outcome:             stateAccessOK,
+		countExplicitlyNull: countExplicitlyNull,
+	}, nil
 }
 
 // resolveResourceCount resolves the effective resource count from safe state

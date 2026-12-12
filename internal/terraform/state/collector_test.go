@@ -318,7 +318,7 @@ func TestReplayImportsDeletionsMissingCountsAndSerialResets(t *testing.T) {
 		Workspaces: map[string]inventory.WorkspaceRecord{
 			"ws-1": {ID: "ws-1", ProjectID: "prj-1", ResourceCount: intPtr(20)},
 			"ws-2": {ID: "ws-2", ProjectID: "prj-1", ResourceCount: intPtr(15)},
-			"ws-3": {ID: "ws-3", ProjectID: "prj-2", ResourceCount: nil},
+			"ws-3": {ID: "ws-3", ProjectID: "prj-2", ResourceCount: intPtr(0)},
 		},
 		Admission: admission,
 	})
@@ -367,6 +367,22 @@ func TestReplayImportsDeletionsMissingCountsAndSerialResets(t *testing.T) {
 	}
 	if len(view1.Counters) != 0 {
 		t.Fatalf("expected 0 counters on baseline tick, got %+v", view1.Counters)
+	}
+	if stObs, ok := findGauge(view1, telemetry.MetricCollectionStatus, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "state"},
+		telemetry.Attribute{Key: telemetry.AttrCoverage, Value: "healthy"},
+	); !ok || stObs.Value != 1 {
+		t.Fatalf("expected hcp2otel.collection.status{collector=state,coverage=healthy}=1, got %+v (ok=%v)", stObs, ok)
+	}
+	if ageObs, ok := findGauge(view1, telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "state"},
+	); !ok || ageObs.Value != 0 {
+		t.Fatalf("expected hcp2otel.collection.age{collector=state}=0, got %+v (ok=%v)", ageObs, ok)
+	}
+	if _, ok := findGauge(view1, telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: telemetry.ValueUnknown},
+	); ok {
+		t.Fatal("unexpected hcp2otel.collection.age emitted with collector=unknown")
 	}
 
 	// Tick 2: Import on ws-1 (20 -> 35, +15), deletion on ws-2 (15 -> 9, -6).
@@ -997,10 +1013,14 @@ func TestFixtureServerEndToEndAndSchedulerJob(t *testing.T) {
 		ws1.ResourceCount == nil || *ws1.ResourceCount != 42 {
 		t.Fatalf("unexpected ws-ex-01 state metadata: %+v", ws1)
 	}
-	// ws-ex-02..05 have no current-state-version in fixture (404 -> HasState=false, not an error).
+	// ws-ex-02..05 have no current-state-version in fixture (404 -> HasState=false, AccessUnknown=true because ResourceCount>0 or nil).
 	if snap.Workspaces["ws-ex-02"].HasState || snap.Workspaces["ws-ex-03"].HasState {
 		t.Fatalf("expected HasState=false for workspaces without state version: ws-02=%v ws-03=%v",
 			snap.Workspaces["ws-ex-02"].HasState, snap.Workspaces["ws-ex-03"].HasState)
+	}
+	if !snap.Workspaces["ws-ex-02"].AccessUnknown || !snap.Workspaces["ws-ex-03"].AccessUnknown {
+		t.Fatalf("expected AccessUnknown=true for ambiguous 404s on fixture workspaces: ws-02=%+v ws-03=%+v",
+			snap.Workspaces["ws-ex-02"], snap.Workspaces["ws-ex-03"])
 	}
 
 	view := store.ReadAt(clk.Now())
@@ -1011,8 +1031,14 @@ func TestFixtureServerEndToEndAndSchedulerJob(t *testing.T) {
 			break
 		}
 	}
-	if statePart == nil || statePart.Coverage != snapshot.CoverageHealthy {
-		t.Fatalf("expected healthy state partition, got %+v", statePart)
+	if statePart == nil || statePart.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("expected partial state partition due to ambiguous 404s on ws-ex-02..05, got %+v", statePart)
+	}
+	if stObs, ok := findGauge(view, telemetry.MetricCollectionStatus, telemetry.ScopeOrganization, "org-example-01", "", "",
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "state"},
+		telemetry.Attribute{Key: telemetry.AttrCoverage, Value: "partial"},
+	); !ok || stObs.Value != 1 {
+		t.Fatalf("expected hcp2otel.collection.status{collector=state,coverage=partial}=1, got %+v (ok=%v)", stObs, ok)
 	}
 	if g, ok := findGauge(view, state.MetricStateSerial, telemetry.ScopeWorkspace, "org-example-01", "prj-platform-01", "ws-ex-01"); !ok || g.Value != 17 {
 		t.Fatalf("ws-ex-01 serial gauge = %+v (ok=%v), want 17", g, ok)
@@ -1153,5 +1179,205 @@ func TestNewCollectorValidationAndMissingInventory(t *testing.T) {
 	view := store.ReadAt(clk.Now())
 	if len(view.Partitions) != 1 || view.Partitions[0].Coverage != snapshot.CoverageUnavailable {
 		t.Fatalf("expected CoverageUnavailable partition when inventory missing, got %+v", view.Partitions)
+	}
+}
+
+func TestAmbiguous404HiddenStateCoverage(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	var mu sync.Mutex
+	wsHandlers := map[string]func(w http.ResponseWriter){
+		"ws-1": func(w http.ResponseWriter) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"id":   "sv-1",
+					"type": "state-versions",
+					"attributes": map[string]any{
+						"serial":             5,
+						"created-at":         start.Add(-5 * time.Minute).Format(time.RFC3339),
+						"size":               1024,
+						"status":             "finalized",
+						"billable-rum-count": 10,
+					},
+				},
+			})
+		},
+		"ws-2": func(w http.ResponseWriter) {
+			// Generic 404 without permission hint (MayBeHidden=true) on workspace with 25 resources.
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errors":[{"status":"404","title":"Not Found","detail":"state-version not found"}]}`))
+		},
+	}
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "/api/v2/workspaces/"
+		const suffix = "/current-state-version"
+		wsID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix), suffix)
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		mu.Lock()
+		fn := wsHandlers[wsID]
+		mu.Unlock()
+		if fn == nil {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errors":[{"status":"404","title":"Not Found"}]}`))
+			return
+		}
+		fn(w)
+	}))
+	defer apiSrv.Close()
+
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	admitter, err := telemetry.NewEntityAdmitter(100)
+	if err != nil {
+		t.Fatalf("NewEntityAdmitter: %v", err)
+	}
+	admission, err := admitter.Admit("org-amb-01", []string{"ws-1", "ws-2"})
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+
+	invProvider := newStaticInventoryProvider()
+	invProvider.Set("amb-org", inventory.OrgInventory{
+		OrganizationName: "amb-org",
+		OrganizationID:   "org-amb-01",
+		Host:             strings.TrimPrefix(apiSrv.URL, "http://"),
+		CollectedAt:      start,
+		Workspaces: map[string]inventory.WorkspaceRecord{
+			"ws-1": {ID: "ws-1", ProjectID: "prj-1", ResourceCount: intPtr(10)},
+			"ws-2": {ID: "ws-2", ProjectID: "prj-1", ResourceCount: intPtr(25)},
+		},
+		Admission: admission,
+	})
+
+	coll, err := state.NewCollector(state.Config{
+		Writer:    store,
+		Inventory: invProvider,
+		Catalogue: cat,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	orgCfg := config.OrganizationConfig{
+		Name:   "amb-org",
+		ID:     "org-amb-01",
+		APIURL: apiSrv.URL,
+	}
+	client := newTestClient(t, apiSrv.URL, orgCfg.EffectiveName(), clk)
+	ctx := context.Background()
+
+	// 1. Partial ambiguous 404: ws-1 succeeds, ws-2 (ResourceCount=25) returns generic 404.
+	//    Must report CoveragePartial (never CoverageHealthy), mark ws-2 AccessUnknown,
+	//    and never fabricate zero counts for ws-2.
+	snap1, err := coll.Collect(ctx, orgCfg, client)
+	if err != nil {
+		t.Fatalf("partial ambiguous 404 Collect: %v", err)
+	}
+	if !snap1.Workspaces["ws-2"].AccessUnknown || snap1.Workspaces["ws-2"].HasState {
+		t.Fatalf("expected ws-2 AccessUnknown=true, HasState=false; got %+v", snap1.Workspaces["ws-2"])
+	}
+	if snap1.Workspaces["ws-2"].ResourceCount != nil {
+		t.Fatalf("expected ws-2 ResourceCount nil (no fabricated 0), got %v", *snap1.Workspaces["ws-2"].ResourceCount)
+	}
+	view1 := store.ReadAt(clk.Now())
+	if len(view1.Partitions) != 1 || view1.Partitions[0].Coverage != snapshot.CoveragePartial {
+		t.Fatalf("expected CoveragePartial, got %+v", view1.Partitions)
+	}
+	if _, ok := findGauge(view1, state.MetricStateSerial, telemetry.ScopeWorkspace, "org-amb-01", "prj-1", "ws-2"); ok {
+		t.Fatal("did not expect serial gauge for ambiguous-404 ws-2")
+	}
+
+	// 2. All workspaces return ambiguous 404 (ws-1 previously had state serial=5, count=10).
+	//    Even if inventory temporarily reports ResourceCount=0, prior state makes 404 ambiguous:
+	//    must record CoverageDenied (never CoverageHealthy), classify ErrorDenied, and preserve
+	//    ws-1's prior baseline!
+	clk.Advance(30 * time.Minute)
+	invProvider.Set("amb-org", inventory.OrgInventory{
+		OrganizationName: "amb-org",
+		OrganizationID:   "org-amb-01",
+		Host:             strings.TrimPrefix(apiSrv.URL, "http://"),
+		CollectedAt:      clk.Now(),
+		Workspaces: map[string]inventory.WorkspaceRecord{
+			"ws-1": {ID: "ws-1", ProjectID: "prj-1", ResourceCount: intPtr(0)},
+			"ws-2": {ID: "ws-2", ProjectID: "prj-1", ResourceCount: nil},
+		},
+		Admission: admission,
+	})
+	mu.Lock()
+	wsHandlers["ws-1"] = func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errors":[{"status":"404","title":"Not Found"}]}`))
+	}
+	mu.Unlock()
+
+	_, err = coll.Collect(ctx, orgCfg, client)
+	if !transport.IsDeniedOrHidden(err) {
+		t.Fatalf("expected denied/hidden error for all-ambiguous 404, got %v", err)
+	}
+	if cls := schedule.ClassifyError(err); cls.Kind != scheduler.ErrorDenied {
+		t.Fatalf("ClassifyError = %+v, want ErrorDenied", cls)
+	}
+	view2 := store.ReadAt(clk.Now())
+	if len(view2.Partitions) != 1 || view2.Partitions[0].Coverage != snapshot.CoverageDenied {
+		t.Fatalf("expected CoverageDenied when all workspaces return ambiguous 404, got %+v", view2.Partitions)
+	}
+	if stObs, ok := findGauge(view2, telemetry.MetricCollectionStatus, telemetry.ScopeOrganization, "org-amb-01", "", "",
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "state"},
+		telemetry.Attribute{Key: telemetry.AttrCoverage, Value: "denied"},
+	); !ok || stObs.Value != 1 {
+		t.Fatalf("expected hcp2otel.collection.status{collector=state,coverage=denied}=1, got %+v (ok=%v)", stObs, ok)
+	}
+
+	// 3. Access recovers on ws-1 (count=14) while ws-2 is confirmed empty (ResourceCount=0, no prior state).
+	//    ws-1's preserved baseline (10) produces +4 delta, and ws-2 confirmed absent yields CoverageHealthy!
+	clk.Advance(30 * time.Minute)
+	invProvider.Set("amb-org", inventory.OrgInventory{
+		OrganizationName: "amb-org",
+		OrganizationID:   "org-amb-01",
+		Host:             strings.TrimPrefix(apiSrv.URL, "http://"),
+		CollectedAt:      clk.Now(),
+		Workspaces: map[string]inventory.WorkspaceRecord{
+			"ws-1": {ID: "ws-1", ProjectID: "prj-1", ResourceCount: intPtr(14)},
+			"ws-2": {ID: "ws-2", ProjectID: "prj-1", ResourceCount: intPtr(0)},
+		},
+		Admission: admission,
+	})
+	mu.Lock()
+	wsHandlers["ws-1"] = func(w http.ResponseWriter) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"id":   "sv-2",
+				"type": "state-versions",
+				"attributes": map[string]any{
+					"serial":             6,
+					"created-at":         clk.Now().Add(-1 * time.Minute).Format(time.RFC3339),
+					"size":               1200,
+					"status":             "finalized",
+					"billable-rum-count": 14,
+				},
+			},
+		})
+	}
+	mu.Unlock()
+
+	snap3, err := coll.Collect(ctx, orgCfg, client)
+	if err != nil {
+		t.Fatalf("recovery Collect: %v", err)
+	}
+	if snap3.Workspaces["ws-1"].ResourceDelta != 4 {
+		t.Fatalf("ws-1 delta after preserved baseline = %d, want 4 (14 - 10)", snap3.Workspaces["ws-1"].ResourceDelta)
+	}
+	if snap3.Workspaces["ws-2"].AccessUnknown || snap3.Workspaces["ws-2"].HasState {
+		t.Fatalf("expected confirmed absent ws-2 (AccessUnknown=false, HasState=false), got %+v", snap3.Workspaces["ws-2"])
+	}
+	view3 := store.ReadAt(clk.Now())
+	if len(view3.Partitions) != 1 || view3.Partitions[0].Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("expected CoverageHealthy after recovery + confirmed empty ws-2, got %+v", view3.Partitions)
 	}
 }
