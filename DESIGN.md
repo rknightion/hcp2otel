@@ -14,7 +14,7 @@ Outcome: not built yet
 
 ## Context and alternatives
 
-The [API evidence](docs/sources.md) and [event and capacity notes](docs/events.md) distinguish documented behaviour from assumptions. The [read inventory](docs/reads.md) records the pinned OpenAPI surface. A listed operation may require privileges or a product outside HCP Terraform.
+The [API evidence](docs/sources.md) and [event and capacity notes](docs/events.md) distinguish documented behaviour from assumptions. The [read inventory](docs/reads.md) records the pinned OpenAPI surface (revision `124db3db`). A listed operation may require privileges or a product outside HCP Terraform.
 
 Extending TFBI would give us workspace metrics quickly. A fork would also inherit label choices we'd need to break. Running Grove alongside it adds a second runtime, separate progress tracking and no shared budget. Take the bulk inventory and overlapping audit read patterns and implement them in one service. Native metrics can cut polling costs but token age cannot answer an expiry question. Polling works without inbound access. Notifications reduce latency where ingress is acceptable.
 

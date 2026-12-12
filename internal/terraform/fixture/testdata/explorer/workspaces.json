@@ -1,0 +1,147 @@
+[
+  {
+    "id": "ws-ex-01",
+    "type": "visibility-workspace",
+    "attributes": {
+      "workspace-name": "network-core",
+      "workspace-created-at": "2025-02-10T09:00:00Z",
+      "workspace-updated-at": "2026-12-12T11:30:00Z",
+      "workspace-terraform-version": "1.9.8",
+      "state-version-terraform-version": "1.9.8",
+      "current-rum-count": 42,
+      "current-run-external-id": "run-ex-01",
+      "current-run-status": "applied",
+      "current-run-applied-at": "2026-12-12T11:30:00Z",
+      "drifted": 1,
+      "resources-drifted": 2,
+      "resources-undrifted": 40,
+      "all-checks-succeeded": true,
+      "checks-errored": 0,
+      "checks-failed": 0,
+      "checks-passed": 4,
+      "checks-unknown": 0,
+      "providers": "registry.terraform.io/providers/hashicorp/aws/5.80.0",
+      "vcs-repo-identifier": "example-org/network-core",
+      "tags": "platform,network"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "ws-ex-02",
+    "type": "visibility-workspace",
+    "attributes": {
+      "workspace-name": "compute-prod",
+      "workspace-created-at": "2025-03-15T12:00:00Z",
+      "workspace-updated-at": "2026-12-12T11:55:00Z",
+      "workspace-terraform-version": "1.9.8",
+      "state-version-terraform-version": "1.9.8",
+      "current-rum-count": 118,
+      "current-run-external-id": "run-ex-02",
+      "current-run-status": "planning",
+      "current-run-applied-at": "2026-12-11T15:00:00Z",
+      "drifted": 0,
+      "resources-drifted": 0,
+      "resources-undrifted": 118,
+      "all-checks-succeeded": true,
+      "checks-errored": 0,
+      "checks-failed": 0,
+      "checks-passed": 6,
+      "checks-unknown": 0,
+      "providers": "registry.terraform.io/providers/hashicorp/aws/5.80.0",
+      "vcs-repo-identifier": "example-org/compute-prod",
+      "tags": "app,production"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "ws-ex-03",
+    "type": "visibility-workspace",
+    "attributes": {
+      "workspace-name": "storage-edge",
+      "workspace-created-at": "2025-04-01T14:00:00Z",
+      "workspace-updated-at": "2026-12-12T11:40:00Z",
+      "workspace-terraform-version": "1.8.5",
+      "state-version-terraform-version": null,
+      "current-rum-count": null,
+      "current-run-external-id": "run-ex-03",
+      "current-run-status": "errored",
+      "current-run-applied-at": null,
+      "drifted": 0,
+      "resources-drifted": 0,
+      "resources-undrifted": 0,
+      "all-checks-succeeded": true,
+      "checks-errored": 0,
+      "checks-failed": 0,
+      "checks-passed": 0,
+      "checks-unknown": 0,
+      "providers": "",
+      "vcs-repo-identifier": null,
+      "tags": "app,staging"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "ws-ex-04",
+    "type": "visibility-workspace",
+    "attributes": {
+      "workspace-name": "dns-global",
+      "workspace-created-at": "2025-04-12T10:00:00Z",
+      "workspace-updated-at": "2026-12-12T10:45:00Z",
+      "workspace-terraform-version": "1.9.8",
+      "state-version-terraform-version": "1.9.8",
+      "current-rum-count": 19,
+      "current-run-external-id": "run-ex-04",
+      "current-run-status": "canceled",
+      "current-run-applied-at": "2026-12-10T10:00:00Z",
+      "drifted": 0,
+      "resources-drifted": 0,
+      "resources-undrifted": 0,
+      "all-checks-succeeded": false,
+      "checks-errored": 1,
+      "checks-failed": 1,
+      "checks-passed": 2,
+      "checks-unknown": 1,
+      "providers": "registry.terraform.io/providers/hashicorp/aws/5.80.0",
+      "vcs-repo-identifier": "example-org/dns-global",
+      "tags": "platform,dns"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "ws-ex-05",
+    "type": "visibility-workspace",
+    "attributes": {
+      "workspace-name": "iam-baseline",
+      "workspace-created-at": "2025-05-01T16:00:00Z",
+      "workspace-updated-at": "2026-12-12T09:50:00Z",
+      "workspace-terraform-version": "1.9.8",
+      "state-version-terraform-version": "1.9.8",
+      "current-rum-count": 7,
+      "current-run-external-id": "run-ex-05",
+      "current-run-status": "discarded",
+      "current-run-applied-at": "2026-12-09T14:00:00Z",
+      "drifted": 0,
+      "resources-drifted": 0,
+      "resources-undrifted": 7,
+      "all-checks-succeeded": true,
+      "checks-errored": 0,
+      "checks-failed": 0,
+      "checks-passed": 1,
+      "checks-unknown": 0,
+      "providers": "registry.terraform.io/providers/hashicorp/aws/5.80.0",
+      "vcs-repo-identifier": "example-org/iam-baseline",
+      "tags": "platform,iam"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  }
+]

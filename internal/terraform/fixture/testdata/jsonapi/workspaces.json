@@ -1,0 +1,172 @@
+[
+  {
+    "id": "ws-ex-01",
+    "type": "workspaces",
+    "attributes": {
+      "name": "network-core",
+      "description": "Core VPC and routing",
+      "created-at": "2025-02-10T09:00:00Z",
+      "updated-at": "2026-12-12T11:30:00Z",
+      "locked": false,
+      "execution-mode": "remote",
+      "terraform-version": "1.9.8",
+      "resource-count": 42,
+      "assessments-enabled": true,
+      "last-assessment-result-at": "2026-12-12T11:00:00Z",
+      "auto-apply": false,
+      "speculative-enabled": true,
+      "environment": "production"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } },
+      "project": { "data": { "id": "prj-platform-01", "type": "projects" } },
+      "current-run": { "data": { "id": "run-ex-01", "type": "runs" } },
+      "latest-run": { "data": { "id": "run-ex-01", "type": "runs" } },
+      "current-assessment-result": { "data": { "id": "asmt-ex-01", "type": "assessment-results" } },
+      "current-state-version": { "data": { "id": "sv-ex-01", "type": "state-versions" } },
+      "agent-pool": { "data": null }
+    },
+    "links": { "self": "/api/v2/organizations/example-org/workspaces/network-core" }
+  },
+  {
+    "id": "ws-ex-02",
+    "type": "workspaces",
+    "attributes": {
+      "name": "compute-prod",
+      "description": "Production compute cluster",
+      "created-at": "2025-03-15T12:00:00Z",
+      "updated-at": "2026-12-12T11:55:00Z",
+      "locked": true,
+      "locked-reason": "Queued run-ex-02",
+      "execution-mode": "agent",
+      "terraform-version": "1.9.8",
+      "resource-count": 118,
+      "assessments-enabled": true,
+      "last-assessment-result-at": "2026-12-12T11:15:00Z",
+      "auto-apply": false,
+      "speculative-enabled": true,
+      "environment": "production"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } },
+      "project": { "data": { "id": "prj-app-02", "type": "projects" } },
+      "current-run": { "data": { "id": "run-ex-02", "type": "runs" } },
+      "latest-run": { "data": { "id": "run-ex-02", "type": "runs" } },
+      "current-assessment-result": { "data": { "id": "asmt-ex-02", "type": "assessment-results" } },
+      "agent-pool": { "data": { "id": "apool-ex-01", "type": "agent-pools" } }
+    },
+    "links": { "self": "/api/v2/organizations/example-org/workspaces/compute-prod" }
+  },
+  {
+    "id": "ws-ex-03",
+    "type": "workspaces",
+    "attributes": {
+      "name": "storage-edge",
+      "description": "Object storage buckets",
+      "created-at": "2025-04-01T14:00:00Z",
+      "updated-at": "2026-12-12T11:40:00Z",
+      "locked": false,
+      "execution-mode": "local",
+      "terraform-version": "1.8.5",
+      "resource-count": 0,
+      "assessments-enabled": false,
+      "last-assessment-result-at": null,
+      "auto-apply": false,
+      "speculative-enabled": true,
+      "environment": "staging"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } },
+      "project": { "data": { "id": "prj-app-02", "type": "projects" } },
+      "current-run": { "data": { "id": "run-ex-03", "type": "runs" } },
+      "latest-run": { "data": { "id": "run-ex-03", "type": "runs" } },
+      "current-assessment-result": { "data": null },
+      "agent-pool": { "data": null }
+    },
+    "links": { "self": "/api/v2/organizations/example-org/workspaces/storage-edge" }
+  },
+  {
+    "id": "ws-ex-04",
+    "type": "workspaces",
+    "attributes": {
+      "name": "dns-global",
+      "description": "Global DNS zones",
+      "created-at": "2025-04-12T10:00:00Z",
+      "updated-at": "2026-12-12T10:45:00Z",
+      "locked": false,
+      "execution-mode": "remote",
+      "terraform-version": "1.9.8",
+      "resource-count": 19,
+      "assessments-enabled": true,
+      "last-assessment-result-at": "2026-12-12T10:30:00Z",
+      "auto-apply": true,
+      "speculative-enabled": true,
+      "environment": "production"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } },
+      "project": { "data": { "id": "prj-platform-01", "type": "projects" } },
+      "current-run": { "data": { "id": "run-ex-04", "type": "runs" } },
+      "latest-run": { "data": { "id": "run-ex-04", "type": "runs" } },
+      "current-assessment-result": { "data": { "id": "asmt-ex-03", "type": "assessment-results" } },
+      "agent-pool": { "data": null }
+    },
+    "links": { "self": "/api/v2/organizations/example-org/workspaces/dns-global" }
+  },
+  {
+    "id": "ws-ex-05",
+    "type": "workspaces",
+    "attributes": {
+      "name": "iam-baseline",
+      "description": "Baseline IAM roles",
+      "created-at": "2025-05-01T16:00:00Z",
+      "updated-at": "2026-12-12T09:50:00Z",
+      "locked": false,
+      "execution-mode": "remote",
+      "terraform-version": "1.9.8",
+      "resource-count": 7,
+      "assessments-enabled": true,
+      "last-assessment-result-at": null,
+      "auto-apply": false,
+      "speculative-enabled": false,
+      "environment": "production"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } },
+      "project": { "data": { "id": "prj-platform-01", "type": "projects" } },
+      "current-run": { "data": { "id": "run-ex-05", "type": "runs" } },
+      "latest-run": { "data": { "id": "run-ex-05", "type": "runs" } },
+      "current-assessment-result": { "data": null },
+      "agent-pool": { "data": null }
+    },
+    "links": { "self": "/api/v2/organizations/example-org/workspaces/iam-baseline" }
+  },
+  {
+    "id": "ws-sbx-01",
+    "type": "workspaces",
+    "attributes": {
+      "name": "sandbox-ephemeral",
+      "description": "Ephemeral sandbox workspace",
+      "created-at": "2025-06-05T11:00:00Z",
+      "updated-at": "2026-12-12T10:00:00Z",
+      "locked": false,
+      "execution-mode": "remote",
+      "terraform-version": "1.9.8",
+      "resource-count": 3,
+      "assessments-enabled": false,
+      "last-assessment-result-at": null,
+      "auto-apply": false,
+      "speculative-enabled": true,
+      "environment": "sandbox"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "sandbox-org", "type": "organizations" } },
+      "project": { "data": { "id": "prj-sbx-01", "type": "projects" } },
+      "current-run": { "data": { "id": "run-sbx-01", "type": "runs" } },
+      "latest-run": { "data": { "id": "run-sbx-01", "type": "runs" } },
+      "current-assessment-result": { "data": null },
+      "agent-pool": { "data": null }
+    },
+    "links": { "self": "/api/v2/organizations/sandbox-org/workspaces/sandbox-ephemeral" }
+  }
+]

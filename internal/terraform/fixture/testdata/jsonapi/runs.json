@@ -1,0 +1,201 @@
+[
+  {
+    "id": "run-ex-02",
+    "type": "runs",
+    "attributes": {
+      "created-at": "2026-12-12T11:52:00Z",
+      "updated-at": "2026-12-12T11:55:00Z",
+      "status": "planning",
+      "source": "tfe-api",
+      "trigger-reason": "manual",
+      "is-destroy": false,
+      "plan-only": false,
+      "has-changes": false,
+      "auto-apply": false,
+      "message": "Scale compute nodes",
+      "terraform-version": "1.9.8",
+      "status-timestamps": {
+        "plan-queued-at": "2026-12-12T11:52:05Z",
+        "planning-at": "2026-12-12T11:52:30Z"
+      }
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-ex-02", "type": "workspaces" } },
+      "plan": { "data": { "id": "plan-ex-02", "type": "plans" } },
+      "apply": { "data": null },
+      "configuration-version": { "data": { "id": "cv-ex-02", "type": "configuration-versions" } },
+      "cost-estimate": { "data": null },
+      "policy-checks": { "data": [] },
+      "task-stages": { "data": [] }
+    }
+  },
+  {
+    "id": "run-ex-03",
+    "type": "runs",
+    "attributes": {
+      "created-at": "2026-12-12T11:35:00Z",
+      "updated-at": "2026-12-12T11:40:00Z",
+      "status": "errored",
+      "source": "tfe-configuration-version",
+      "trigger-reason": "vcs",
+      "is-destroy": false,
+      "plan-only": false,
+      "has-changes": true,
+      "auto-apply": false,
+      "message": "Update storage lifecycle rule",
+      "terraform-version": "1.8.5",
+      "status-timestamps": {
+        "plan-queued-at": "2026-12-12T11:35:04Z",
+        "planning-at": "2026-12-12T11:35:20Z",
+        "planned-at": "2026-12-12T11:36:10Z",
+        "policy-soft-failed-at": "2026-12-12T11:36:40Z",
+        "errored-at": "2026-12-12T11:40:00Z"
+      }
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-ex-03", "type": "workspaces" } },
+      "plan": { "data": { "id": "plan-ex-03", "type": "plans" } },
+      "apply": { "data": null },
+      "configuration-version": { "data": { "id": "cv-ex-01", "type": "configuration-versions" } },
+      "cost-estimate": { "data": { "id": "ce-ex-02", "type": "cost-estimates" } },
+      "policy-checks": { "data": [{ "id": "pchk-ex-03", "type": "policy-checks" }] },
+      "task-stages": { "data": [{ "id": "ts-ex-01", "type": "task-stages" }] }
+    }
+  },
+  {
+    "id": "run-ex-01",
+    "type": "runs",
+    "attributes": {
+      "created-at": "2026-12-12T11:20:00Z",
+      "updated-at": "2026-12-12T11:30:00Z",
+      "status": "applied",
+      "source": "tfe-ui",
+      "trigger-reason": "manual",
+      "is-destroy": false,
+      "plan-only": false,
+      "has-changes": true,
+      "auto-apply": false,
+      "message": "Apply core route update",
+      "terraform-version": "1.9.8",
+      "status-timestamps": {
+        "plan-queued-at": "2026-12-12T11:20:10Z",
+        "planning-at": "2026-12-12T11:20:25Z",
+        "planned-at": "2026-12-12T11:21:15Z",
+        "cost-estimating-at": "2026-12-12T11:21:20Z",
+        "cost-estimated-at": "2026-12-12T11:21:40Z",
+        "policy-checked-at": "2026-12-12T11:22:00Z",
+        "confirmed-at": "2026-12-12T11:24:00Z",
+        "apply-queued-at": "2026-12-12T11:24:05Z",
+        "applying-at": "2026-12-12T11:24:20Z",
+        "applied-at": "2026-12-12T11:30:00Z"
+      }
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-ex-01", "type": "workspaces" } },
+      "plan": { "data": { "id": "plan-ex-01", "type": "plans" } },
+      "apply": { "data": { "id": "apply-ex-01", "type": "applies" } },
+      "configuration-version": { "data": { "id": "cv-ex-01", "type": "configuration-versions" } },
+      "cost-estimate": { "data": { "id": "ce-ex-01", "type": "cost-estimates" } },
+      "policy-checks": { "data": [{ "id": "pchk-ex-01", "type": "policy-checks" }] },
+      "task-stages": { "data": [{ "id": "ts-ex-01", "type": "task-stages" }] },
+      "tf-policy-evaluations": { "data": [{ "id": "tpe-ex-01", "type": "tf-policy-evaluations" }] }
+    }
+  },
+  {
+    "id": "run-ex-04",
+    "type": "runs",
+    "attributes": {
+      "created-at": "2026-12-12T10:40:00Z",
+      "updated-at": "2026-12-12T10:45:00Z",
+      "canceled-at": "2026-12-12T10:45:00Z",
+      "status": "canceled",
+      "source": "tfe-api",
+      "trigger-reason": "manual",
+      "is-destroy": false,
+      "plan-only": false,
+      "has-changes": true,
+      "auto-apply": true,
+      "message": "DNS TTL adjustment",
+      "terraform-version": "1.9.8",
+      "status-timestamps": {
+        "plan-queued-at": "2026-12-12T10:40:05Z",
+        "planning-at": "2026-12-12T10:40:20Z",
+        "planned-at": "2026-12-12T10:41:00Z",
+        "canceled-at": "2026-12-12T10:45:00Z"
+      }
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-ex-04", "type": "workspaces" } },
+      "plan": { "data": { "id": "plan-ex-01", "type": "plans" } },
+      "apply": { "data": null },
+      "configuration-version": { "data": { "id": "cv-ex-01", "type": "configuration-versions" } },
+      "cost-estimate": { "data": null },
+      "policy-checks": { "data": [{ "id": "pchk-ex-02", "type": "policy-checks" }] },
+      "task-stages": { "data": [] }
+    }
+  },
+  {
+    "id": "run-ex-05",
+    "type": "runs",
+    "attributes": {
+      "created-at": "2026-12-12T09:40:00Z",
+      "updated-at": "2026-12-12T09:50:00Z",
+      "status": "discarded",
+      "source": "tfe-ui",
+      "trigger-reason": "manual",
+      "is-destroy": false,
+      "plan-only": false,
+      "has-changes": true,
+      "auto-apply": false,
+      "message": "IAM role clean-up",
+      "terraform-version": "1.9.8",
+      "status-timestamps": {
+        "plan-queued-at": "2026-12-12T09:40:05Z",
+        "planning-at": "2026-12-12T09:40:15Z",
+        "planned-at": "2026-12-12T09:41:10Z",
+        "discarded-at": "2026-12-12T09:50:00Z"
+      }
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-ex-05", "type": "workspaces" } },
+      "plan": { "data": { "id": "plan-ex-01", "type": "plans" } },
+      "apply": { "data": null },
+      "configuration-version": { "data": { "id": "cv-ex-01", "type": "configuration-versions" } },
+      "cost-estimate": { "data": null },
+      "policy-checks": { "data": [] },
+      "task-stages": { "data": [] }
+    }
+  },
+  {
+    "id": "run-sbx-01",
+    "type": "runs",
+    "attributes": {
+      "created-at": "2026-12-12T09:55:00Z",
+      "updated-at": "2026-12-12T10:00:00Z",
+      "status": "planned_and_finished",
+      "source": "tfe-api",
+      "trigger-reason": "manual",
+      "is-destroy": false,
+      "plan-only": true,
+      "has-changes": false,
+      "auto-apply": false,
+      "message": "Speculative sandbox check",
+      "terraform-version": "1.9.8",
+      "status-timestamps": {
+        "plan-queued-at": "2026-12-12T09:55:02Z",
+        "planning-at": "2026-12-12T09:55:10Z",
+        "planned-at": "2026-12-12T09:59:50Z",
+        "planned-and-finished-at": "2026-12-12T10:00:00Z"
+      }
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-sbx-01", "type": "workspaces" } },
+      "plan": { "data": { "id": "plan-ex-01", "type": "plans" } },
+      "apply": { "data": null },
+      "configuration-version": { "data": { "id": "cv-ex-01", "type": "configuration-versions" } },
+      "cost-estimate": { "data": null },
+      "policy-checks": { "data": [] },
+      "task-stages": { "data": [] }
+    }
+  }
+]

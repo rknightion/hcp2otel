@@ -1,0 +1,39 @@
+[
+  {
+    "id": "ce-ex-01",
+    "type": "cost-estimates",
+    "attributes": {
+      "error-message": null,
+      "status": "finished",
+      "status-timestamps": {
+        "queued-at": "2026-12-12T11:21:20Z",
+        "finished-at": "2026-12-12T11:21:40Z"
+      },
+      "resources-count": 42,
+      "matched-resources-count": 38,
+      "unmatched-resources-count": 4,
+      "prior-monthly-cost": "120.00",
+      "proposed-monthly-cost": "145.50",
+      "delta-monthly-cost": "25.50",
+      "currency": "USD"
+    }
+  },
+  {
+    "id": "ce-ex-02",
+    "type": "cost-estimates",
+    "attributes": {
+      "error-message": "Cost estimation skipped",
+      "status": "errored",
+      "status-timestamps": {
+        "queued-at": "2026-12-12T11:36:12Z",
+        "errored-at": "2026-12-12T11:36:14Z"
+      },
+      "resources-count": 0,
+      "matched-resources-count": 0,
+      "unmatched-resources-count": 0,
+      "prior-monthly-cost": null,
+      "proposed-monthly-cost": null,
+      "delta-monthly-cost": null
+    }
+  }
+]

@@ -1,0 +1,19 @@
+[
+  {
+    "id": "stk-ex-01",
+    "type": "stacks",
+    "attributes": {
+      "name": "platform-foundation",
+      "description": "Synthetic foundation stack",
+      "resource-count": 24,
+      "speculative-enabled": true,
+      "execution-mode": "remote",
+      "created-at": "2026-08-01T10:00:00Z",
+      "updated-at": "2026-12-12T11:00:00Z"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } },
+      "project": { "data": { "id": "prj-platform-01", "type": "projects" } }
+    }
+  }
+]

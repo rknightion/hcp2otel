@@ -1,0 +1,19 @@
+[
+  {
+    "id": "ts-ex-01",
+    "type": "task-stages",
+    "attributes": {
+      "stage": "post_plan",
+      "status": "passed",
+      "created-at": "2026-12-12T11:21:16Z",
+      "updated-at": "2026-12-12T11:21:35Z",
+      "status-timestamps": {
+        "running-at": "2026-12-12T11:21:17Z",
+        "passed-at": "2026-12-12T11:21:35Z"
+      }
+    },
+    "relationships": {
+      "run": { "data": { "id": "run-ex-01", "type": "runs" } }
+    }
+  }
+]

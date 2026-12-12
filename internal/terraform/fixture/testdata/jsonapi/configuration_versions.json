@@ -1,0 +1,40 @@
+[
+  {
+    "id": "cv-ex-01",
+    "type": "configuration-versions",
+    "attributes": {
+      "auto-queue-runs": true,
+      "error": null,
+      "error-message": null,
+      "source": "github",
+      "speculative": false,
+      "status": "uploaded",
+      "provisional": false,
+      "status-timestamps": {
+        "uploaded-at": "2026-12-12T11:19:50Z"
+      }
+    },
+    "relationships": {
+      "run": { "data": { "id": "run-ex-01", "type": "runs" } }
+    }
+  },
+  {
+    "id": "cv-ex-02",
+    "type": "configuration-versions",
+    "attributes": {
+      "auto-queue-runs": true,
+      "error": null,
+      "error-message": null,
+      "source": "tfe-api",
+      "speculative": false,
+      "status": "uploaded",
+      "provisional": false,
+      "status-timestamps": {
+        "uploaded-at": "2026-12-12T11:51:50Z"
+      }
+    },
+    "relationships": {
+      "run": { "data": { "id": "run-ex-02", "type": "runs" } }
+    }
+  }
+]

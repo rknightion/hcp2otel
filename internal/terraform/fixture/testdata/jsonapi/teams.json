@@ -1,0 +1,44 @@
+[
+  {
+    "id": "team-owners-01",
+    "type": "teams",
+    "attributes": {
+      "name": "owners",
+      "users-count": 2,
+      "description": "Organisation owners",
+      "visibility": "organization",
+      "allow-member-token-management": true
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "team-devs-02",
+    "type": "teams",
+    "attributes": {
+      "name": "platform-readers",
+      "users-count": 5,
+      "description": "Read-only platform team",
+      "visibility": "organization",
+      "allow-member-token-management": false
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "team-sbx-01",
+    "type": "teams",
+    "attributes": {
+      "name": "owners",
+      "users-count": 1,
+      "description": "Sandbox owners",
+      "visibility": "organization",
+      "allow-member-token-management": true
+    },
+    "relationships": {
+      "organization": { "data": { "id": "sandbox-org", "type": "organizations" } }
+    }
+  }
+]

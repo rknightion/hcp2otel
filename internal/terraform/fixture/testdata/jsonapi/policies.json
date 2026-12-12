@@ -1,0 +1,34 @@
+[
+  {
+    "id": "pol-ex-01",
+    "type": "policies",
+    "attributes": {
+      "name": "require-tags",
+      "description": "Require mandatory cost-center tags",
+      "kind": "sentinel",
+      "enforcement-level": "hard-mandatory",
+      "policy-set-count": 1,
+      "updated-at": "2026-10-01T12:00:00Z",
+      "origin": "custom"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "pol-ex-02",
+    "type": "policies",
+    "attributes": {
+      "name": "restrict-public-buckets",
+      "description": "Advisory check for public storage",
+      "kind": "opa",
+      "enforcement-level": "advisory",
+      "policy-set-count": 1,
+      "updated-at": "2026-11-15T09:30:00Z",
+      "origin": "custom"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  }
+]

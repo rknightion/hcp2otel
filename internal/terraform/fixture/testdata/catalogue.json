@@ -1,0 +1,2316 @@
+{
+  "openapi_revision": "124db3db",
+  "spec_title": "HCP Terraform/Terraform Enterprise API v2-Beta",
+  "total_spec_get_operations": 248,
+  "operations": [
+    {
+      "tag": "Notification Configurations",
+      "method": "GET",
+      "path": "/projects/{project_id}/notification-configurations",
+      "operation_id": "listProjectNotificationConfigurations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/notification_configurations"
+    },
+    {
+      "tag": "accounts",
+      "method": "GET",
+      "path": "/account/details",
+      "operation_id": "getAccountDetails",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "accounts",
+      "method": "GET",
+      "path": "/account/hcp-organizations/{hcp_organization_id}",
+      "operation_id": "getHCPOrganization",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-banners",
+      "method": "GET",
+      "path": "/admin/banners",
+      "operation_id": "listAdminBanners",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-customization-settings",
+      "method": "GET",
+      "path": "/admin/customization-settings",
+      "operation_id": "getAdminCustomizationSettings",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-general-settings",
+      "method": "GET",
+      "path": "/admin/general-settings",
+      "operation_id": "getAdminGeneralSettings",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-in-app-notifications",
+      "method": "GET",
+      "path": "/admin/in-app-notifications",
+      "operation_id": "listAdminInAppNotifications",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-in-app-notifications",
+      "method": "GET",
+      "path": "/admin/in-app-notifications/{id}",
+      "operation_id": "getAdminInAppNotification",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-saml-settings",
+      "method": "GET",
+      "path": "/admin/saml-settings",
+      "operation_id": "getAdminSamlSettings",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-scim-group-mappings",
+      "method": "GET",
+      "path": "/admin/teams/{team_external_id}/scim-group-mapping",
+      "operation_id": "getAdminScimGroupMapping",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-scim-groups",
+      "method": "GET",
+      "path": "/admin/scim-groups",
+      "operation_id": "listAdminScimGroups",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-scim-settings",
+      "method": "GET",
+      "path": "/admin/scim-settings",
+      "operation_id": "getAdminScimSettings",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-scim-tokens",
+      "method": "GET",
+      "path": "/admin/scim-tokens",
+      "operation_id": "listAdminScimTokens",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-scim-tokens",
+      "method": "GET",
+      "path": "/admin/scim-tokens/{id}",
+      "operation_id": "getAdminScimToken",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-tfpolicy-versions",
+      "method": "GET",
+      "path": "/admin/tfpolicy-versions",
+      "operation_id": "listAdminTfpolicyVersions",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "admin-tfpolicy-versions",
+      "method": "GET",
+      "path": "/admin/tfpolicy-versions/{id}",
+      "operation_id": "getAdminTfpolicyVersion",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "agent-pools",
+      "method": "GET",
+      "path": "/agent-pools/{agent_pool_id}",
+      "operation_id": "getAgentPool",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/agent_pools"
+    },
+    {
+      "tag": "agent-pools",
+      "method": "GET",
+      "path": "/agent-pools/{agent_pool_id}/agents",
+      "operation_id": "listAgents",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/agents"
+    },
+    {
+      "tag": "agent-pools",
+      "method": "GET",
+      "path": "/agents/{agent_id}",
+      "operation_id": "getAgent",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/agents"
+    },
+    {
+      "tag": "agent-pools",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/agent-pools",
+      "operation_id": "listAgentPools",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/agent_pools"
+    },
+    {
+      "tag": "applies",
+      "method": "GET",
+      "path": "/applies/{id}",
+      "operation_id": "getApply",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/applies"
+    },
+    {
+      "tag": "applies",
+      "method": "GET",
+      "path": "/applies/{id}/errored-state",
+      "operation_id": "getApplyErroredState",
+      "content_type": "",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "assessment-results",
+      "method": "GET",
+      "path": "/assessment-results/{id}",
+      "operation_id": "getAssessmentResult",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/assessment_results"
+    },
+    {
+      "tag": "assessment-results",
+      "method": "GET",
+      "path": "/assessment-results/{id}/json-output",
+      "operation_id": "getAssessmentResultJSONOutput",
+      "content_type": "application/json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "assessment-results",
+      "method": "GET",
+      "path": "/assessment-results/{id}/json-schema",
+      "operation_id": "getAssessmentResultJSONSchema",
+      "content_type": "application/json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "assessment-results",
+      "method": "GET",
+      "path": "/assessment-results/{id}/log-output",
+      "operation_id": "getAssessmentResultLogOutput",
+      "content_type": "text/plain",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "assessment-results",
+      "method": "GET",
+      "path": "/assessment-results/{id}/sanitized-plan",
+      "operation_id": "getAssessmentResultSanitizedPlan",
+      "content_type": "application/json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "assessment-results",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/assessment-results",
+      "operation_id": "listWorkspaceAssessmentResults",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/assessment_results"
+    },
+    {
+      "tag": "audit-trails",
+      "method": "GET",
+      "path": "/organization/audit-trail",
+      "operation_id": "showOrganizationAuditTrail",
+      "content_type": "application/json",
+      "pagination": "audit-numbered",
+      "in_spec": true,
+      "fixture_surface": "audit/audit_trail"
+    },
+    {
+      "tag": "authentication-tokens",
+      "method": "GET",
+      "path": "/agent-pools/{agent_pool_id}/authentication-tokens",
+      "operation_id": "listAgentTokens",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "authentication-tokens",
+      "method": "GET",
+      "path": "/authentication-tokens/{id}",
+      "operation_id": "getAuthenticationToken",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "authentication-tokens",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/authentication-token",
+      "operation_id": "getOrganizationToken",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "authentication-tokens",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/team-tokens",
+      "operation_id": "listTeamTokensForAnOrganization",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/team_tokens"
+    },
+    {
+      "tag": "authentication-tokens",
+      "method": "GET",
+      "path": "/teams/{id}/authentication-token",
+      "operation_id": "getTeamAuthenticationToken",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "authentication-tokens",
+      "method": "GET",
+      "path": "/users/{user_id}/authentication-tokens",
+      "operation_id": "listUserTokens",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "banners",
+      "method": "GET",
+      "path": "/banners",
+      "operation_id": "getActiveBanners",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "change-requests",
+      "method": "GET",
+      "path": "/change-requests/{change_request_id}",
+      "operation_id": "showChangeRequest",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "change-requests",
+      "method": "GET",
+      "path": "/change-requests/{change_request_id}/actions/archive",
+      "operation_id": "getChangeRequestArchive",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "change-requests",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/change-requests",
+      "operation_id": "listWorkspaceChangeRequests",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "comments",
+      "method": "GET",
+      "path": "/comments/{id}",
+      "operation_id": "showComment",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "comments",
+      "method": "GET",
+      "path": "/runs/{run_id}/comments",
+      "operation_id": "listRunComments",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "configuration-versions",
+      "method": "GET",
+      "path": "/configuration-versions/{configuration_version_id}",
+      "operation_id": "getConfigurationVersion",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/configuration_versions"
+    },
+    {
+      "tag": "configuration-versions",
+      "method": "GET",
+      "path": "/configuration-versions/{configuration_version_id}/download",
+      "operation_id": "downloadConfigurationVersion",
+      "content_type": "application/octet-stream",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "configuration-versions",
+      "method": "GET",
+      "path": "/configuration-versions/{configuration_version_id}/ingress-attributes",
+      "operation_id": "getIngressAttributes",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "configuration-versions",
+      "method": "GET",
+      "path": "/runs/{run_id}/configuration-version",
+      "operation_id": "getRunConfigurationVersion",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/configuration_versions"
+    },
+    {
+      "tag": "configuration-versions",
+      "method": "GET",
+      "path": "/runs/{run_id}/configuration-version/download",
+      "operation_id": "downloadRunConfigurationVersion",
+      "content_type": "application/octet-stream",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "configuration-versions",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/configuration-versions",
+      "operation_id": "listConfigurationVersions",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "cost-estimates",
+      "method": "GET",
+      "path": "/cost-estimates/{id}",
+      "operation_id": "showCostEstimate",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/cost_estimates"
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/addon-definitions",
+      "operation_id": "listDeveloperPortalAddOnDefinitions",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/addon-definitions/{add_on_definition_id}",
+      "operation_id": "getDeveloperPortalAddOnDefinition",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/applications",
+      "operation_id": "searchDeveloperPortalApplications",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/applications/{application_id}",
+      "operation_id": "getDeveloperPortalApplicationOrgScoped",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/projects/{project_external_id}/add-ons",
+      "operation_id": "listDeveloperPortalProjectAddOns",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/projects/{project_external_id}/add-ons/{add_on_id}",
+      "operation_id": "getDeveloperPortalAddOn",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/projects/{project_external_id}/applications",
+      "operation_id": "listDeveloperPortalApplications",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/projects/{project_external_id}/applications/{application_id}",
+      "operation_id": "getDeveloperPortalApplication",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/projects/{project_external_id}/applications/{application_id}/add-ons",
+      "operation_id": "listDeveloperPortalAddOns",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/templates",
+      "operation_id": "listDeveloperPortalTemplates",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "developer-portal",
+      "method": "GET",
+      "path": "/dev-portal/organizations/{organization_name}/templates/{template_id}",
+      "operation_id": "getDeveloperPortalTemplate",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "email-recipient-statuses",
+      "method": "GET",
+      "path": "/email-recipient-statuses/unsubscribe",
+      "operation_id": "unsubscribeEmailRecipient",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "email-recipient-statuses",
+      "method": "GET",
+      "path": "/email-recipient-statuses/verify",
+      "operation_id": "verifyEmailRecipientStatus",
+      "content_type": "text/html",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "feature-sets",
+      "method": "GET",
+      "path": "/feature-sets",
+      "operation_id": "listFeatureSets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "feature-sets",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/feature-sets",
+      "operation_id": "listOrganizationFeatureSets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "github-app-installations",
+      "method": "GET",
+      "path": "/admin/github-app-installations",
+      "operation_id": "adminListGithubAppInstallations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "github-app-installations",
+      "method": "GET",
+      "path": "/github-app-installations",
+      "operation_id": "listGithubAppInstallations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "github-app-installations",
+      "method": "GET",
+      "path": "/github-app-installations/{github_app_installation_id}/repos",
+      "operation_id": "listGithubAppInstallationRepos",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "github-app-installations",
+      "method": "GET",
+      "path": "/github-app/installation/{github_app_installation_id}",
+      "operation_id": "getGithubAppInstallation",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "github-app-installations",
+      "method": "GET",
+      "path": "/github-app/installations",
+      "operation_id": "listGithubAppInstallationsForCurrentUser",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "github-app-installations",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/github-app-installations",
+      "operation_id": "listOrganizationGithubAppInstallations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "github-app-installations",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/github-app-installations/{github_app_installation_id}/repos",
+      "operation_id": "listOrganizationGithubAppInstallationRepos",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "hyok",
+      "method": "GET",
+      "path": "/hyok-configurations/{hyok_configuration_id}",
+      "operation_id": "getHyokConfiguration",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "hyok",
+      "method": "GET",
+      "path": "/hyok-configurations/{hyok_configuration_id}/hyok-customer-key-versions",
+      "operation_id": "listHyokCustomerKeyVersions",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "hyok",
+      "method": "GET",
+      "path": "/hyok-customer-key-versions/{hyok_customer_key_version_id}",
+      "operation_id": "getHyokCustomerKeyVersion",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "hyok",
+      "method": "GET",
+      "path": "/hyok-encrypted-data-keys/{hyok_encrypted_data_key_id}",
+      "operation_id": "getHyokEncryptedDataKey",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "hyok",
+      "method": "GET",
+      "path": "/oidc-configurations/{oidc_configuration_id}",
+      "operation_id": "getOidcConfiguration",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "hyok",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/hyok-configurations",
+      "operation_id": "listHyokConfigurations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "ip-allowlists",
+      "method": "GET",
+      "path": "/cidr-range-lists/{cidr_range_list_id}",
+      "operation_id": "getCidrRangeList",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "ip-allowlists",
+      "method": "GET",
+      "path": "/cidr-range-lists/{cidr_range_list_id}/relationships/cidr-ranges",
+      "operation_id": "listCidrRanges",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "ip-allowlists",
+      "method": "GET",
+      "path": "/cidr-ranges/{cidr_range_id}",
+      "operation_id": "getCidrRange",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "ip-allowlists",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/cidr-range-lists",
+      "operation_id": "listCidrRangeLists",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "metrics-tokens",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/metrics-tokens",
+      "operation_id": "listMetricsTokens",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/metrics_tokens"
+    },
+    {
+      "tag": "notification-configurations",
+      "method": "GET",
+      "path": "/notification-configurations/{notification_configuration_id}",
+      "operation_id": "getNotificationConfiguration",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "notification-configurations",
+      "method": "GET",
+      "path": "/teams/{team_id}/notification-configurations",
+      "operation_id": "listTeamNotificationConfigurations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "notification-configurations",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/notification-configurations",
+      "operation_id": "listWorkspaceNotificationConfigurations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/notification_configurations"
+    },
+    {
+      "tag": "oauth-clients",
+      "method": "GET",
+      "path": "/oauth-clients/{oauth_client_id}",
+      "operation_id": "getOAuthClient",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "oauth-clients",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/oauth-clients",
+      "operation_id": "listOAuthClients",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "oauth-tokens",
+      "method": "GET",
+      "path": "/oauth-clients/{oauth_client_id}/oauth-tokens",
+      "operation_id": "listOauthTokensForOauthClient",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "oauth-tokens",
+      "method": "GET",
+      "path": "/oauth-tokens/{oauth_token_id}",
+      "operation_id": "getOauthToken",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "oauth-tokens",
+      "method": "GET",
+      "path": "/oauth-tokens/{oauth_token_id}/authorized-repos",
+      "operation_id": "listAuthorizedReposForOauthToken",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "oauth-tokens",
+      "method": "GET",
+      "path": "/oauth-tokens/{oauth_token_id}/vcs-organizations",
+      "operation_id": "listVcsOrganizationsForOauthToken",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "oauth-tokens",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/oauth-tokens",
+      "operation_id": "listOauthTokensForOrganization",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "ootb-policies",
+      "method": "GET",
+      "path": "/ootb-policies",
+      "operation_id": "listOotbPolicies",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "ootb-policies",
+      "method": "GET",
+      "path": "/ootb-policies/filter-options",
+      "operation_id": "getOotbPolicyFilterOptions",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "ootb-policies",
+      "method": "GET",
+      "path": "/ootb-policies/{external_id}",
+      "operation_id": "showOotbPolicy",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "ootb-policies",
+      "method": "GET",
+      "path": "/ootb-policies/{external_id}/download",
+      "operation_id": "downloadOotbPolicy",
+      "content_type": "",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "organization-memberships",
+      "method": "GET",
+      "path": "/organization-memberships",
+      "operation_id": "listUserOrganizationMemberships",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "organization-memberships",
+      "method": "GET",
+      "path": "/organization-memberships/{organization_membership_id}",
+      "operation_id": "getOrganizationMembership",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "organization-memberships",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/organization-memberships",
+      "operation_id": "listOrganizationMemberships",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "organizations",
+      "method": "GET",
+      "path": "/organizations",
+      "operation_id": "listOrganizations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/organizations"
+    },
+    {
+      "tag": "organizations",
+      "method": "GET",
+      "path": "/organizations/{organization_name}",
+      "operation_id": "getOrganization",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/organizations"
+    },
+    {
+      "tag": "organizations",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/relationships/data-retention-policy",
+      "operation_id": "getDataRetentionPolicy",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "organizations",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/relationships/module-producers",
+      "operation_id": "listModuleProducers",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "plan-exports",
+      "method": "GET",
+      "path": "/plan-exports/{id}",
+      "operation_id": "showPlanExport",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "plan-exports",
+      "method": "GET",
+      "path": "/plan-exports/{id}/download",
+      "operation_id": "downloadPlanExport",
+      "content_type": "application/octet-stream",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "plans",
+      "method": "GET",
+      "path": "/plans/{id}",
+      "operation_id": "showPlan",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/plans"
+    },
+    {
+      "tag": "plans",
+      "method": "GET",
+      "path": "/plans/{id}/json-output",
+      "operation_id": "getPlanJSONOutput",
+      "content_type": "",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "plans",
+      "method": "GET",
+      "path": "/plans/{id}/json-output-redacted",
+      "operation_id": "getPlanJSONOutputRedacted",
+      "content_type": "application/json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "plans",
+      "method": "GET",
+      "path": "/plans/{id}/json-schema",
+      "operation_id": "getPlanJSONSchema",
+      "content_type": "",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "plans",
+      "method": "GET",
+      "path": "/runs/{id}/plan",
+      "operation_id": "getRunPlan",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/plans"
+    },
+    {
+      "tag": "plans",
+      "method": "GET",
+      "path": "/runs/{id}/plan/json-output",
+      "operation_id": "getRunPlanJsonOutput",
+      "content_type": "",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "plans",
+      "method": "GET",
+      "path": "/runs/{id}/plan/json-schema",
+      "operation_id": "getPlanJSONSchemaOutput",
+      "content_type": "",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "policies",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/policies",
+      "operation_id": "listPolicies",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/policies"
+    },
+    {
+      "tag": "policies",
+      "method": "GET",
+      "path": "/policies/{policy_id}",
+      "operation_id": "showPolicy",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/policies"
+    },
+    {
+      "tag": "policies",
+      "method": "GET",
+      "path": "/policies/{policy_id}/download",
+      "operation_id": "downloadPolicy",
+      "content_type": "application/octet-stream",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-checks",
+      "method": "GET",
+      "path": "/policy-checks/{id}",
+      "operation_id": "getPolicyCheck",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/policy_checks"
+    },
+    {
+      "tag": "policy-checks",
+      "method": "GET",
+      "path": "/policy-checks/{id}/output",
+      "operation_id": "getPolicyCheckOutput",
+      "content_type": "application/octet-stream",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-checks",
+      "method": "GET",
+      "path": "/runs/{run_id}/policy-checks",
+      "operation_id": "listRunPolicyChecks",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/policy_checks"
+    },
+    {
+      "tag": "policy-evaluations",
+      "method": "GET",
+      "path": "/policy-evaluations/{policy_evaluation_id}",
+      "operation_id": "getPolicyEvaluation",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-evaluations",
+      "method": "GET",
+      "path": "/policy-evaluations/{policy_evaluation_id}/policy-set-outcomes",
+      "operation_id": "listPolicySetOutcomes",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-evaluations",
+      "method": "GET",
+      "path": "/policy-set-outcomes/{policy_set_outcome_id}",
+      "operation_id": "getPolicySetOutcome",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-evaluations",
+      "method": "GET",
+      "path": "/task-stages/{task_stage_id}/policy-evaluations",
+      "operation_id": "listTaskStagePolicyEvaluations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-set-params",
+      "method": "GET",
+      "path": "/policy-sets/{policy_set_id}/parameters",
+      "operation_id": "listPolicySetParams",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-set-params",
+      "method": "GET",
+      "path": "/policy-sets/{policy_set_id}/parameters/{id}",
+      "operation_id": "getPolicySetParam",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-set-versions",
+      "method": "GET",
+      "path": "/policy-set-versions/{policy_set_version_id}",
+      "operation_id": "getPolicySetVersion",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-set-versions",
+      "method": "GET",
+      "path": "/policy-sets/{policy_set_id}/versions",
+      "operation_id": "listPolicySetVersions",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-sets",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/policy-sets",
+      "operation_id": "listPolicySets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "policy-sets",
+      "method": "GET",
+      "path": "/policy-sets/{policy_set_id}",
+      "operation_id": "getPolicySet",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "projects",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/projects",
+      "operation_id": "listProjects",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/projects"
+    },
+    {
+      "tag": "projects",
+      "method": "GET",
+      "path": "/projects/{project_id}",
+      "operation_id": "getProject",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/projects"
+    },
+    {
+      "tag": "projects",
+      "method": "GET",
+      "path": "/projects/{project_id}/effective-tag-bindings",
+      "operation_id": "listProjectEffectiveTagBindings",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "projects",
+      "method": "GET",
+      "path": "/projects/{project_id}/relationships/tag-bindings",
+      "operation_id": "listProjectTagBindings",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "provider-sets",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/provider-sets",
+      "operation_id": "getProviderSets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "provider-sets",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/provider-sets/{provider_set_name}",
+      "operation_id": "showProviderSetByName",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "provider-sets",
+      "method": "GET",
+      "path": "/projects/{project_id}/provider-sets",
+      "operation_id": "getProjectProviderSets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "provider-sets",
+      "method": "GET",
+      "path": "/provider-sets/{provider_set_id}",
+      "operation_id": "showProviderSet",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "provider-sets",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/provider-sets",
+      "operation_id": "getWorkspaceProviderSets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "queries",
+      "method": "GET",
+      "path": "/queries/{query_id}",
+      "operation_id": "getQuery",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "queries",
+      "method": "GET",
+      "path": "/search/no-code-query/{id}",
+      "operation_id": "getNoCodeQuery",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "queries",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/queries",
+      "operation_id": "getWorkspaceQueries",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "recoverable-items",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/recoverable-items",
+      "operation_id": "listRecoverableItems",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "registry",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/registry-modules/validation",
+      "operation_id": "validateRegistryModuleNames",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "registry",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/registry-modules/{registry_name}/{namespace}/{name}/{provider}",
+      "operation_id": "getRegistryModule",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "registry",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/tests/registry-modules/{registry_name}/{namespace}/{name}/{provider}/test-runs/{test_run_id}/cleanups/{id}",
+      "operation_id": "getTestRunCleanup",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "run-tasks",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/tasks",
+      "operation_id": "listOrganizationTasks",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "run-tasks",
+      "method": "GET",
+      "path": "/tasks/{id}",
+      "operation_id": "getTask",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "run-tasks",
+      "method": "GET",
+      "path": "/tasks/{id}/relationships/workspace-tasks",
+      "operation_id": "listTaskWorkspaceTasks",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "run-tasks",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/tasks",
+      "operation_id": "listWorkspaceTasks",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "run-tasks",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/tasks/{id}",
+      "operation_id": "getWorkspaceTask",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "run-triggers",
+      "method": "GET",
+      "path": "/run-triggers/{id}",
+      "operation_id": "showRunTrigger",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "run-triggers",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/run-triggers",
+      "operation_id": "listRunTriggers",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "runs",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/runs",
+      "operation_id": "listOrganizationRuns",
+      "content_type": "application/vnd.api+json",
+      "pagination": "without-totals",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/runs"
+    },
+    {
+      "tag": "runs",
+      "method": "GET",
+      "path": "/runs",
+      "operation_id": "listRuns",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "runs",
+      "method": "GET",
+      "path": "/runs/{run_id}",
+      "operation_id": "getRun",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/runs"
+    },
+    {
+      "tag": "runs",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/runs",
+      "operation_id": "listWorkspaceRuns",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/runs"
+    },
+    {
+      "tag": "saml-idp-certificates",
+      "method": "GET",
+      "path": "/admin/saml-settings/idp-certificates",
+      "operation_id": "listSamlIdpCertificates",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "saml-idp-certificates",
+      "method": "GET",
+      "path": "/admin/saml-settings/idp-certificates/{external_id}",
+      "operation_id": "getSamlIdpCertificate",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "saml-idp-certificates",
+      "method": "GET",
+      "path": "/admin/saml-settings/idp-certificates/{external_id}/download",
+      "operation_id": "downloadSamlIdpCertificate",
+      "content_type": "application/x-pem-file",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "ssh-keys",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/ssh-keys",
+      "operation_id": "listSshKeys",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "ssh-keys",
+      "method": "GET",
+      "path": "/ssh-keys/{ssh_key_id}",
+      "operation_id": "getSshKey",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/stacks",
+      "operation_id": "listStacks",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/stacks"
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-approvals/{stack_approval_id}",
+      "operation_id": "getStackApproval",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-configurations/{stack_configuration_id}",
+      "operation_id": "getStackConfigurations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-configurations/{stack_configuration_id}/stack-deployment-group-summaries",
+      "operation_id": "listStackDeploymentGroupSummaries",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-configurations/{stack_configuration_id}/stack-deployment-groups",
+      "operation_id": "listStackConfigurationDeploymentGroups",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-configurations/{stack_configuration_id}/stack-deployment-groups/{stack_deployment_group_name}",
+      "operation_id": "getStackDeploymentGroupByName",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-configurations/{stack_configuration_id}/stack-deployment-runs",
+      "operation_id": "getStackConfigurationDeploymentRunsCollection",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-configurations/{stack_configuration_id}/stack-diagnostics",
+      "operation_id": "listStackConfigurationDiagnostics",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-configurations/{stack_configuration_id}/stack-published-outputs",
+      "operation_id": "listStackConfigurationPublishedOutputs",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-configurations/{stack_configuration_id}/upload-url",
+      "operation_id": "getStackConfigurationUploadUrl",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-deployment-groups/{stack_deployment_group_id}",
+      "operation_id": "getStackDeploymentGroupById",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-deployment-groups/{stack_deployment_group_id}/stack-deployment-runs",
+      "operation_id": "listStackDeploymentGroupRuns",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-deployment-runs/{stack_deployment_run_id}",
+      "operation_id": "getStackDeploymentRun",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-deployment-runs/{stack_deployment_run_id}/stack-deployment-steps",
+      "operation_id": "listStackDeploymentSteps",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-deployment-steps/{stack_deployment_step_id}",
+      "operation_id": "getStackDeploymentStep",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-deployment-steps/{stack_deployment_step_id}/artifacts",
+      "operation_id": "getSpecificArtifact",
+      "content_type": "",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-deployment-steps/{stack_deployment_step_id}/stack-diagnostics",
+      "operation_id": "listStackDeploymentStepDiagnostics",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-diagnostics/{stack_diagnostic_id}",
+      "operation_id": "getStackDiagnostic",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-policy-evaluations/{id}",
+      "operation_id": "getStackPolicyEvaluation",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-policy-evaluations/{stack_policy_evaluation_id}/stack-policy-set-outcomes",
+      "operation_id": "listStackPolicyEvaluationStackPolicySetOutcomes",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-states/{stack_state_id}",
+      "operation_id": "getStackState",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stack-states/{stack_state_id}/description",
+      "operation_id": "getStackStateDescription",
+      "content_type": "application/octet-stream",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stacks/{stack_id}",
+      "operation_id": "getStack",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/stacks"
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stacks/{stack_id}/latest-output-summary",
+      "operation_id": "getStackLatestOutputSummary",
+      "content_type": "",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stacks/{stack_id}/stack-configuration-summaries",
+      "operation_id": "listStackConfigurationSummaries",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stacks/{stack_id}/stack-configurations",
+      "operation_id": "listStackConfigurations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stacks/{stack_id}/stack-deployments",
+      "operation_id": "listStackDeployments",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stacks/{stack_id}/stack-deployments/{deployment}/stack-deployment-runs",
+      "operation_id": "listDeploymentRuns",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stacks/{stack_id}/stack-output-consumers/downstream",
+      "operation_id": "listStackOutputConsumersDownstream",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stacks/{stack_id}/stack-output-consumers/upstream",
+      "operation_id": "listStackOutputConsumersUpstream",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "stacks",
+      "method": "GET",
+      "path": "/stacks/{stack_id}/stack-states",
+      "operation_id": "listStackStates",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "state-version-outputs",
+      "method": "GET",
+      "path": "/state-version-outputs/{state_version_output_id}",
+      "operation_id": "getStateVersionOutput",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "state-version-outputs",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/current-state-version-outputs",
+      "operation_id": "getCurrentStateVersionOutputs",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "state-versions",
+      "method": "GET",
+      "path": "/state-versions",
+      "operation_id": "listStateVersions",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "state-versions",
+      "method": "GET",
+      "path": "/state-versions/{state_version_id}",
+      "operation_id": "getStateVersion",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/state_versions"
+    },
+    {
+      "tag": "state-versions",
+      "method": "GET",
+      "path": "/state-versions/{state_version_id}/outputs",
+      "operation_id": "listStateVersionOutputs",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "subscriptions",
+      "method": "GET",
+      "path": "/subscriptions/{id}",
+      "operation_id": "showSubscription",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "task-stages",
+      "method": "GET",
+      "path": "/runs/{run_id}/task-stages",
+      "operation_id": "listRunTaskStages",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/task_stages"
+    },
+    {
+      "tag": "task-stages",
+      "method": "GET",
+      "path": "/task-result-outcomes/{task_result_outcome_id}",
+      "operation_id": "getTaskResultOutcome",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "task-stages",
+      "method": "GET",
+      "path": "/task-results/{task_result_id}",
+      "operation_id": "getTaskResult",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "task-stages",
+      "method": "GET",
+      "path": "/task-results/{task_result_id}/body",
+      "operation_id": "getTaskResultBody",
+      "content_type": "application/octet-stream",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "task-stages",
+      "method": "GET",
+      "path": "/task-results/{task_result_id}/outcomes",
+      "operation_id": "listTaskResultOutcomes",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "task-stages",
+      "method": "GET",
+      "path": "/task-stages/{task_stage_id}",
+      "operation_id": "getTaskStage",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/task_stages"
+    },
+    {
+      "tag": "tasks",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/task-configs",
+      "operation_id": "listOrganizationTaskConfigs",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "tasks",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/task-configs/for-owner",
+      "operation_id": "getTaskConfigForOwner",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "tasks",
+      "method": "GET",
+      "path": "/task-configs/{external_id}",
+      "operation_id": "getTaskConfig",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "tasks",
+      "method": "GET",
+      "path": "/tasks/integrations",
+      "operation_id": "listTaskIntegrations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "team-access",
+      "method": "GET",
+      "path": "/team-workspaces",
+      "operation_id": "listTeamWorkspaces",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "team-access",
+      "method": "GET",
+      "path": "/team-workspaces/{team_workspace_id}",
+      "operation_id": "showTeamAccess",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "team-projects",
+      "method": "GET",
+      "path": "/team-projects",
+      "operation_id": "listTeamProjects",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "team-projects",
+      "method": "GET",
+      "path": "/team-projects/{team_project_id}",
+      "operation_id": "showProjectTeamAccess",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "teams",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/teams",
+      "operation_id": "listTeams",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/teams"
+    },
+    {
+      "tag": "teams",
+      "method": "GET",
+      "path": "/teams/{team_id}",
+      "operation_id": "getTeam",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/teams"
+    },
+    {
+      "tag": "teams",
+      "method": "GET",
+      "path": "/teams/{team_id}/relationships/organization-memberships",
+      "operation_id": "listTeamOrganizationMemberships",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "tf-policy-evaluations",
+      "method": "GET",
+      "path": "/runs/{run_id}/tf-policy-evaluations",
+      "operation_id": "listRunTfPolicyEvaluations",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/tf_policy_evaluations"
+    },
+    {
+      "tag": "tf-policy-evaluations",
+      "method": "GET",
+      "path": "/tf-policy-evaluations/{id}",
+      "operation_id": "getTfPolicyEvaluation",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/tf_policy_evaluations"
+    },
+    {
+      "tag": "tf-policy-evaluations",
+      "method": "GET",
+      "path": "/tf-policy-evaluations/{tf_policy_evaluation_id}/tf-policy-set-outcomes",
+      "operation_id": "listTfPolicyEvaluationTfPolicySetOutcomes",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "tf-policy-evaluations",
+      "method": "GET",
+      "path": "/tf-policy-set-outcomes/{id}",
+      "operation_id": "getTfPolicySetOutcome",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "token-ttl-policies",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/token-ttl-policies",
+      "operation_id": "listTokenTtlPolicies",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "users",
+      "method": "GET",
+      "path": "/users/{user_id}",
+      "operation_id": "showUser",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "users",
+      "method": "GET",
+      "path": "/users/{user_id}/github-app-oauth-tokens",
+      "operation_id": "listUserGithubAppOauthTokens",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "vars",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/all-vars",
+      "operation_id": "listAllVars",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "vars",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/vars",
+      "operation_id": "listWorkspaceVars",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "vars",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/vars/{id}",
+      "operation_id": "showWorkspaceVar",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "varsets",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/varsets",
+      "operation_id": "listOrganizationVarsets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "varsets",
+      "method": "GET",
+      "path": "/projects/{project_id}/varsets",
+      "operation_id": "listProjectVarsets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "varsets",
+      "method": "GET",
+      "path": "/varsets/{varset_id}",
+      "operation_id": "showVarset",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "varsets",
+      "method": "GET",
+      "path": "/varsets/{varset_id}/relationships/vars",
+      "operation_id": "listVarsetVars",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "varsets",
+      "method": "GET",
+      "path": "/varsets/{varset_id}/relationships/vars/{id}",
+      "operation_id": "showVarsetVar",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "varsets",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/varsets",
+      "operation_id": "listWorkspaceVarsets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "varsets",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/varsets/{varset_id}/relationships/vars",
+      "operation_id": "listWorkspaceVarsetVars",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "varsets",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/varsets/{varset_id}/relationships/vars/{id}",
+      "operation_id": "showWorkspaceVarsetVar",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "vcs",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/vcs/repo",
+      "operation_id": "checkVcsRepository",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "vcs",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/vcs/tree",
+      "operation_id": "getVcsTree",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "vcs-events",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/vcs-events",
+      "operation_id": "listOrganizationVcsEvents",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "workspace-transfers",
+      "method": "GET",
+      "path": "/workspace-transfers",
+      "operation_id": "listWorkspaceTransfers",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "workspace-transfers",
+      "method": "GET",
+      "path": "/workspace-transfers/{workspace_transfer_id}",
+      "operation_id": "getWorkspaceTransfer",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/workspaces",
+      "operation_id": "listWorkspaces",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/workspaces"
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/workspaces/{workspace_name}",
+      "operation_id": "getWorkspaceByName",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/workspaces"
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}",
+      "operation_id": "getWorkspace",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/workspaces"
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/applicable-varsets",
+      "operation_id": "listApplicableVarsets",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/current-assessment-result",
+      "operation_id": "getCurrentAssessmentResult",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/assessment_results"
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/current-state-version",
+      "operation_id": "getCurrentStateVersion",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true,
+      "fixture_surface": "jsonapi/state_versions"
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/effective-tag-bindings",
+      "operation_id": "listWorkspaceEffectiveTagBindings",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/relationships/data-retention-policy",
+      "operation_id": "getWorkspaceDataRetentionPolicy",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/relationships/remote-state-consumers",
+      "operation_id": "listWorkspaceRemoteStateConsumers",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/relationships/tag-bindings",
+      "operation_id": "listWorkspaceTagBindings",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/relationships/tags",
+      "operation_id": "listWorkspaceTags",
+      "content_type": "application/vnd.api+json",
+      "pagination": "none",
+      "in_spec": true
+    },
+    {
+      "tag": "workspaces",
+      "method": "GET",
+      "path": "/workspaces/{workspace_id}/resources",
+      "operation_id": "listWorkspaceResources",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": true
+    }
+  ],
+  "documented_gaps": [
+    {
+      "tag": "explorer",
+      "method": "GET",
+      "path": "/organizations/{organization_name}/explorer",
+      "operation_id": "queryExplorerWorkspaces",
+      "content_type": "application/vnd.api+json",
+      "pagination": "numbered",
+      "in_spec": false,
+      "fixture_surface": "explorer/workspaces",
+      "gap_reason": "Explorer API is absent from the go-tfe OpenAPI snapshot; hand-authored synthetic fixture follows docs/sources.md and HashiCorp Explorer documentation (type=workspaces, visibility-workspace items, nullable current-rum-count)."
+    },
+    {
+      "tag": "native-metrics",
+      "method": "GET",
+      "path": "/telemetry/hcpt/{organization_id}/metrics",
+      "operation_id": "scrapeOrganizationNativeMetrics",
+      "content_type": "text/plain; version=0.0.4; charset=utf-8",
+      "pagination": "none",
+      "in_spec": false,
+      "fixture_surface": "metrics/native_metrics",
+      "gap_reason": "HCP Terraform metrics service is served outside /api/v2 and absent from the go-tfe OpenAPI snapshot; hand-authored Prometheus exposition fixture follows docs/events.md and HashiCorp metrics reference."
+    },
+    {
+      "tag": "webhooks",
+      "method": "POST",
+      "path": "/webhooks/test-receiver",
+      "operation_id": "deliverNotificationWebhook",
+      "content_type": "application/json",
+      "pagination": "none",
+      "in_spec": false,
+      "fixture_surface": "webhooks/run_notifications",
+      "gap_reason": "OpenAPI spec covers notification-configurations subscription CRUD only, not inbound webhook delivery bodies; hand-authored JSON payloads and X-TFE-Notification-Signature HMAC-SHA512 helper follow docs/events.md."
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+[
+  {
+    "id": "example-org",
+    "type": "organizations",
+    "attributes": {
+      "external-id": "org-example-01",
+      "created-at": "2025-01-15T09:00:00Z",
+      "email": "platform-ops@example.invalid",
+      "collaborator-auth-policy": "two_factor_mandatory",
+      "plan-expired": false,
+      "plan-expires-at": "2027-01-15T09:00:00Z",
+      "plan-is-trial": false,
+      "plan-is-enterprise": false,
+      "plan-identifier": "standard",
+      "cost-estimation-enabled": true,
+      "assessments-enforced": false,
+      "default-execution-mode": "remote"
+    },
+    "links": {
+      "self": "/api/v2/organizations/example-org"
+    }
+  },
+  {
+    "id": "sandbox-org",
+    "type": "organizations",
+    "attributes": {
+      "external-id": "org-sandbox-02",
+      "created-at": "2025-06-01T10:00:00Z",
+      "email": "sandbox-ops@example.invalid",
+      "collaborator-auth-policy": "password",
+      "plan-expired": false,
+      "plan-expires-at": null,
+      "plan-is-trial": false,
+      "plan-is-enterprise": false,
+      "plan-identifier": "free",
+      "cost-estimation-enabled": false,
+      "assessments-enforced": false,
+      "default-execution-mode": "remote"
+    },
+    "links": {
+      "self": "/api/v2/organizations/sandbox-org"
+    }
+  }
+]
