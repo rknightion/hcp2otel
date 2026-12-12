@@ -129,8 +129,8 @@ func (c *Config) ApplyDefaults() {
 		if org.Audit.InitialLookback == 0 {
 			org.Audit.InitialLookback = Duration(DefaultAuditInitialLookback)
 		}
-		if org.Audit.Overlap == 0 {
-			org.Audit.Overlap = Duration(DefaultAuditOverlap)
+		if org.Audit.Overlap == nil {
+			org.Audit.Overlap = durationPtr(DefaultAuditOverlap)
 		}
 
 		if org.NativeMetrics.APIURL == "" {
@@ -205,8 +205,8 @@ func (c *Config) ApplyDefaults() {
 	if c.Scheduler.RunsInitialLookback == 0 {
 		c.Scheduler.RunsInitialLookback = Duration(DefaultRunsInitialLookback)
 	}
-	if c.Scheduler.RunsOverlap == 0 {
-		c.Scheduler.RunsOverlap = Duration(DefaultRunsOverlap)
+	if c.Scheduler.RunsOverlap == nil {
+		c.Scheduler.RunsOverlap = durationPtr(DefaultRunsOverlap)
 	}
 	if c.Scheduler.AssessmentsInterval == 0 {
 		c.Scheduler.AssessmentsInterval = Duration(DefaultAssessmentsInterval)
@@ -506,7 +506,7 @@ func (c Config) Validate() error {
 		if org.Audit.InitialLookback.Std() <= 0 {
 			return fmt.Errorf("%s.audit.initial_lookback must be positive", prefix)
 		}
-		if org.Audit.Overlap.Std() < 0 {
+		if org.Audit.OverlapDuration() < 0 {
 			return fmt.Errorf("%s.audit.overlap must be non-negative", prefix)
 		}
 		if org.Audit.Enabled {
@@ -626,7 +626,7 @@ func (c Config) Validate() error {
 	if c.Scheduler.RunsInitialLookback.Std() <= 0 {
 		return errors.New("scheduler.runs_initial_lookback must be positive")
 	}
-	if c.Scheduler.RunsOverlap.Std() < 0 {
+	if c.Scheduler.RunsOverlapDuration() < 0 {
 		return errors.New("scheduler.runs_overlap must be non-negative")
 	}
 	if c.Scheduler.AssessmentsInterval.Std() <= 0 {
@@ -838,10 +838,10 @@ func parseOTLPHeadersEnv(lookup func(string) (string, bool), key string) (map[st
 		}
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
-		if uk, err := url.QueryUnescape(k); err == nil {
+		if uk, err := url.PathUnescape(k); err == nil {
 			k = uk
 		}
-		if uv, err := url.QueryUnescape(v); err == nil {
+		if uv, err := url.PathUnescape(v); err == nil {
 			v = uv
 		}
 		if k == "" {
@@ -885,5 +885,6 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func boolPtr(v bool) *bool { return &v }
-func intPtr(v int) *int    { return &v }
+func boolPtr(v bool) *bool                  { return &v }
+func intPtr(v int) *int                     { return &v }
+func durationPtr(v time.Duration) *Duration { d := Duration(v); return &d }

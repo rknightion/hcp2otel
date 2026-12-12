@@ -321,14 +321,22 @@ func (c OrganizationCollectorsConfig) AgentsEnabled() bool {
 
 // OrganizationAuditConfig holds per-organisation audit trail polling settings.
 type OrganizationAuditConfig struct {
-	Enabled         bool     `yaml:"enabled,omitempty" json:"enabled,omitempty" jsonschema_description:"Enable audit trail polling (requires an enabled OTLP log sink)."`
-	APIURL          string   `yaml:"api_url,omitempty" json:"api_url,omitempty" jsonschema:"format=uri" jsonschema_description:"Optional audit API origin override; defaults to the organisation Terraform API origin."`
-	TokenEnv        string   `yaml:"token_env,omitempty" json:"token_env,omitempty" jsonschema_description:"Environment variable holding the dedicated audit trail token."`
-	TokenFile       string   `yaml:"token_file,omitempty" json:"token_file,omitempty" jsonschema_description:"File path holding the dedicated audit trail token."`
-	Token           Secret   `yaml:"-" json:"-"`
-	Interval        Duration `yaml:"interval,omitempty" json:"interval,omitempty" jsonschema_description:"Audit trail polling interval (default 1m)."`
-	InitialLookback Duration `yaml:"initial_lookback,omitempty" json:"initial_lookback,omitempty" jsonschema_description:"Initial audit trail lookback window (default 1h)."`
-	Overlap         Duration `yaml:"overlap,omitempty" json:"overlap,omitempty" jsonschema_description:"Audit trail overlap window for deduplication (default 5m)."`
+	Enabled         bool      `yaml:"enabled,omitempty" json:"enabled,omitempty" jsonschema_description:"Enable audit trail polling (requires an enabled OTLP log sink)."`
+	APIURL          string    `yaml:"api_url,omitempty" json:"api_url,omitempty" jsonschema:"format=uri" jsonschema_description:"Optional audit API origin override; defaults to the organisation Terraform API origin."`
+	TokenEnv        string    `yaml:"token_env,omitempty" json:"token_env,omitempty" jsonschema_description:"Environment variable holding the dedicated audit trail token."`
+	TokenFile       string    `yaml:"token_file,omitempty" json:"token_file,omitempty" jsonschema_description:"File path holding the dedicated audit trail token."`
+	Token           Secret    `yaml:"-" json:"-"`
+	Interval        Duration  `yaml:"interval,omitempty" json:"interval,omitempty" jsonschema_description:"Audit trail polling interval (default 1m)."`
+	InitialLookback Duration  `yaml:"initial_lookback,omitempty" json:"initial_lookback,omitempty" jsonschema_description:"Initial audit trail lookback window (default 1h)."`
+	Overlap         *Duration `yaml:"overlap,omitempty" json:"overlap,omitempty" jsonschema_description:"Audit trail overlap window for deduplication (default 5m)."`
+}
+
+// OverlapDuration returns the resolved audit overlap window.
+func (a OrganizationAuditConfig) OverlapDuration() time.Duration {
+	if a.Overlap == nil {
+		return DefaultAuditOverlap
+	}
+	return a.Overlap.Std()
 }
 
 // OrganizationNativeMetricsConfig holds per-organisation HCP native metrics settings.
@@ -471,16 +479,24 @@ func (c CardinalityConfig) Limit() int {
 
 // SchedulerConfig controls polling budgets, concurrency, and intervals.
 type SchedulerConfig struct {
-	RequestsPerSecond         float64  `yaml:"requests_per_second,omitempty" json:"requests_per_second,omitempty" jsonschema:"exclusiveMinimum=0" jsonschema_description:"Rolling request rate limit per principal (default 10)."`
-	OrganizationRunsPerMinute int      `yaml:"organization_runs_per_minute,omitempty" json:"organization_runs_per_minute,omitempty" jsonschema:"minimum=1" jsonschema_description:"Organisation runs list rate limit per minute (default 20)."`
-	Workers                   int      `yaml:"workers,omitempty" json:"workers,omitempty" jsonschema:"minimum=1" jsonschema_description:"Number of scheduler worker goroutines (default 4)."`
-	InventoryInterval         Duration `yaml:"inventory_interval,omitempty" json:"inventory_interval,omitempty" jsonschema_description:"Inventory collection interval (default 5m)."`
-	RunsInterval              Duration `yaml:"runs_interval,omitempty" json:"runs_interval,omitempty" jsonschema_description:"Run collection interval (default 1m)."`
-	RunsInitialLookback       Duration `yaml:"runs_initial_lookback,omitempty" json:"runs_initial_lookback,omitempty" jsonschema_description:"Initial run history lookback window (default 1h)."`
-	RunsOverlap               Duration `yaml:"runs_overlap,omitempty" json:"runs_overlap,omitempty" jsonschema_description:"Run polling overlap window (default 5m)."`
-	AssessmentsInterval       Duration `yaml:"assessments_interval,omitempty" json:"assessments_interval,omitempty" jsonschema_description:"Assessment collection interval (default 15m)."`
-	AgentsInterval            Duration `yaml:"agents_interval,omitempty" json:"agents_interval,omitempty" jsonschema_description:"Agent pool and agent collection interval (default 2m)."`
-	TokensInterval            Duration `yaml:"tokens_interval,omitempty" json:"tokens_interval,omitempty" jsonschema_description:"Team token expiry collection interval (default 1h)."`
+	RequestsPerSecond         float64   `yaml:"requests_per_second,omitempty" json:"requests_per_second,omitempty" jsonschema:"exclusiveMinimum=0" jsonschema_description:"Rolling request rate limit per principal (default 10)."`
+	OrganizationRunsPerMinute int       `yaml:"organization_runs_per_minute,omitempty" json:"organization_runs_per_minute,omitempty" jsonschema:"minimum=1" jsonschema_description:"Organisation runs list rate limit per minute (default 20)."`
+	Workers                   int       `yaml:"workers,omitempty" json:"workers,omitempty" jsonschema:"minimum=1" jsonschema_description:"Number of scheduler worker goroutines (default 4)."`
+	InventoryInterval         Duration  `yaml:"inventory_interval,omitempty" json:"inventory_interval,omitempty" jsonschema_description:"Inventory collection interval (default 5m)."`
+	RunsInterval              Duration  `yaml:"runs_interval,omitempty" json:"runs_interval,omitempty" jsonschema_description:"Run collection interval (default 1m)."`
+	RunsInitialLookback       Duration  `yaml:"runs_initial_lookback,omitempty" json:"runs_initial_lookback,omitempty" jsonschema_description:"Initial run history lookback window (default 1h)."`
+	RunsOverlap               *Duration `yaml:"runs_overlap,omitempty" json:"runs_overlap,omitempty" jsonschema_description:"Run polling overlap window (default 5m)."`
+	AssessmentsInterval       Duration  `yaml:"assessments_interval,omitempty" json:"assessments_interval,omitempty" jsonschema_description:"Assessment collection interval (default 15m)."`
+	AgentsInterval            Duration  `yaml:"agents_interval,omitempty" json:"agents_interval,omitempty" jsonschema_description:"Agent pool and agent collection interval (default 2m)."`
+	TokensInterval            Duration  `yaml:"tokens_interval,omitempty" json:"tokens_interval,omitempty" jsonschema_description:"Team token expiry collection interval (default 1h)."`
+}
+
+// RunsOverlapDuration returns the resolved run polling overlap window.
+func (s SchedulerConfig) RunsOverlapDuration() time.Duration {
+	if s.RunsOverlap == nil {
+		return DefaultRunsOverlap
+	}
+	return s.RunsOverlap.Std()
 }
 
 // CheckpointConfig controls local transactional checkpoint and outbox storage.

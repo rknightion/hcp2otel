@@ -156,4 +156,32 @@ prometheus:
 			t.Fatalf("canary %q leaked on failure path! stdout=%q stderr=%q", canary, out.String(), errBuf.String())
 		}
 	})
+
+	t.Run("zero_overlap_valid_via_check_config", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("CLI_ZERO_OVERLAP_TOK", "tok-zero")
+		cfgPath := filepath.Join(dir, "zero-overlap.yaml")
+		cfgYAML := `
+terraform:
+  organizations:
+    - name: example
+      token_env: CLI_ZERO_OVERLAP_TOK
+      audit:
+        enabled: true
+        token_env: CLI_ZERO_OVERLAP_TOK
+        overlap: 0s
+otlp:
+  endpoint: https://collector.example:4318
+scheduler:
+  runs_overlap: 0s
+`
+		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		code := run([]string{"--check-config", "--config", cfgPath}, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errBuf.String())
+		}
+	})
 }

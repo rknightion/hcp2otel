@@ -296,7 +296,7 @@ func TestLoadBytes_OTLPEnvPrecedence(t *testing.T) {
 		"OTEL_EXPORTER_OTLP_ENDPOINT":           "https://env-base.example:4318",
 		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT":   "https://env-metrics.example:4318/v1/metrics",
 		"OTEL_EXPORTER_OTLP_PROTOCOL":           "grpc",
-		"OTEL_EXPORTER_OTLP_HEADERS":            "Authorization=" + headerCanary + ",X-Env=base",
+		"OTEL_EXPORTER_OTLP_HEADERS":            "Authorization=" + headerCanary + ",X-Env=base,X-API-Key=abc+def%2Bghi,X-Plus+Name=val+ue",
 		"OTEL_EXPORTER_OTLP_METRICS_HEADERS":    "X-Env=metrics,X-Sig=env",
 		"OTEL_EXPORTER_OTLP_TIMEOUT":            "15000",
 		"OTEL_EXPORTER_OTLP_COMPRESSION":        "gzip",
@@ -327,6 +327,12 @@ terraform:
 		}
 		if m.Headers["Authorization"].Value() != headerCanary || m.Headers["X-Env"].Value() != "metrics" {
 			t.Errorf("unexpected metrics headers")
+		}
+		if got := m.Headers["X-API-Key"].Value(); got != "abc+def+ghi" {
+			t.Errorf("X-API-Key = %q, want %q (literal plus signs must be preserved)", got, "abc+def+ghi")
+		}
+		if got := m.Headers["X-Plus+Name"].Value(); got != "val+ue" {
+			t.Errorf("X-Plus+Name = %q, want %q", got, "val+ue")
 		}
 		l := cfg.OTLP.ResolvedLogs()
 		if l.Endpoint != "https://env-base.example:4318" || l.CAFile != "/etc/ssl/env-logs-ca.pem" {
@@ -662,16 +668,46 @@ scheduler:
 		},
 		{
 			name: "invalid_origin_url_with_credentials",
-			yaml: `
+			yaml: fmt.Sprintf(`
 terraform:
-  api_url: https://user:pass@app.terraform.io
+  api_url: https://%s:%s@%s
   organizations:
     - name: example
       token_env: VALID_TOK
 otlp:
   endpoint: https://collector.example:4318
-`,
+`, "synthetic-actor", "placeholder", "app.terraform.io"),
 			wantErr: "must not embed credentials",
+		},
+		{
+			name: "negative_runs_overlap",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  endpoint: https://collector.example:4318
+scheduler:
+  runs_overlap: -1s
+`,
+			wantErr: "scheduler.runs_overlap must be non-negative",
+		},
+		{
+			name: "negative_audit_overlap",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+      audit:
+        enabled: true
+        token_env: VALID_TOK
+        overlap: -1s
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "audit.overlap must be non-negative",
 		},
 		{
 			name: "conflicting_prometheus_and_admin_listeners",
@@ -864,5 +900,54 @@ otlp:
 	}
 	if _, err := config.Load(filepath.Join(dir, "missing.yaml")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected ErrNotExist for missing file, got %v", err)
+	}
+}
+
+func TestLoadBytes_ZeroOverlapPreserved(t *testing.T) {
+	opts := baseOpts(map[string]string{
+		"TOK":   "tok-val",
+		"AUDIT": "audit-val",
+	}, nil)
+
+	y := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOK
+      audit:
+        enabled: true
+        token_env: AUDIT
+        overlap: 0s
+    - name: omitted
+      token_env: TOK
+      audit:
+        enabled: true
+        token_env: AUDIT
+otlp:
+  endpoint: https://collector.example:4318
+scheduler:
+  runs_overlap: 0s
+`
+	cfg, err := config.LoadBytes([]byte(y), opts)
+	if err != nil {
+		t.Fatalf("LoadBytes failed: %v", err)
+	}
+
+	if got := cfg.Scheduler.RunsOverlapDuration(); got != 0 {
+		t.Errorf("scheduler.runs_overlap = %v, want 0s", got)
+	}
+	if cfg.Scheduler.RunsOverlap == nil || cfg.Scheduler.RunsOverlap.Std() != 0 {
+		t.Errorf("scheduler.RunsOverlap = %v, want non-nil 0s", cfg.Scheduler.RunsOverlap)
+	}
+
+	if got := cfg.Terraform.Organizations[0].Audit.OverlapDuration(); got != 0 {
+		t.Errorf("org[0].audit.overlap = %v, want 0s", got)
+	}
+	if cfg.Terraform.Organizations[0].Audit.Overlap == nil || cfg.Terraform.Organizations[0].Audit.Overlap.Std() != 0 {
+		t.Errorf("org[0].Audit.Overlap = %v, want non-nil 0s", cfg.Terraform.Organizations[0].Audit.Overlap)
+	}
+
+	if got := cfg.Terraform.Organizations[1].Audit.OverlapDuration(); got != config.DefaultAuditOverlap {
+		t.Errorf("org[1].audit.overlap = %v, want default %v", got, config.DefaultAuditOverlap)
 	}
 }

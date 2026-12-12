@@ -50,7 +50,7 @@ func ExampleConfig() Config {
 			InventoryInterval:         Duration(DefaultInventoryInterval),
 			RunsInterval:              Duration(DefaultRunsInterval),
 			RunsInitialLookback:       Duration(DefaultRunsInitialLookback),
-			RunsOverlap:               Duration(DefaultRunsOverlap),
+			RunsOverlap:               durationPtr(DefaultRunsOverlap),
 			AssessmentsInterval:       Duration(DefaultAssessmentsInterval),
 			AgentsInterval:            Duration(DefaultAgentsInterval),
 			TokensInterval:            Duration(DefaultTokensInterval),
