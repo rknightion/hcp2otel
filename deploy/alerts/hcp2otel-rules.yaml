@@ -1,0 +1,304 @@
+# Portable Prometheus recording and alert rules for hcp2otel.
+#
+# Design principles:
+# - Every domain alert is gated by collector freshness (`hcp2otel_collection_status`
+#   and `hcp2otel_collection_age_seconds`) so exporter outages or stale snapshots
+#   never produce false-positive domain alerts.
+# - Run failure alerts require a minimum completed run sample count so quiet
+#   organizations with zero or sporadic runs never false-fire.
+# - All metric queries filter explicitly on `scope="organization"` (or
+#   `scope=~"global|organization"` for global/org exporter metrics) to avoid
+#   double-counting across organization, project, and workspace rollups.
+# - Thresholds are exposed in the `hcp2otel.thresholds` recording group with safe
+#   inline defaults (`or on() vector(...)`) so operators can tune thresholds via
+#   recording rule overrides without editing alert expressions.
+
+groups:
+  - name: hcp2otel.thresholds
+    interval: 1m
+    rules:
+      # Tuneable threshold: minimum errored run ratio (0..1) over 15m to alert.
+      - record: hcp2otel:threshold:run_failure_ratio
+        expr: "0.25"
+
+      # Tuneable threshold: minimum completed runs in 15m before ratio alerts fire.
+      - record: hcp2otel:threshold:run_failure_min_samples
+        expr: "5"
+
+      # Tuneable threshold: errored runs in 15m for burst alerting.
+      - record: hcp2otel:threshold:run_errors_burst_15m
+        expr: "5"
+
+      # Tuneable threshold: agent pool saturation ratio ((busy + queued) / online).
+      - record: hcp2otel:threshold:agent_pool_saturation_ratio
+        expr: "1.0"
+
+      # Tuneable threshold: queued runs per organization before alerting.
+      - record: hcp2otel:threshold:runs_queued_high
+        expr: "10"
+
+      # Tuneable freshness thresholds in seconds (default ~3x collector interval,
+      # allowing for scheduler jitter and bounded retries).
+      - record: hcp2otel:threshold:collection_age_runs_seconds
+        expr: "300"
+      - record: hcp2otel:threshold:collection_age_agents_seconds
+        expr: "360"
+      - record: hcp2otel:threshold:collection_age_inventory_seconds
+        expr: "900"
+      - record: hcp2otel:threshold:collection_age_assessments_seconds
+        expr: "2700"
+      - record: hcp2otel:threshold:collection_age_tokens_seconds
+        expr: "10800"
+
+  - name: hcp2otel.recording
+    interval: 1m
+    rules:
+      # Per-organization, per-collector freshness indicator (1 when healthy and within
+      # collector staleness threshold). Absent when unhealthy or stale.
+      - record: hcp2otel:collector:up
+        expr: |
+          (
+            max without (coverage) (
+              hcp2otel_collection_status{scope="organization",coverage="healthy"} == 1
+            )
+            and on(hcp_organization_id, collector)
+            (
+              (
+                hcp2otel_collection_age_seconds{scope="organization",collector=~"runs|audit|native_metrics"}
+                <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
+              )
+              or (
+                hcp2otel_collection_age_seconds{scope="organization",collector="agents"}
+                <= on() group_left() (hcp2otel:threshold:collection_age_agents_seconds or on() vector(360))
+              )
+              or (
+                hcp2otel_collection_age_seconds{scope="organization",collector="inventory"}
+                <= on() group_left() (hcp2otel:threshold:collection_age_inventory_seconds or on() vector(900))
+              )
+              or (
+                hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+                <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
+              )
+              or (
+                hcp2otel_collection_age_seconds{scope="organization",collector="tokens"}
+                <= on() group_left() (hcp2otel:threshold:collection_age_tokens_seconds or on() vector(10800))
+              )
+              or (
+                hcp2otel_collection_age_seconds{scope="organization",collector!~"runs|audit|native_metrics|agents|inventory|assessments|tokens"}
+                <= 5400
+              )
+            )
+          )
+
+      # Completed runs and failure ratio at organization scope over 15m.
+      - record: hcp2otel:runs:completed_15m
+        expr: sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization"}[15m]))
+
+      - record: hcp2otel:runs:errored_15m
+        expr: sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization",outcome="errored"}[15m]))
+
+      - record: hcp2otel:runs:error_ratio_15m
+        expr: |
+          sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization",outcome="errored"}[15m]))
+          /
+          (sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization"}[15m])) > 0)
+
+  - name: hcp2otel.alerts.exporter
+    rules:
+      - alert: Hcp2OtelCollectorUnhealthy
+        expr: |
+          hcp2otel_collection_status{scope="organization",coverage=~"denied|unavailable|stale|unknown"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          component: exporter
+        annotations:
+          summary: "hcp2otel collector {{ $labels.collector }} is {{ $labels.coverage }} for {{ $labels.hcp_organization_id }}"
+          description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has coverage state {{ $labels.coverage }} for at least 5m. Inspect /admin or /status for budget cooldowns, permissions, or upstream errors."
+
+      - alert: Hcp2OtelCollectionStale
+        expr: |
+          (
+            hcp2otel_collection_age_seconds{scope="organization",collector=~"runs|audit|native_metrics"}
+            > on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
+          )
+          or (
+            hcp2otel_collection_age_seconds{scope="organization",collector="agents"}
+            > on() group_left() (hcp2otel:threshold:collection_age_agents_seconds or on() vector(360))
+          )
+          or (
+            hcp2otel_collection_age_seconds{scope="organization",collector="inventory"}
+            > on() group_left() (hcp2otel:threshold:collection_age_inventory_seconds or on() vector(900))
+          )
+          or (
+            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+            > on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
+          )
+          or (
+            hcp2otel_collection_age_seconds{scope="organization",collector="tokens"}
+            > on() group_left() (hcp2otel:threshold:collection_age_tokens_seconds or on() vector(10800))
+          )
+        for: 5m
+        labels:
+          severity: warning
+          component: exporter
+        annotations:
+          summary: "hcp2otel collection age stale for {{ $labels.collector }} ({{ $labels.hcp_organization_id }})"
+          description: "Elapsed time since the last complete collection for collector {{ $labels.collector }} in organization {{ $labels.hcp_organization_id }} exceeded its freshness threshold ({{ $value | humanizeDuration }})."
+
+      - alert: Hcp2OtelExportDrops
+        expr: |
+          sum by (signal, reason) (increase(hcp2otel_export_dropped_total{scope=~"global|organization"}[10m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+          component: exporter
+        annotations:
+          summary: "hcp2otel dropped {{ $labels.signal }} records ({{ $labels.reason }})"
+          description: "hcp2otel dropped or parked {{ $value }} {{ $labels.signal }} telemetry records over the last 10m due to {{ $labels.reason }}."
+
+  - name: hcp2otel.alerts.runs
+    rules:
+      - alert: Hcp2OtelRunFailureRateHigh
+        expr: |
+          (
+            sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization",outcome="errored"}[15m]))
+            /
+            (sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization"}[15m])) > 0)
+          ) > on() group_left() (hcp2otel:threshold:run_failure_ratio or on() vector(0.25))
+          and
+          sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization"}[15m]))
+          >= on() group_left() (hcp2otel:threshold:run_failure_min_samples or on() vector(5))
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="runs",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="runs"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
+          )
+        for: 10m
+        labels:
+          severity: warning
+          component: runs
+        annotations:
+          summary: "High HCP Terraform run failure rate in {{ $labels.hcp_organization_id }}"
+          description: "Organization {{ $labels.hcp_organization_id }} run error ratio is {{ $value | humanizePercentage }} over the last 15m with fresh runs collection and sufficient sample volume."
+
+      - alert: Hcp2OtelRunErrorsBurst
+        expr: |
+          sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization",outcome="errored"}[15m]))
+          >= on() group_left() (hcp2otel:threshold:run_errors_burst_15m or on() vector(5))
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="runs",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="runs"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
+          )
+        for: 5m
+        labels:
+          severity: critical
+          component: runs
+        annotations:
+          summary: "Burst of errored HCP Terraform runs in {{ $labels.hcp_organization_id }}"
+          description: "Organization {{ $labels.hcp_organization_id }} recorded {{ $value | printf \"%.0f\" }} errored runs in the last 15m."
+
+  - name: hcp2otel.alerts.capacity
+    rules:
+      - alert: Hcp2OtelAgentPoolSaturated
+        expr: |
+          hcp_terraform_agent_pool_saturation_ratio{scope="organization"}
+          >= on() group_left() (hcp2otel:threshold:agent_pool_saturation_ratio or on() vector(1.0))
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="agents",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="agents"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_agents_seconds or on() vector(360))
+          )
+        for: 10m
+        labels:
+          severity: warning
+          component: agents
+        annotations:
+          summary: "Agent pool {{ $labels.pool }} saturated in {{ $labels.hcp_organization_id }}"
+          description: "Agent pool {{ $labels.pool }} in {{ $labels.hcp_organization_id }} has sustained saturation ratio {{ $value | printf \"%.2f\" }} (>= 1.0) for 10m."
+
+      - alert: Hcp2OtelRunsQueuedHigh
+        expr: |
+          sum by (hcp_organization_id) (hcp_terraform_run_active{scope="organization",phase="queued"})
+          >= on() group_left() (hcp2otel:threshold:runs_queued_high or on() vector(10))
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="runs",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="runs"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
+          )
+        for: 10m
+        labels:
+          severity: warning
+          component: runs
+        annotations:
+          summary: "Sustained queued HCP Terraform runs in {{ $labels.hcp_organization_id }}"
+          description: "Organization {{ $labels.hcp_organization_id }} has {{ $value | printf \"%.0f\" }} runs in queued phase for 10m."
+
+  - name: hcp2otel.alerts.drift
+    rules:
+      - alert: Hcp2OtelAssessmentsStale
+        expr: |
+          sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization",result="stale"}) > 0
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="assessments",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
+          )
+        for: 15m
+        labels:
+          severity: warning
+          component: assessments
+        annotations:
+          summary: "Stale workspace health assessments in {{ $labels.hcp_organization_id }}"
+          description: "Organization {{ $labels.hcp_organization_id }} has {{ $value | printf \"%.0f\" }} workspaces whose health assessments are overdue/stale."
+
+      - alert: Hcp2OtelWorkspaceDriftDetected
+        expr: |
+          sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization",result="drifted"}) > 0
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="assessments",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
+          )
+        for: 15m
+        labels:
+          severity: warning
+          component: assessments
+        annotations:
+          summary: "Infrastructure drift detected in {{ $labels.hcp_organization_id }}"
+          description: "Organization {{ $labels.hcp_organization_id }} has {{ $value | printf \"%.0f\" }} drifted workspaces."
+
+  - name: hcp2otel.alerts.expiry
+    rules:
+      - alert: Hcp2OtelTokensExpiringSoon
+        expr: |
+          sum by (hcp_organization_id) (hcp_terraform_token_count{scope="organization",expiry_band="0-7d"}) > 0
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="tokens",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="tokens"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_tokens_seconds or on() vector(10800))
+          )
+        for: 15m
+        labels:
+          severity: warning
+          component: tokens
+        annotations:
+          summary: "Team authentication tokens expiring within 7 days in {{ $labels.hcp_organization_id }}"
+          description: "Organization {{ $labels.hcp_organization_id }} has {{ $value | printf \"%.0f\" }} team authentication token(s) in expiry band 0-7d."
+
+      - alert: Hcp2OtelTokensExpired
+        expr: |
+          sum by (hcp_organization_id) (hcp_terraform_token_count{scope="organization",expiry_band="expired"}) > 0
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="tokens",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="tokens"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_tokens_seconds or on() vector(10800))
+          )
+        for: 5m
+        labels:
+          severity: critical
+          component: tokens
+        annotations:
+          summary: "Expired team authentication tokens present in {{ $labels.hcp_organization_id }}"
+          description: "Organization {{ $labels.hcp_organization_id }} has {{ $value | printf \"%.0f\" }} expired team authentication token(s) reported in UTC expiry band expired."
