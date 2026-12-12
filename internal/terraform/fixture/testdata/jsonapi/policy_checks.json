@@ -1,0 +1,77 @@
+[
+  {
+    "id": "pchk-ex-01",
+    "type": "policy-checks",
+    "attributes": {
+      "scope": "organization",
+      "status": "passed",
+      "result": {
+        "result": true,
+        "passed": 2,
+        "total-failed": 0,
+        "hard-failed": 0,
+        "soft-failed": 0,
+        "advisory-failed": 0,
+        "duration-ms": 140
+      },
+      "status-timestamps": {
+        "queued-at": "2026-12-12T11:21:45Z",
+        "passed-at": "2026-12-12T11:22:00Z"
+      },
+      "actions": { "is-overridable": false }
+    },
+    "relationships": {
+      "run": { "data": { "id": "run-ex-01", "type": "runs" } }
+    }
+  },
+  {
+    "id": "pchk-ex-02",
+    "type": "policy-checks",
+    "attributes": {
+      "scope": "organization",
+      "status": "overridden",
+      "result": {
+        "result": false,
+        "passed": 1,
+        "total-failed": 1,
+        "hard-failed": 0,
+        "soft-failed": 1,
+        "advisory-failed": 0,
+        "duration-ms": 210
+      },
+      "status-timestamps": {
+        "queued-at": "2026-12-12T10:41:05Z",
+        "soft-failed-at": "2026-12-12T10:41:20Z"
+      },
+      "actions": { "is-overridable": true }
+    },
+    "relationships": {
+      "run": { "data": { "id": "run-ex-04", "type": "runs" } }
+    }
+  },
+  {
+    "id": "pchk-ex-03",
+    "type": "policy-checks",
+    "attributes": {
+      "scope": "organization",
+      "status": "hard_failed",
+      "result": {
+        "result": false,
+        "passed": 1,
+        "total-failed": 1,
+        "hard-failed": 1,
+        "soft-failed": 0,
+        "advisory-failed": 0,
+        "duration-ms": 195
+      },
+      "status-timestamps": {
+        "queued-at": "2026-12-12T11:36:15Z",
+        "hard-failed-at": "2026-12-12T11:36:40Z"
+      },
+      "actions": { "is-overridable": false }
+    },
+    "relationships": {
+      "run": { "data": { "id": "run-ex-03", "type": "runs" } }
+    }
+  }
+]

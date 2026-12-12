@@ -1,0 +1,18 @@
+[
+  {
+    "id": "nc-ex-01",
+    "type": "notification-configurations",
+    "attributes": {
+      "name": "hcp2otel-run-events",
+      "enabled": true,
+      "destination-type": "generic",
+      "triggers": ["run:created", "run:completed", "run:errored"],
+      "url": "https://receiver.example.invalid/webhooks/terraform",
+      "created-at": "2026-10-01T12:00:00Z",
+      "updated-at": "2026-12-01T12:00:00Z"
+    },
+    "relationships": {
+      "subscribable": { "data": { "id": "ws-ex-01", "type": "workspaces" } }
+    }
+  }
+]

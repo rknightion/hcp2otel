@@ -1,0 +1,21 @@
+{
+  "payload_version": 1,
+  "notification_configuration_id": "nc-ex-01",
+  "run_url": "https://app.terraform.example.invalid/app/example-org/workspaces/storage-edge/runs/run-ex-03",
+  "run_id": "run-ex-03",
+  "run_message": "Update storage lifecycle rule",
+  "run_created_at": "2026-12-12T11:35:00.000Z",
+  "run_created_by": "synth-ci",
+  "workspace_id": "ws-ex-03",
+  "workspace_name": "storage-edge",
+  "organization_name": "example-org",
+  "notifications": [
+    {
+      "message": "Run errored in workspace example-org/storage-edge",
+      "trigger": "run:errored",
+      "run_status": "errored",
+      "run_updated_at": "2026-12-12T11:40:00.000Z",
+      "run_updated_by": "synth-ci"
+    }
+  ]
+}

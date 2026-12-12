@@ -1,0 +1,17 @@
+[
+  {
+    "id": "sv-ex-01",
+    "type": "state-versions",
+    "attributes": {
+      "created-at": "2026-12-12T11:30:00Z",
+      "size": 4096,
+      "resources-processed": true,
+      "serial": 17,
+      "terraform-version": "1.9.8"
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-ex-01", "type": "workspaces" } },
+      "run": { "data": { "id": "run-ex-01", "type": "runs" } }
+    }
+  }
+]

@@ -1,0 +1,47 @@
+# HELP terraform_tfc_agents Number of agents in any status by pool.
+# TYPE terraform_tfc_agents gauge
+terraform_tfc_agents{agent_pool_id="apool-ex-01",organization_id="org-example-01",status="busy"} 1
+terraform_tfc_agents{agent_pool_id="apool-ex-01",organization_id="org-example-01",status="idle"} 1
+terraform_tfc_agents{agent_pool_id="apool-ex-01",organization_id="org-example-01",status="errored"} 1
+terraform_tfc_agents{agent_pool_id="apool-ex-02",organization_id="org-example-01",status="unknown"} 1
+terraform_tfc_agents{agent_pool_id="apool-ex-02",organization_id="org-example-01",status="exited"} 1
+# HELP terraform_workspace_current_run_status_count Number of workspaces in a project grouped by current run status.
+# TYPE terraform_workspace_current_run_status_count gauge
+terraform_workspace_current_run_status_count{organization_id="org-example-01",project="prj-platform-01",status="applied"} 1
+terraform_workspace_current_run_status_count{organization_id="org-example-01",project="prj-platform-01",status="canceled"} 1
+terraform_workspace_current_run_status_count{organization_id="org-example-01",project="prj-platform-01",status="discarded"} 1
+terraform_workspace_current_run_status_count{organization_id="org-example-01",project="prj-app-02",status="planning"} 1
+terraform_workspace_current_run_status_count{organization_id="org-example-01",project="prj-app-02",status="errored"} 1
+# HELP terraform_run_transitions_total Cumulative count of run transitions into each Terraform execution phase.
+# TYPE terraform_run_transitions_total counter
+terraform_run_transitions_total{organization_id="org-example-01",phase="planning"} 5
+terraform_run_transitions_total{organization_id="org-example-01",phase="applying"} 1
+# HELP terraform_runs_completed_total Cumulative count of completed runs by final status.
+# TYPE terraform_runs_completed_total counter
+terraform_runs_completed_total{organization_id="org-example-01",status="applied"} 1
+terraform_runs_completed_total{organization_id="org-example-01",status="errored"} 1
+terraform_runs_completed_total{organization_id="org-example-01",status="canceled"} 1
+terraform_runs_completed_total{organization_id="org-example-01",status="discarded"} 1
+# HELP terraform_concurrent_remote_run_count Number of concurrent remote runs.
+# TYPE terraform_concurrent_remote_run_count gauge
+terraform_concurrent_remote_run_count{organization_id="org-example-01",project="prj-app-02"} 1
+# HELP terraform_workspace_managed_resources Current number of managed resources in a workspace.
+# TYPE terraform_workspace_managed_resources gauge
+terraform_workspace_managed_resources{organization_id="org-example-01",project="prj-platform-01",workspace="network-core"} 42
+terraform_workspace_managed_resources{organization_id="org-example-01",project="prj-app-02",workspace="compute-prod"} 118
+terraform_workspace_managed_resources{organization_id="org-example-01",project="prj-platform-01",workspace="dns-global"} 19
+terraform_workspace_managed_resources{organization_id="org-example-01",project="prj-platform-01",workspace="iam-baseline"} 7
+# HELP terraform_stacks_billable_resources Number of billable resources under management across Stacks in the organization.
+# TYPE terraform_stacks_billable_resources gauge
+terraform_stacks_billable_resources{organization_id="org-example-01"} 24
+# HELP terraform_vcs_ingress_request_total Total number of webhook requests from VCS providers to HCP Terraform.
+# TYPE terraform_vcs_ingress_request_total counter
+terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-app-02",status="200",vcs.provider="github",workspace="storage-edge"} 3
+# HELP terraform_vcs_egress_request_total Total number of requests from HCP Terraform to VCS providers.
+# TYPE terraform_vcs_egress_request_total counter
+terraform_vcs_egress_request_total{organization_id="org-example-01",project="prj-app-02",status="200",vcs.provider="github",workspace="storage-edge"} 4
+# HELP terraform_team_token_age_count Number of team tokens by age bucket.
+# TYPE terraform_team_token_age_count gauge
+terraform_team_token_age_count{age_bucket="0-30d",organization_id="org-example-01"} 1
+terraform_team_token_age_count{age_bucket="30-90d",organization_id="org-example-01"} 2
+terraform_team_token_age_count{age_bucket="90d+",organization_id="org-example-01"} 2

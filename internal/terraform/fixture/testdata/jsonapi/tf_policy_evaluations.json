@@ -1,0 +1,24 @@
+[
+  {
+    "id": "tpe-ex-01",
+    "type": "tf-policy-evaluations",
+    "attributes": {
+      "status": "passed",
+      "stage-type": "post_plan",
+      "created-at": "2026-12-12T11:21:45Z",
+      "updated-at": "2026-12-12T11:22:00Z",
+      "result-count": {
+        "passed": 2,
+        "advisory-failed": 0,
+        "mandatory-failed": 0,
+        "errored": 0
+      },
+      "status-timestamps": {
+        "passed-at": "2026-12-12T11:22:00Z"
+      }
+    },
+    "relationships": {
+      "run": { "data": { "id": "run-ex-01", "type": "runs" } }
+    }
+  }
+]
