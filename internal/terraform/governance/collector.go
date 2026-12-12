@@ -545,6 +545,14 @@ func boolSettingString(b *bool) string {
 	return "disabled"
 }
 
+type parentPolicyState int
+
+const (
+	parentPolicyNone parentPolicyState = iota
+	parentPolicyInherited
+	parentPolicyUnknown
+)
+
 func classifyRetentionMode(item transport.Resource, parentInfo optionalRawJSON) string {
 	if rel, hasRel := item.Relationships["data-retention-policy"]; hasRel {
 		if id, ok := rel.Single(); ok {
@@ -557,30 +565,54 @@ func classifyRetentionMode(item transport.Resource, parentInfo optionalRawJSON) 
 				return telemetry.ValueUnknown
 			}
 		}
-		if hasNonEmptyJSONObject(parentInfo) {
-			return "inherited"
+		if !parentInfo.Present {
+			return "none"
 		}
-		return "none"
+		switch classifyParentRetention(parentInfo) {
+		case parentPolicyInherited:
+			return "inherited"
+		case parentPolicyNone:
+			return "none"
+		default:
+			return telemetry.ValueUnknown
+		}
 	}
 
 	if parentInfo.Present {
-		if hasNonEmptyJSONObject(parentInfo) {
+		switch classifyParentRetention(parentInfo) {
+		case parentPolicyInherited:
 			return "inherited"
+		case parentPolicyNone:
+			return "none"
+		default:
+			return telemetry.ValueUnknown
 		}
-		return "none"
 	}
 	return telemetry.ValueUnknown
 }
 
-func hasNonEmptyJSONObject(raw optionalRawJSON) bool {
+func classifyParentRetention(raw optionalRawJSON) parentPolicyState {
 	if !raw.Present || raw.Null || len(raw.Raw) == 0 {
-		return false
+		return parentPolicyNone
 	}
+	// Documented HCP Terraform / TFE schema encodes parent-data-retention-policy-info
+	// as a descriptive string (never stored or emitted).
+	var desc string
+	if err := json.Unmarshal(raw.Raw, &desc); err == nil {
+		if strings.TrimSpace(desc) == "" {
+			return parentPolicyNone
+		}
+		return parentPolicyInherited
+	}
+	// Gracefully accept structured object payloads as well.
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw.Raw, &fields); err != nil {
-		return false
+	if err := json.Unmarshal(raw.Raw, &fields); err == nil {
+		if len(fields) == 0 {
+			return parentPolicyNone
+		}
+		return parentPolicyInherited
 	}
-	return len(fields) > 0
+	return parentPolicyUnknown
 }
 
 func classifyVCSState(vcsRepo optionalVCSRepo, vcsID optionalNullableString) string {

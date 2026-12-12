@@ -752,6 +752,159 @@ func TestSafeEndpointGuardRejectsUnsafeEndpointsBeforeHTTP(t *testing.T) {
 		[]telemetry.Attribute{{Key: governance.AttrDeliveryStatus, Value: "excluded"}}, 1)
 }
 
+func TestParentRetentionPolicyStringAndAmbiguousHandling(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	mock := newMockGovernanceServer("synth-org", "org-synth-01")
+
+	canaryDesc := "Canary organization data retention policy keeps 90 days"
+	mock.workspaces = []map[string]any{
+		// Documented OpenAPI string representation with null data-retention-policy rel -> inherited.
+		makeWorkspace("ws-str-rel-null", "prj-a", map[string]any{
+			"execution-mode":                    "remote",
+			"parent-data-retention-policy-info": canaryDesc,
+		}, map[string]any{
+			"data-retention-policy": map[string]any{"data": nil},
+		}),
+		// Documented string representation without data-retention-policy rel -> inherited.
+		makeWorkspace("ws-str-no-rel", "prj-a", map[string]any{
+			"execution-mode":                    "remote",
+			"parent-data-retention-policy-info": canaryDesc,
+		}, nil),
+		// Empty string -> none.
+		makeWorkspace("ws-str-empty", "prj-a", map[string]any{
+			"execution-mode":                    "remote",
+			"parent-data-retention-policy-info": "   ",
+		}, map[string]any{
+			"data-retention-policy": map[string]any{"data": nil},
+		}),
+		// Explicit null -> none.
+		makeWorkspace("ws-null", "prj-a", map[string]any{
+			"execution-mode":                    "remote",
+			"parent-data-retention-policy-info": nil,
+		}, map[string]any{
+			"data-retention-policy": map[string]any{"data": nil},
+		}),
+		// Ambiguous/unexpected non-string, non-object JSON payload -> unknown (never fabricated none).
+		makeWorkspace("ws-ambig-num", "prj-a", map[string]any{
+			"execution-mode":                    "remote",
+			"parent-data-retention-policy-info": 90,
+		}, map[string]any{
+			"data-retention-policy": map[string]any{"data": nil},
+		}),
+		makeWorkspace("ws-ambig-arr", "prj-a", map[string]any{
+			"execution-mode":                    "remote",
+			"parent-data-retention-policy-info": []string{"unexpected"},
+		}, nil),
+		// Omitted completely -> unknown.
+		makeWorkspace("ws-omitted", "prj-a", map[string]any{
+			"execution-mode": "remote",
+		}, nil),
+	}
+
+	ts := httptest.NewServer(mock)
+	defer ts.Close()
+
+	store, cat := newTestStore(t, clk)
+	coll, err := governance.NewCollector(governance.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+	res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	wantModes := map[string]string{
+		"ws-str-rel-null": "inherited",
+		"ws-str-no-rel":   "inherited",
+		"ws-str-empty":    "none",
+		"ws-null":         "none",
+		"ws-ambig-num":    telemetry.ValueUnknown,
+		"ws-ambig-arr":    telemetry.ValueUnknown,
+		"ws-omitted":      telemetry.ValueUnknown,
+	}
+	for id, want := range wantModes {
+		if got := res.Workspaces[id].RetentionMode; got != want {
+			t.Errorf("workspace %s RetentionMode = %q, want %q", id, got, want)
+		}
+	}
+
+	rv := store.ReadAt(start)
+	assertGauge(t, rv.Gauges, governance.MetricRetentionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrRetentionMode, Value: "inherited"}}, 2)
+	assertGauge(t, rv.Gauges, governance.MetricRetentionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrRetentionMode, Value: "none"}}, 2)
+	assertGauge(t, rv.Gauges, governance.MetricRetentionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrRetentionMode, Value: telemetry.ValueUnknown}}, 3)
+
+	assertNoCanariesInTelemetry(t, cat, rv.Gauges, []string{canaryDesc})
+	rawRes, _ := json.Marshal(res)
+	if strings.Contains(string(rawRes), canaryDesc) {
+		t.Fatalf("parent-data-retention-policy-info raw string leaked into OrgGovernance result")
+	}
+}
+
+func TestOrgNamedVarsAndOutputsSucceedWhileForbiddenRoutesStayBlocked(t *testing.T) {
+	for _, orgName := range []string{"vars", "outputs"} {
+		t.Run("org="+orgName, func(t *testing.T) {
+			start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+			clk := scheduler.NewFakeClock(start)
+			orgID := "org-" + orgName + "-01"
+			mock := newMockGovernanceServer(orgName, orgID)
+			mock.workspaces = []map[string]any{
+				makeWorkspace("ws-1", "prj-1", map[string]any{
+					"execution-mode":                    "remote",
+					"auto-apply":                        false,
+					"assessments-enabled":               true,
+					"parent-data-retention-policy-info": "Organization policy retains 30 days",
+				}, map[string]any{
+					"data-retention-policy": map[string]any{"data": nil},
+				}),
+			}
+			mock.varsets = []map[string]any{
+				{"id": "vs-1", "type": "varsets", "attributes": map[string]any{"global": true}},
+			}
+
+			ts := httptest.NewServer(mock)
+			defer ts.Close()
+
+			store, cat := newTestStore(t, clk)
+			coll, err := governance.NewCollector(governance.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+			if err != nil {
+				t.Fatalf("NewCollector: %v", err)
+			}
+
+			// Omit org.ID so /api/v2/organizations/{orgName} is also exercised.
+			org := config.OrganizationConfig{Name: orgName, APIURL: ts.URL}
+			res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+			if err != nil {
+				t.Fatalf("Collect(org=%q): %v", orgName, err)
+			}
+			if res.OrganizationID != orgID || res.Coverage != snapshot.CoverageHealthy {
+				t.Fatalf("unexpected result for org=%q: id=%q cov=%q", orgName, res.OrganizationID, res.Coverage)
+			}
+			if res.Workspaces["ws-1"].RetentionMode != "inherited" {
+				t.Fatalf("RetentionMode = %q, want inherited", res.Workspaces["ws-1"].RetentionMode)
+			}
+
+			// Verify excluded sub-resources remain strictly blocked even under org "vars"/"outputs".
+			for _, blocked := range []string{
+				"/api/v2/organizations/" + orgName + "/vars",
+				"/api/v2/organizations/" + orgName + "/outputs",
+				"/api/v2/organizations/" + orgName + "/notification-configurations",
+				"/api/v2/workspaces/ws-1/vars",
+			} {
+				if err := governance.ValidateSafeEndpoint(blocked, nil); !errors.Is(err, governance.ErrUnsafeEndpoint) {
+					t.Fatalf("ValidateSafeEndpoint(%q) = %v, want ErrUnsafeEndpoint", blocked, err)
+				}
+			}
+		})
+	}
+}
+
 func TestGovernanceSettingsAndVarsetRollups(t *testing.T) {
 	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	clk := scheduler.NewFakeClock(start)

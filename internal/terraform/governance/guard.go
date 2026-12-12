@@ -101,21 +101,20 @@ func ValidateSafeEndpoint(rawPath string, query url.Values) error {
 		segs[i] = unescaped
 	}
 
-	for _, seg := range segs {
-		lower := strings.ToLower(seg)
-		if slices.Contains(forbiddenVariableSegments, lower) {
-			return fmt.Errorf("%w: variable values endpoint %q is strictly excluded", ErrUnsafeEndpoint, rawPath)
-		}
-		if slices.Contains(forbiddenSecretURLSegments, lower) {
-			return fmt.Errorf("%w: URLs with secrets or credentials endpoint %q is strictly excluded", ErrUnsafeEndpoint, rawPath)
-		}
-		if slices.Contains(forbiddenPayloadSegments, lower) {
-			return fmt.Errorf("%w: configuration payloads or download endpoint %q is strictly excluded", ErrUnsafeEndpoint, rawPath)
-		}
-	}
-
 	template, ok := matchAllowedGovernanceRoute(segs)
 	if !ok {
+		for _, seg := range segs {
+			lower := strings.ToLower(seg)
+			if slices.Contains(forbiddenVariableSegments, lower) {
+				return fmt.Errorf("%w: variable values endpoint %q is strictly excluded", ErrUnsafeEndpoint, rawPath)
+			}
+			if slices.Contains(forbiddenSecretURLSegments, lower) {
+				return fmt.Errorf("%w: URLs with secrets or credentials endpoint %q is strictly excluded", ErrUnsafeEndpoint, rawPath)
+			}
+			if slices.Contains(forbiddenPayloadSegments, lower) {
+				return fmt.Errorf("%w: configuration payloads or download endpoint %q is strictly excluded", ErrUnsafeEndpoint, rawPath)
+			}
+		}
 		return fmt.Errorf("%w: endpoint %q is outside governance safe-metadata allowlist", ErrUnsafeEndpoint, rawPath)
 	}
 

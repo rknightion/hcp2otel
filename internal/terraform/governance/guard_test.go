@@ -107,4 +107,22 @@ func TestCollectorSafeDispatchBlocksUnsafeEndpointsBeforeHTTP(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Fatalf("expected 0 HTTP requests for rejected endpoints, got %d", hits.Load())
 	}
+
+	allowedPlaceholderCases := []struct {
+		name string
+		path string
+	}{
+		{"org named vars", "/api/v2/organizations/vars"},
+		{"org named vars workspaces", "/api/v2/organizations/vars/workspaces"},
+		{"org named vars varsets", "/api/v2/organizations/vars/varsets"},
+		{"org named outputs workspaces", "/api/v2/organizations/outputs/workspaces"},
+		{"org named outputs varsets", "/api/v2/organizations/outputs/varsets"},
+	}
+	for _, tc := range allowedPlaceholderCases {
+		t.Run("allowed/"+tc.name, func(t *testing.T) {
+			if err := ValidateSafeEndpoint(tc.path, nil); err != nil {
+				t.Fatalf("ValidateSafeEndpoint(%q) unexpectedly rejected valid org placeholder: %v", tc.path, err)
+			}
+		})
+	}
 }
