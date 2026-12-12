@@ -379,6 +379,15 @@ func (rt *scopedRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			}
 		}
 	}
+	if err := ValidateApprovedQuery(rt.scope, route.PathTemplate, req.URL.RawQuery); err != nil {
+		return nil, &Error{
+			Class:         ClassMalformed,
+			AuthScope:     rt.scope,
+			RouteTemplate: route.RouteTemplate,
+			PathTemplate:  route.PathTemplate,
+			Message:       err.Error(),
+		}
+	}
 
 	cloned := req.Clone(req.Context())
 	cloned.Header.Set("Authorization", "Bearer "+rt.token.Value())
@@ -612,6 +621,15 @@ func (b *baseClient) executeGET(
 	targetURL.Path = rawPath
 	if len(query) > 0 {
 		targetURL.RawQuery = query.Encode()
+	}
+	if err := ValidateApprovedQuery(b.scope, route.PathTemplate, targetURL.RawQuery); err != nil {
+		return nil, &Error{
+			Class:         ClassMalformed,
+			AuthScope:     b.scope,
+			RouteTemplate: route.RouteTemplate,
+			PathTemplate:  route.PathTemplate,
+			Message:       err.Error(),
+		}
 	}
 
 	timeout := b.requestTimeout

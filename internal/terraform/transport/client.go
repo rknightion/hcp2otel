@@ -237,6 +237,15 @@ func (c *Client) resolveNextJSONAPIPage(
 				}
 			}
 		}
+		if err := ValidateApprovedQuery(c.base.scope, route.PathTemplate, parsed.RawQuery); err != nil {
+			return nil, 0, false, false, &Error{
+				Class:         ClassMalformed,
+				AuthScope:     c.base.scope,
+				RouteTemplate: route.RouteTemplate,
+				PathTemplate:  route.PathTemplate,
+				Message:       "links.next query rejected: " + err.Error(),
+			}
+		}
 		q := parsed.Query()
 		nextPage, hasPage := explicitPageNumberFromQuery(q)
 		if !hasPage && page.Pagination.NextPage != nil {

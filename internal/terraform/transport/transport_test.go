@@ -636,6 +636,157 @@ func TestReadOnlyRoundTripperRejectsOpaqueAndRawPathSmuggling(t *testing.T) {
 	}
 }
 
+func TestIncludeRelationAllowlistEnforcement(t *testing.T) {
+	t.Run("unsafe includes blocked on Client and ReadOnlyRoundTripper before hitting wire", func(t *testing.T) {
+		var hits atomic.Int32
+		var receivedAuth atomic.Value
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			receivedAuth.Store(r.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", "application/vnd.api+json")
+			_, _ = w.Write([]byte(`{"data":{"id":"sv-ex-01","type":"state-versions"}}`))
+		}))
+		defer ts.Close()
+
+		client, err := transport.NewClient(transport.ClientConfig{
+			Origin: ts.URL,
+			Token:  config.NewSecret("tok-include-guard"),
+		})
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+
+		clientCases := []struct {
+			name     string
+			path     string
+			includes []string
+		}{
+			{"state-version outputs", "/api/v2/state-versions/sv-ex-01", []string{"outputs"}},
+			{"current-state-version outputs", "/api/v2/workspaces/ws-ex-01/current-state-version", []string{"outputs"}},
+			{"workspace nested current_state_version.outputs", "/api/v2/workspaces/ws-ex-01", []string{"current_state_version.outputs"}},
+			{"workspace nested hyphenated current-state-version.outputs", "/api/v2/workspaces/ws-ex-01", []string{"current-state-version.outputs"}},
+			{"workspace mixed safe and vars", "/api/v2/workspaces/ws-ex-01", []string{"project", "vars"}},
+			{"run created_by PII", "/api/v2/runs/run-ex-01", []string{"created_by"}},
+			{"configuration-version ingress_attributes", "/api/v2/configuration-versions/cv-ex-01", []string{"ingress_attributes"}},
+		}
+		for _, tc := range clientCases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := client.GetJSONAPIResource(context.Background(), tc.path, transport.WithInclude(tc.includes...)); !transport.IsMalformed(err) {
+					t.Fatalf("expected ClassMalformed for %s include=%v, got %v", tc.path, tc.includes, err)
+				}
+			})
+		}
+
+		rt, err := transport.NewReadOnlyRoundTripper(transport.ClientConfig{
+			Origin:    ts.URL,
+			AuthScope: transport.AuthScopeAPI,
+			Token:     config.NewSecret("tok-include-guard"),
+		})
+		if err != nil {
+			t.Fatalf("NewReadOnlyRoundTripper: %v", err)
+		}
+
+		rtCases := []struct {
+			name   string
+			rawURL string
+		}{
+			{"direct state-version include=outputs", ts.URL + "/api/v2/state-versions/sv-ex-01?include=outputs"},
+			{"uppercase INCLUDE=outputs", ts.URL + "/api/v2/state-versions/sv-ex-01?INCLUDE=outputs"},
+			{"bracketed include[]=outputs", ts.URL + "/api/v2/state-versions/sv-ex-01?include[]=outputs"},
+			{"second include param smuggling", ts.URL + "/api/v2/workspaces/ws-ex-01?include=project&include=current_state_version.outputs"},
+			{"semicolon query smuggling", ts.URL + "/api/v2/workspaces/ws-ex-01?page[size]=10;include=outputs"},
+		}
+		for _, tc := range rtCases {
+			t.Run(tc.name, func(t *testing.T) {
+				req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, tc.rawURL, nil)
+				if err != nil {
+					t.Fatalf("NewRequest: %v", err)
+				}
+				resp, err := rt.RoundTrip(req)
+				if resp != nil && resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				if !transport.IsMalformed(err) {
+					t.Fatalf("expected ClassMalformed for %q, got resp=%v err=%v", tc.rawURL, resp, err)
+				}
+			})
+		}
+
+		if hits.Load() != 0 {
+			t.Fatalf("server received %d requests (auth=%v); MUST be 0", hits.Load(), receivedAuth.Load())
+		}
+	})
+
+	t.Run("links.next injecting unsafe include is rejected", func(t *testing.T) {
+		var hits atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/vnd.api+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data":  []map[string]any{{"id": "ws-ex-01", "type": "workspaces"}},
+				"meta":  map[string]any{"pagination": map[string]any{"current-page": 1, "page-size": 1, "next-page": 2}},
+				"links": map[string]any{"next": "/api/v2/organizations/example-org/workspaces?page[number]=2&include=current_state_version.outputs"},
+			})
+		}))
+		defer ts.Close()
+
+		client, err := transport.NewClient(transport.ClientConfig{
+			Origin: ts.URL,
+			Token:  config.NewSecret("tok-next-include"),
+		})
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		err = client.IterateJSONAPI(context.Background(), "/api/v2/organizations/example-org/workspaces", func(*transport.JSONAPIPage) error {
+			return nil
+		})
+		if !transport.IsMalformed(err) {
+			t.Fatalf("expected ClassMalformed on links.next unsafe include, got %v", err)
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("expected only page 1 to be fetched before rejecting page 2 include, hits=%d", hits.Load())
+		}
+	})
+
+	t.Run("approved safe includes succeed against fixture server", func(t *testing.T) {
+		_, ts, clk := startFixture(t, fixture.Options{
+			ValidTokens: []string{"tok-safe-inc"},
+		})
+		client, err := transport.NewClient(transport.ClientConfig{
+			Origin: ts.URL,
+			Token:  config.NewSecret("tok-safe-inc"),
+			Clock:  clk,
+		})
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+
+		wsPage, err := client.GetJSONAPIPage(
+			context.Background(),
+			"/api/v2/organizations/example-org/workspaces",
+			transport.WithInclude("project", "current_run"),
+		)
+		if err != nil {
+			t.Fatalf("workspaces safe include failed: %v", err)
+		}
+		if len(wsPage.Data) == 0 {
+			t.Fatalf("expected workspace data")
+		}
+
+		runDoc, err := client.GetJSONAPIResource(
+			context.Background(),
+			"/api/v2/runs/run-ex-01",
+			transport.WithInclude("plan", "apply", "cost_estimate"),
+		)
+		if err != nil {
+			t.Fatalf("run safe include failed: %v", err)
+		}
+		if runDoc.Data.ID != "run-ex-01" {
+			t.Fatalf("unexpected run ID %q", runDoc.Data.ID)
+		}
+	})
+}
+
 func TestRedirectsNeverFollowOrLeakCredentials(t *testing.T) {
 	var redirectTargetHits atomic.Int32
 	var leakedAuth atomic.Value
