@@ -348,6 +348,10 @@ func (c *Config) resolveOTLPEnv(opts LoadOptions) error {
 	if err != nil {
 		return err
 	}
+	yamlBaseHeaders, err := normalizeYAMLHeaders("otlp.headers", c.OTLP.Headers)
+	if err != nil {
+		return err
+	}
 	baseInsecure, err := parseBoolEnv(opts.LookupEnv, "OTEL_EXPORTER_OTLP_INSECURE")
 	if err != nil {
 		return err
@@ -370,7 +374,7 @@ func (c *Config) resolveOTLPEnv(opts LoadOptions) error {
 		timeout = DefaultOTLPTimeout
 	}
 
-	resolveSignal := func(sigEnabled bool, sig OTLPSignalConfig, prefix string) (ResolvedOTLPSignal, error) {
+	resolveSignal := func(sigEnabled bool, sig OTLPSignalConfig, sigField, prefix string) (ResolvedOTLPSignal, error) {
 		var out ResolvedOTLPSignal
 		out.Enabled = enabled && sigEnabled
 		out.Protocol = protocol
@@ -386,18 +390,15 @@ func (c *Config) resolveOTLPEnv(opts LoadOptions) error {
 		if err != nil {
 			return out, err
 		}
+		yamlSigHeaders, err := normalizeYAMLHeaders(sigField+".headers", sig.Headers)
+		if err != nil {
+			return out, err
+		}
 		merged := make(map[string]Secret)
-		for k, v := range baseHeaders {
-			merged[k] = v
-		}
-		for k, v := range sigEnvHeaders {
-			merged[k] = v
-		}
-		for k, v := range c.OTLP.Headers {
-			merged[k] = v
-		}
-		for k, v := range sig.Headers {
-			merged[k] = v
+		for _, src := range []map[string]Secret{baseHeaders, sigEnvHeaders, yamlBaseHeaders, yamlSigHeaders} {
+			for k, v := range src {
+				merged[k] = v
+			}
 		}
 		if len(merged) > 0 {
 			out.Headers = merged
@@ -431,13 +432,13 @@ func (c *Config) resolveOTLPEnv(opts LoadOptions) error {
 		return out, nil
 	}
 
-	if c.OTLP.Resolved.Metrics, err = resolveSignal(c.OTLP.MetricsEnabled(), c.OTLP.Metrics, "OTEL_EXPORTER_OTLP_METRICS"); err != nil {
+	if c.OTLP.Resolved.Metrics, err = resolveSignal(c.OTLP.MetricsEnabled(), c.OTLP.Metrics, "otlp.metrics", "OTEL_EXPORTER_OTLP_METRICS"); err != nil {
 		return err
 	}
-	if c.OTLP.Resolved.Logs, err = resolveSignal(c.OTLP.LogsEnabled(), c.OTLP.Logs, "OTEL_EXPORTER_OTLP_LOGS"); err != nil {
+	if c.OTLP.Resolved.Logs, err = resolveSignal(c.OTLP.LogsEnabled(), c.OTLP.Logs, "otlp.logs", "OTEL_EXPORTER_OTLP_LOGS"); err != nil {
 		return err
 	}
-	if c.OTLP.Resolved.Traces, err = resolveSignal(c.OTLP.TracesEnabled(), c.OTLP.Traces, "OTEL_EXPORTER_OTLP_TRACES"); err != nil {
+	if c.OTLP.Resolved.Traces, err = resolveSignal(c.OTLP.TracesEnabled(), c.OTLP.Traces, "otlp.traces", "OTEL_EXPORTER_OTLP_TRACES"); err != nil {
 		return err
 	}
 	return nil
@@ -844,10 +845,29 @@ func parseOTLPHeadersEnv(lookup func(string) (string, bool), key string) (map[st
 		if uv, err := url.PathUnescape(v); err == nil {
 			v = uv
 		}
+		k = strings.ToLower(strings.TrimSpace(k))
 		if k == "" {
 			return nil, fmt.Errorf("%s: header key must not be empty", key)
 		}
 		out[k] = NewSecret(v)
+	}
+	return out, nil
+}
+
+func normalizeYAMLHeaders(field string, raw map[string]Secret) (map[string]Secret, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]Secret, len(raw))
+	for k, v := range raw {
+		norm := strings.ToLower(strings.TrimSpace(k))
+		if norm == "" {
+			return nil, fmt.Errorf("%s: header key must not be empty", field)
+		}
+		if _, dup := out[norm]; dup {
+			return nil, fmt.Errorf("%s: duplicate header name %q (headers are case-insensitive)", field, norm)
+		}
+		out[norm] = v
 	}
 	return out, nil
 }

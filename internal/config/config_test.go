@@ -325,14 +325,14 @@ terraform:
 		if m.Protocol != "grpc" || m.Compression != "gzip" || m.Timeout != 15*time.Second || !m.Insecure {
 			t.Errorf("unexpected metrics env settings: %+v", m)
 		}
-		if m.Headers["Authorization"].Value() != headerCanary || m.Headers["X-Env"].Value() != "metrics" {
-			t.Errorf("unexpected metrics headers")
+		if m.Headers["authorization"].Value() != headerCanary || m.Headers["x-env"].Value() != "metrics" {
+			t.Errorf("unexpected metrics headers: %v", m.Headers)
 		}
-		if got := m.Headers["X-API-Key"].Value(); got != "abc+def+ghi" {
-			t.Errorf("X-API-Key = %q, want %q (literal plus signs must be preserved)", got, "abc+def+ghi")
+		if got := m.Headers["x-api-key"].Value(); got != "abc+def+ghi" {
+			t.Errorf("x-api-key = %q, want %q (literal plus signs must be preserved)", got, "abc+def+ghi")
 		}
-		if got := m.Headers["X-Plus+Name"].Value(); got != "val+ue" {
-			t.Errorf("X-Plus+Name = %q, want %q", got, "val+ue")
+		if got := m.Headers["x-plus+name"].Value(); got != "val+ue" {
+			t.Errorf("x-plus+name = %q, want %q", got, "val+ue")
 		}
 		l := cfg.OTLP.ResolvedLogs()
 		if l.Endpoint != "https://env-base.example:4318" || l.CAFile != "/etc/ssl/env-logs-ca.pem" {
@@ -356,6 +356,8 @@ otlp:
   compression: none
   headers:
     X-Env: yaml-base
+    authorization: yaml-auth-new
+    X-Api-Key: yaml-base-key
   tls:
     insecure: false
     ca_file: /etc/ssl/yaml-ca.pem
@@ -363,6 +365,7 @@ otlp:
     endpoint: https://yaml-metrics.example:4318/v1/metrics
     headers:
       X-Sig: yaml-signal
+      x-api-key: yaml-signal-key
 `
 		cfg, err := config.LoadBytes([]byte(y), baseOpts(env, nil))
 		if err != nil {
@@ -378,11 +381,50 @@ otlp:
 		if m.CAFile != "/etc/ssl/yaml-ca.pem" {
 			t.Errorf("CAFile = %q, want /etc/ssl/yaml-ca.pem", m.CAFile)
 		}
-		if m.Headers["X-Env"].Value() != "yaml-base" || m.Headers["X-Sig"].Value() != "yaml-signal" {
+		if m.Headers["x-env"].Value() != "yaml-base" || m.Headers["x-sig"].Value() != "yaml-signal" {
 			t.Errorf("YAML headers did not override env")
+		}
+		if got := m.Headers["authorization"].Value(); got != "yaml-auth-new" {
+			t.Errorf("authorization = %q, want yaml-auth-new", got)
+		}
+		if _, exists := m.Headers["Authorization"]; exists {
+			t.Errorf("non-normalized Authorization key should not exist alongside authorization")
+		}
+		if got := m.Headers["x-api-key"].Value(); got != "yaml-signal-key" {
+			t.Errorf("x-api-key = %q, want yaml-signal-key", got)
+		}
+		if _, exists := m.Headers["X-Api-Key"]; exists {
+			t.Errorf("non-normalized X-Api-Key key should not exist alongside x-api-key")
+		}
+		if _, exists := m.Headers["X-API-Key"]; exists {
+			t.Errorf("non-normalized X-API-Key key should not exist alongside x-api-key")
 		}
 		if cfg.OTLP.ResolvedLogs().Endpoint != "https://yaml-base.example:4318" {
 			t.Errorf("logs endpoint = %q, want yaml-base", cfg.OTLP.ResolvedLogs().Endpoint)
+		}
+	})
+
+	t.Run("duplicate_case_insensitive_yaml_headers_rejected", func(t *testing.T) {
+		y := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOK
+otlp:
+  endpoint: https://yaml-base.example:4318
+  headers:
+    Authorization: Bearer one
+    authorization: Bearer two
+`
+		_, err := config.LoadBytes([]byte(y), baseOpts(env, nil))
+		if err == nil {
+			t.Fatalf("expected error for case-insensitive duplicate header keys")
+		}
+		if !strings.Contains(err.Error(), "duplicate header name") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if strings.Contains(err.Error(), "Bearer one") || strings.Contains(err.Error(), "Bearer two") {
+			t.Fatalf("header secret value leaked in error: %v", err)
 		}
 	})
 }
