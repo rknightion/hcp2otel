@@ -43,6 +43,7 @@ type Collector struct {
 	interval                  time.Duration
 	capabilityRecheckInterval time.Duration
 	pageSize                  int
+	includeDeployments        bool
 	clock                     func() time.Time
 
 	mu       sync.RWMutex
@@ -67,6 +68,9 @@ func NewCollector(cfg Config) (*Collector, error) {
 
 	statusSpec, err := lookupDimensionSpec(cat, MetricStackDeploymentCount, telemetry.AttrStatus)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := lookupDimensionSpec(cat, MetricStackDeploymentRunCount, telemetry.AttrStatus); err != nil {
 		return nil, err
 	}
 	outcomeSpec, err := lookupDimensionSpec(cat, MetricStackDeploymentCount, telemetry.AttrOutcome)
@@ -99,6 +103,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		interval:                  interval,
 		capabilityRecheckInterval: recheck,
 		pageSize:                  cfg.PageSize,
+		includeDeployments:        cfg.IncludeDeployments,
 		clock:                     clk,
 		orgState:                  make(map[string]*orgRuntimeState),
 	}, nil
@@ -234,17 +239,36 @@ func (c *Collector) CollectAt(
 		availRes = &v
 	}
 
+	var directDepCount *int
+	var directRunCount *int
+	var pendingAppCount *int
+	if c.includeDeployments {
+		if agg.orgDirectDeploymentsComplete {
+			v := agg.directDeploymentCount
+			directDepCount = &v
+		}
+		if agg.orgDirectDeploymentRunsComplete {
+			r := agg.totalDirectRuns
+			directRunCount = &r
+			p := agg.pendingApprovalCount
+			pendingAppCount = &p
+		}
+	}
+
 	return OrgStacksSummary{
-		OrganizationName:       org.Name,
-		OrganizationID:         orgID,
-		Host:                   host,
-		CollectedAt:            collectedAt,
-		StackCount:             len(stacksList),
-		DeploymentCount:        agg.totalDeployments,
-		FailedStepCount:        agg.failedSteps,
-		LatestDeploymentAt:     agg.latestDeployAt,
-		AvailableResourceTotal: availRes,
-		Coverage:               coverage,
+		OrganizationName:         org.Name,
+		OrganizationID:           orgID,
+		Host:                     host,
+		CollectedAt:              collectedAt,
+		StackCount:               len(stacksList),
+		DeploymentCount:          agg.totalDeployments,
+		FailedStepCount:          agg.failedSteps,
+		LatestDeploymentAt:       agg.latestDeployAt,
+		AvailableResourceTotal:   availRes,
+		DirectDeploymentCount:    directDepCount,
+		DirectDeploymentRunCount: directRunCount,
+		PendingApprovalCount:     pendingAppCount,
+		Coverage:                 coverage,
 	}, nil
 }
 
@@ -445,6 +469,12 @@ type stackDeploymentRunAttributes struct {
 	AbandonedAt                   *time.Time `json:"abandoned-at"`
 }
 
+type stackDeploymentAttributes struct {
+	// Only decode the deployment identifier name needed to construct the
+	// stack-deployment-runs path; branch and group-name are strictly excluded.
+	Name string `json:"name"`
+}
+
 type stackDeploymentStepAttributes struct {
 	Status      string     `json:"status"`
 	CreatedAt   *time.Time `json:"created-at"`
@@ -529,24 +559,41 @@ type projDeployKey struct {
 	outcome   string
 }
 
+type projStatusKey struct {
+	projectID string
+	status    string
+}
+
 type deploymentAggregation struct {
-	partial                 bool
-	orgDeploymentsComplete  bool
-	orgStepsComplete        bool
-	projDeploymentsComplete map[string]bool
-	projStepsComplete       map[string]bool
-	projCounts              map[string]int
-	orgResourceSum          int
-	hasOrgResources         bool
-	projResourceSum         map[string]int
-	projHasResources        map[string]bool
-	deployCounts            map[deployKey]int
-	projDeployCounts        map[projDeployKey]int
-	totalDeployments        int
-	failedSteps             int
-	projFailedSteps         map[string]int
-	latestDeployAt          time.Time
-	projLatestDeployAt      map[string]time.Time
+	partial                          bool
+	orgDeploymentsComplete           bool
+	orgStepsComplete                 bool
+	projDeploymentsComplete          map[string]bool
+	projStepsComplete                map[string]bool
+	projCounts                       map[string]int
+	orgResourceSum                   int
+	hasOrgResources                  bool
+	projResourceSum                  map[string]int
+	projHasResources                 map[string]bool
+	deployCounts                     map[deployKey]int
+	projDeployCounts                 map[projDeployKey]int
+	totalDeployments                 int
+	failedSteps                      int
+	projFailedSteps                  map[string]int
+	latestDeployAt                   time.Time
+	projLatestDeployAt               map[string]time.Time
+	orgDirectDeploymentsComplete     bool
+	orgDirectDeploymentRunsComplete  bool
+	projDirectDeploymentsComplete    map[string]bool
+	projDirectDeploymentRunsComplete map[string]bool
+	directDeploymentCount            int
+	projDirectDeploymentCounts       map[string]int
+	directRunCounts                  map[string]int
+	projDirectRunCounts              map[projStatusKey]int
+	totalDirectRuns                  int
+	projTotalDirectRuns              map[string]int
+	pendingApprovalCount             int
+	projPendingApprovalCounts        map[string]int
 }
 
 func (c *Collector) collectDeploymentHealth(
@@ -555,17 +602,26 @@ func (c *Collector) collectDeploymentHealth(
 	stacksList []stackRecord,
 ) (*deploymentAggregation, error) {
 	agg := &deploymentAggregation{
-		orgDeploymentsComplete:  true,
-		orgStepsComplete:        true,
-		projDeploymentsComplete: make(map[string]bool),
-		projStepsComplete:       make(map[string]bool),
-		projCounts:              make(map[string]int),
-		projResourceSum:         make(map[string]int),
-		projHasResources:        make(map[string]bool),
-		deployCounts:            make(map[deployKey]int),
-		projDeployCounts:        make(map[projDeployKey]int),
-		projFailedSteps:         make(map[string]int),
-		projLatestDeployAt:      make(map[string]time.Time),
+		orgDeploymentsComplete:           true,
+		orgStepsComplete:                 true,
+		projDeploymentsComplete:          make(map[string]bool),
+		projStepsComplete:                make(map[string]bool),
+		projCounts:                       make(map[string]int),
+		projResourceSum:                  make(map[string]int),
+		projHasResources:                 make(map[string]bool),
+		deployCounts:                     make(map[deployKey]int),
+		projDeployCounts:                 make(map[projDeployKey]int),
+		projFailedSteps:                  make(map[string]int),
+		projLatestDeployAt:               make(map[string]time.Time),
+		orgDirectDeploymentsComplete:     c.includeDeployments,
+		orgDirectDeploymentRunsComplete:  c.includeDeployments,
+		projDirectDeploymentsComplete:    make(map[string]bool),
+		projDirectDeploymentRunsComplete: make(map[string]bool),
+		projDirectDeploymentCounts:       make(map[string]int),
+		directRunCounts:                  make(map[string]int),
+		projDirectRunCounts:              make(map[projStatusKey]int),
+		projTotalDirectRuns:              make(map[string]int),
+		projPendingApprovalCounts:        make(map[string]int),
 	}
 
 	markDeploymentUnreadable := func(projectID string) {
@@ -586,10 +642,30 @@ func (c *Collector) collectDeploymentHealth(
 		}
 	}
 
+	markDirectDeploymentsUnreadable := func(projectID string) {
+		agg.partial = true
+		agg.orgDirectDeploymentsComplete = false
+		agg.orgDirectDeploymentRunsComplete = false
+		if projectID != "" {
+			agg.projDirectDeploymentsComplete[projectID] = false
+			agg.projDirectDeploymentRunsComplete[projectID] = false
+		}
+	}
+
+	markDirectDeploymentRunsUnreadable := func(projectID string) {
+		agg.partial = true
+		agg.orgDirectDeploymentRunsComplete = false
+		if projectID != "" {
+			agg.projDirectDeploymentRunsComplete[projectID] = false
+		}
+	}
+
 	seenConfigs := make(map[string]struct{})
 	seenGroups := make(map[string]struct{})
 	seenRuns := make(map[string]struct{})
 	seenSteps := make(map[string]struct{})
+	seenDirectDeployments := make(map[string]struct{})
+	seenDirectRuns := make(map[string]struct{})
 
 	for _, st := range stacksList {
 		if st.ProjectID != "" {
@@ -597,6 +673,10 @@ func (c *Collector) collectDeploymentHealth(
 			if _, exists := agg.projDeploymentsComplete[st.ProjectID]; !exists {
 				agg.projDeploymentsComplete[st.ProjectID] = true
 				agg.projStepsComplete[st.ProjectID] = true
+				if c.includeDeployments {
+					agg.projDirectDeploymentsComplete[st.ProjectID] = true
+					agg.projDirectDeploymentRunsComplete[st.ProjectID] = true
+				}
 			}
 		}
 		if st.ResourceCount != nil {
@@ -605,6 +685,21 @@ func (c *Collector) collectDeploymentHealth(
 			if st.ProjectID != "" {
 				agg.projHasResources[st.ProjectID] = true
 				agg.projResourceSum[st.ProjectID] += *st.ResourceCount
+			}
+		}
+
+		if c.includeDeployments {
+			if err := c.collectDirectDeploymentsForStack(
+				ctx,
+				client,
+				st,
+				agg,
+				seenDirectDeployments,
+				seenDirectRuns,
+				markDirectDeploymentsUnreadable,
+				markDirectDeploymentRunsUnreadable,
+			); err != nil {
+				return nil, err
 			}
 		}
 
@@ -879,6 +974,173 @@ func (c *Collector) fetchFailedStepCount(
 	return failed, true, nil
 }
 
+func (c *Collector) collectDirectDeploymentsForStack(
+	ctx context.Context,
+	client *transport.Client,
+	st stackRecord,
+	agg *deploymentAggregation,
+	seenDeployments map[string]struct{},
+	seenRuns map[string]struct{},
+	markDeploymentsUnreadable func(string),
+	markRunsUnreadable func(string),
+) error {
+	deploymentParams, readable, err := c.fetchStackDeployments(ctx, client, st.ID, seenDeployments)
+	if err != nil {
+		return err
+	}
+	if !readable {
+		markDeploymentsUnreadable(st.ProjectID)
+		return nil
+	}
+
+	agg.directDeploymentCount += len(deploymentParams)
+	if st.ProjectID != "" {
+		agg.projDirectDeploymentCounts[st.ProjectID] += len(deploymentParams)
+	}
+
+	for _, depParam := range deploymentParams {
+		runs, runsReadable, err := c.fetchDirectDeploymentRuns(ctx, client, st.ID, depParam, seenRuns)
+		if err != nil {
+			return err
+		}
+		if !runsReadable {
+			markRunsUnreadable(st.ProjectID)
+			continue
+		}
+		for _, run := range runs {
+			agg.totalDirectRuns++
+			agg.directRunCounts[run.status]++
+			pending := isPendingApprovalStatus(run.status)
+			if pending {
+				agg.pendingApprovalCount++
+			}
+			if st.ProjectID != "" {
+				agg.projTotalDirectRuns[st.ProjectID]++
+				agg.projDirectRunCounts[projStatusKey{projectID: st.ProjectID, status: run.status}]++
+				if pending {
+					agg.projPendingApprovalCounts[st.ProjectID]++
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Collector) fetchStackDeployments(
+	ctx context.Context,
+	client *transport.Client,
+	stackID string,
+	seen map[string]struct{},
+) ([]string, bool, error) {
+	escapedStackID, err := transport.EscapePathSegment(stackID)
+	if err != nil {
+		return nil, false, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid stack ID %q", stackID),
+		}
+	}
+
+	var deployments []string
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/stacks/"+escapedStackID+"/stack-deployments",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs stackDeploymentAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode stack deployment %q attributes", item.ID),
+					}
+				}
+				depParam := strings.TrimSpace(attrs.Name)
+				if depParam == "" {
+					depParam = item.ID
+				}
+				deployments = append(deployments, depParam)
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
+			return nil, false, nil
+		}
+		return nil, false, redactTransportError(fmt.Sprintf("fetch stack deployments for %q", stackID), err)
+	}
+	return deployments, true, nil
+}
+
+func (c *Collector) fetchDirectDeploymentRuns(
+	ctx context.Context,
+	client *transport.Client,
+	stackID string,
+	deployment string,
+	seen map[string]struct{},
+) ([]deploymentRunSummary, bool, error) {
+	escapedStackID, err := transport.EscapePathSegment(stackID)
+	if err != nil {
+		return nil, false, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid stack ID %q", stackID),
+		}
+	}
+	escapedDeployment, err := transport.EscapePathSegment(deployment)
+	if err != nil {
+		// Never include deployment name in error text.
+		return nil, false, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid stack deployment identifier on stack %q", stackID),
+		}
+	}
+
+	var runs []deploymentRunSummary
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/stacks/"+escapedStackID+"/stack-deployments/"+escapedDeployment+"/stack-deployment-runs",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs stackDeploymentRunAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode stack deployment run %q attributes", item.ID),
+					}
+				}
+				status := c.normalizeDeploymentStatus(attrs.Status)
+				outcome := c.normalizeDeploymentOutcome(status)
+				runs = append(runs, deploymentRunSummary{
+					id:         item.ID,
+					status:     status,
+					outcome:    outcome,
+					activityAt: latestDeploymentRunTimestamp(attrs),
+				})
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
+			return nil, false, nil
+		}
+		// Never include deployment name or upstream error text in returned errors.
+		return nil, false, redactTransportError(fmt.Sprintf("fetch stack deployment runs for stack %q", stackID), err)
+	}
+	return runs, true, nil
+}
+
 func (c *Collector) buildObservations(
 	orgID string,
 	stacksList []stackRecord,
@@ -1078,6 +1340,118 @@ func (c *Collector) buildObservations(
 		}
 	}
 
+	// 5. Opt-in direct stack deployments, deployment runs by status, and pending approvals.
+	if c.includeDeployments {
+		if agg.orgDirectDeploymentsComplete {
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackDeploymentsCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				float64(agg.directDeploymentCount),
+			)); err != nil {
+				return nil, fmt.Errorf("stacks: build org deployments count: %w", err)
+			}
+		}
+		for _, projID := range sortedMapKeys(agg.projDirectDeploymentsComplete) {
+			if !agg.projDirectDeploymentsComplete[projID] {
+				continue
+			}
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackDeploymentsCount,
+				telemetry.ScopeProject,
+				orgID,
+				float64(agg.projDirectDeploymentCounts[projID]),
+			).WithProject(projID)); err != nil {
+				return nil, fmt.Errorf("stacks: build project deployments count: %w", err)
+			}
+		}
+
+		if agg.orgDirectDeploymentRunsComplete {
+			if agg.totalDirectRuns == 0 {
+				if err := appendValidated(telemetry.NewGauge(
+					MetricStackDeploymentRunCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					0,
+					telemetry.Attribute{Key: telemetry.AttrStatus, Value: telemetry.ValueUnknown},
+				)); err != nil {
+					return nil, fmt.Errorf("stacks: build empty org deployment run count: %w", err)
+				}
+			} else {
+				for _, status := range sortedMapKeys(agg.directRunCounts) {
+					if err := appendValidated(telemetry.NewGauge(
+						MetricStackDeploymentRunCount,
+						telemetry.ScopeOrganization,
+						orgID,
+						float64(agg.directRunCounts[status]),
+						telemetry.Attribute{Key: telemetry.AttrStatus, Value: status},
+					)); err != nil {
+						return nil, fmt.Errorf("stacks: build org deployment run count: %w", err)
+					}
+				}
+			}
+
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackPendingApprovalCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				float64(agg.pendingApprovalCount),
+			)); err != nil {
+				return nil, fmt.Errorf("stacks: build org pending approval count: %w", err)
+			}
+		}
+
+		projRunKeys := make([]projStatusKey, 0, len(agg.projDirectRunCounts))
+		for k := range agg.projDirectRunCounts {
+			if !agg.projDirectDeploymentRunsComplete[k.projectID] {
+				continue
+			}
+			projRunKeys = append(projRunKeys, k)
+		}
+		slices.SortFunc(projRunKeys, func(a, b projStatusKey) int {
+			if c := cmp.Compare(a.projectID, b.projectID); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.status, b.status)
+		})
+		for _, k := range projRunKeys {
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackDeploymentRunCount,
+				telemetry.ScopeProject,
+				orgID,
+				float64(agg.projDirectRunCounts[k]),
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: k.status},
+			).WithProject(k.projectID)); err != nil {
+				return nil, fmt.Errorf("stacks: build project deployment run count: %w", err)
+			}
+		}
+
+		for _, projID := range sortedMapKeys(agg.projDirectDeploymentRunsComplete) {
+			if !agg.projDirectDeploymentRunsComplete[projID] {
+				continue
+			}
+			if agg.projTotalDirectRuns[projID] == 0 {
+				if err := appendValidated(telemetry.NewGauge(
+					MetricStackDeploymentRunCount,
+					telemetry.ScopeProject,
+					orgID,
+					0,
+					telemetry.Attribute{Key: telemetry.AttrStatus, Value: telemetry.ValueUnknown},
+				).WithProject(projID)); err != nil {
+					return nil, fmt.Errorf("stacks: build empty project deployment run count: %w", err)
+				}
+			}
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackPendingApprovalCount,
+				telemetry.ScopeProject,
+				orgID,
+				float64(agg.projPendingApprovalCounts[projID]),
+			).WithProject(projID)); err != nil {
+				return nil, fmt.Errorf("stacks: build project pending approval count: %w", err)
+			}
+		}
+	}
+
 	return obs, nil
 }
 
@@ -1090,6 +1464,8 @@ func (c *Collector) normalizeDeploymentStatus(raw string) string {
 		norm = "succeeded"
 	case "errored":
 		norm = "failed"
+	case "pending_approval", "awaiting_approval", "awaiting_operator":
+		norm = "pending_operator"
 	}
 	return c.statusSpec.Normalize(norm)
 }
@@ -1105,6 +1481,7 @@ func (c *Collector) normalizeDeploymentOutcome(normalizedStatus string) string {
 	case "abandoned":
 		return c.outcomeSpec.Normalize("abandoned")
 	case "pending",
+		"pending_operator",
 		"pre_deploying",
 		"pre_deploying_pending_operator",
 		"acquiring_lock",
@@ -1114,6 +1491,37 @@ func (c *Collector) normalizeDeploymentOutcome(normalizedStatus string) string {
 		return c.outcomeSpec.Normalize("in_progress")
 	default:
 		return telemetry.ValueUnknown
+	}
+}
+
+func isPendingApprovalStatus(normalizedStatus string) bool {
+	switch normalizedStatus {
+	case "pending_operator", "pre_deploying_pending_operator", "deploying_pending_operator":
+		return true
+	default:
+		return false
+	}
+}
+
+func redactTransportError(op string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	var te *transport.Error
+	if !errors.As(err, &te) {
+		return fmt.Errorf("%s: unexpected error", op)
+	}
+	return &transport.Error{
+		Class:          te.Class,
+		AuthScope:      te.AuthScope,
+		RouteTemplate:  te.RouteTemplate,
+		PathTemplate:   te.PathTemplate,
+		StatusCode:     te.StatusCode,
+		RetryAfter:     te.RetryAfter,
+		RateLimitReset: te.RateLimitReset,
+		MayBeHidden:    te.MayBeHidden,
+		Attempts:       te.Attempts,
+		Message:        op,
 	}
 }
 

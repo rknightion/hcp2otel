@@ -29,6 +29,8 @@ var (
 		"team-tokens",
 		"metrics-tokens",
 		"saml-idp-certificates",
+		"hyok-encrypted-data-keys",
+		"oidc-configurations",
 		"admin",
 	}
 
@@ -66,6 +68,10 @@ var allowedGovernanceRoutes = [][]string{
 	{"api", "v2", "organizations", "{organization_name}", "workspaces"},
 	{"api", "v2", "workspaces", "{workspace_id}", "run-triggers"},
 	{"api", "v2", "organizations", "{organization_name}", "varsets"},
+	{"api", "v2", "organizations", "{organization_name}", "recoverable-items"},
+	{"api", "v2", "workspace-transfers"},
+	{"api", "v2", "organizations", "{organization_name}", "hyok-configurations"},
+	{"api", "v2", "hyok-configurations", "{hyok_configuration_id}", "hyok-customer-key-versions"},
 }
 
 // ValidateSafeEndpoint verifies before any HTTP call that rawPath and query
