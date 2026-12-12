@@ -102,10 +102,15 @@ func TestAPISurfaceClassificationMatchesCatalogue(t *testing.T) {
 		"token", "secret", "password", "private-key", "ssh-key", "hmac-key",
 		"value", "state", "json-state", "json-state-outputs", "encrypted-dek",
 		"email", "ip-address", "log-read-url", "hosted-state-download-url",
+		"tags", "tag-names", "description", "policy-set-description",
+		"reason", "title", "message", "comment", "body", "subject",
 	}
 	for _, op := range sc.Operations {
 		for _, field := range op.SafeFields.Allowlisted {
-			if slices.Contains(forbiddenAllowlisted, field) {
+			if slices.Contains(forbiddenAllowlisted, field) ||
+				strings.HasSuffix(field, "-description") ||
+				strings.HasSuffix(field, "-desc") ||
+				strings.HasSuffix(field, "-url") {
 				t.Errorf("%s %s allowlisted forbidden sensitive field %q", op.Method, op.Path, field)
 			}
 		}
@@ -225,4 +230,80 @@ func TestValidateClassificationRejectsViolations(t *testing.T) {
 			t.Fatal("expected error for active collector consuming tfe_only surface")
 		}
 	})
+
+	t.Run("tags in allowlisted rejected", func(t *testing.T) {
+		sc := cloneSC()
+		idx := slices.IndexFunc(sc.Operations, func(o fixture.OperationClassification) bool {
+			return o.Collector == fixture.CollectorInventory
+		})
+		if idx < 0 {
+			t.Fatal("expected at least one inventory operation")
+		}
+		sc.Operations[idx].SafeFields.Allowlisted = append(slices.Clone(sc.Operations[idx].SafeFields.Allowlisted), "tags")
+		if err := fixture.ValidateClassification(cat, sc); err == nil {
+			t.Fatal("expected error for arbitrary tags in allowlisted")
+		}
+	})
+
+	t.Run("description field in allowlisted rejected", func(t *testing.T) {
+		sc := cloneSC()
+		idx := slices.IndexFunc(sc.Operations, func(o fixture.OperationClassification) bool {
+			return o.Collector == fixture.CollectorInventory
+		})
+		if idx < 0 {
+			t.Fatal("expected at least one inventory operation")
+		}
+		sc.Operations[idx].SafeFields.Allowlisted = append(slices.Clone(sc.Operations[idx].SafeFields.Allowlisted), "policy-set-description")
+		if err := fixture.ValidateClassification(cat, sc); err == nil {
+			t.Fatal("expected error for description field in allowlisted")
+		}
+	})
+}
+
+func TestNativeMetricsAllowlistMatchesFixture(t *testing.T) {
+	sc, err := fixture.LoadSurfaceClassification()
+	if err != nil {
+		t.Fatalf("LoadSurfaceClassification: %v", err)
+	}
+
+	rawMetrics, err := os.ReadFile(filepath.Join("testdata", "metrics", "native_metrics.txt"))
+	if err != nil {
+		t.Fatalf("read native_metrics.txt: %v", err)
+	}
+	fixtureFamilies := make(map[string]bool)
+	for _, line := range strings.Split(string(rawMetrics), "\n") {
+		if strings.HasPrefix(line, "# TYPE ") {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 {
+				fixtureFamilies[fields[2]] = true
+			}
+		}
+	}
+	if len(fixtureFamilies) == 0 {
+		t.Fatal("no metric families parsed from native_metrics.txt")
+	}
+
+	var nativeOp *fixture.OperationClassification
+	for i := range sc.Operations {
+		if sc.Operations[i].Path == "/telemetry/hcpt/{organization_id}/metrics" {
+			nativeOp = &sc.Operations[i]
+			break
+		}
+	}
+	if nativeOp == nil {
+		t.Fatal("native-metrics operation missing from classification")
+	}
+
+	allowSet := make(map[string]bool, len(nativeOp.SafeFields.Allowlisted))
+	for _, metric := range nativeOp.SafeFields.Allowlisted {
+		allowSet[metric] = true
+		if !fixtureFamilies[metric] {
+			t.Errorf("allowlisted native metric %q absent from testdata/metrics/native_metrics.txt", metric)
+		}
+	}
+	for fam := range fixtureFamilies {
+		if !allowSet[fam] {
+			t.Errorf("fixture native metric family %q missing from native-metrics allowlisted fields", fam)
+		}
+	}
 }

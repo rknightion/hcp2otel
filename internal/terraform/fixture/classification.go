@@ -328,5 +328,23 @@ func validateEntry(entry OperationClassification) error {
 	if entry.SafeFields.Sensitivity == SensitivitySafeMetadata && len(entry.SafeFields.ExcludedSensitive) > 0 {
 		return fmt.Errorf("safe_metadata cannot have excluded_sensitive fields (%v)", entry.SafeFields.ExcludedSensitive)
 	}
+	for _, field := range entry.SafeFields.Allowlisted {
+		if isForbiddenAllowlistedField(field) {
+			return fmt.Errorf("allowlisted contains forbidden sensitive/free-text/tag field %q", field)
+		}
+	}
 	return nil
+}
+
+func isForbiddenAllowlistedField(field string) bool {
+	switch field {
+	case "token", "secret", "password", "private-key", "ssh-key", "hmac-key",
+		"value", "state", "json-state", "json-state-outputs", "encrypted-dek",
+		"email", "ip-address", "tags", "tag-names", "description", "reason",
+		"title", "message", "comment", "body", "subject", "url":
+		return true
+	}
+	return strings.HasSuffix(field, "-description") ||
+		strings.HasSuffix(field, "-desc") ||
+		strings.HasSuffix(field, "-url")
 }

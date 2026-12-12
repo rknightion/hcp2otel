@@ -127,11 +127,11 @@
           "scheduled-expire-at",
           "scheduled-publish-at",
           "style",
-          "timezone",
-          "title"
+          "timezone"
         ],
         "excluded_sensitive": [
-          "body"
+          "body",
+          "title"
         ]
       },
       "privilege": "site_admin",
@@ -234,12 +234,12 @@
           "is-external-link",
           "rel:approved-by",
           "severity",
-          "status",
-          "title"
+          "status"
         ],
         "excluded_sensitive": [
           "body",
           "rel:created-by",
+          "title",
           "url"
         ]
       },
@@ -268,12 +268,12 @@
           "is-external-link",
           "rel:approved-by",
           "severity",
-          "status",
-          "title"
+          "status"
         ],
         "excluded_sensitive": [
           "body",
           "rel:created-by",
+          "title",
           "url"
         ]
       },
@@ -1078,11 +1078,11 @@
           "scheduled-expire-at",
           "scheduled-publish-at",
           "style",
-          "timezone",
-          "title"
+          "timezone"
         ],
         "excluded_sensitive": [
-          "body"
+          "body",
+          "title"
         ]
       },
       "privilege": "public_unauthenticated",
@@ -2015,18 +2015,19 @@
       "direction": "outbound_get",
       "cloud_availability": "tfe_only",
       "safe_fields": {
-        "sensitivity": "safe_metadata",
+        "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "app-external-id",
           "disconnected",
-          "icon-url",
           "installation-id",
           "installation-type",
-          "installation-url",
           "name",
           "suspended"
         ],
-        "excluded_sensitive": []
+        "excluded_sensitive": [
+          "icon-url",
+          "installation-url"
+        ]
       },
       "privilege": "site_admin",
       "edition": "enterprise",
@@ -2044,18 +2045,19 @@
       "direction": "outbound_get",
       "cloud_availability": "hcp_and_tfe",
       "safe_fields": {
-        "sensitivity": "safe_metadata",
+        "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "app-external-id",
           "disconnected",
-          "icon-url",
           "installation-id",
           "installation-type",
-          "installation-url",
           "name",
           "suspended"
         ],
-        "excluded_sensitive": []
+        "excluded_sensitive": [
+          "icon-url",
+          "installation-url"
+        ]
       },
       "privilege": "authenticated_user",
       "edition": "free",
@@ -2098,18 +2100,19 @@
       "direction": "outbound_get",
       "cloud_availability": "hcp_and_tfe",
       "safe_fields": {
-        "sensitivity": "safe_metadata",
+        "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "app-external-id",
           "disconnected",
-          "icon-url",
           "installation-id",
           "installation-type",
-          "installation-url",
           "name",
           "suspended"
         ],
-        "excluded_sensitive": []
+        "excluded_sensitive": [
+          "icon-url",
+          "installation-url"
+        ]
       },
       "privilege": "authenticated_user",
       "edition": "free",
@@ -2127,18 +2130,19 @@
       "direction": "outbound_get",
       "cloud_availability": "hcp_and_tfe",
       "safe_fields": {
-        "sensitivity": "safe_metadata",
+        "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "app-external-id",
           "disconnected",
-          "icon-url",
           "installation-id",
           "installation-type",
-          "installation-url",
           "name",
           "suspended"
         ],
-        "excluded_sensitive": []
+        "excluded_sensitive": [
+          "icon-url",
+          "installation-url"
+        ]
       },
       "privilege": "authenticated_user",
       "edition": "free",
@@ -2156,18 +2160,19 @@
       "direction": "outbound_get",
       "cloud_availability": "hcp_and_tfe",
       "safe_fields": {
-        "sensitivity": "safe_metadata",
+        "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "app-external-id",
           "disconnected",
-          "icon-url",
           "installation-id",
           "installation-type",
-          "installation-url",
           "name",
           "suspended"
         ],
-        "excluded_sensitive": []
+        "excluded_sensitive": [
+          "icon-url",
+          "installation-url"
+        ]
       },
       "privilege": "organization_read",
       "edition": "free",
@@ -3757,7 +3762,6 @@
         "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "overridable",
-          "policy-set-description",
           "policy-set-name",
           "policy-tool-version",
           "rel:policy-evaluation",
@@ -3766,6 +3770,7 @@
         "excluded_sensitive": [
           "error",
           "outcomes",
+          "policy-set-description",
           "warnings"
         ]
       },
@@ -3788,7 +3793,6 @@
         "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "overridable",
-          "policy-set-description",
           "policy-set-name",
           "policy-tool-version",
           "rel:policy-evaluation",
@@ -3797,6 +3801,7 @@
         "excluded_sensitive": [
           "error",
           "outcomes",
+          "policy-set-description",
           "warnings"
         ]
       },
@@ -5236,14 +5241,15 @@
       "direction": "outbound_get",
       "cloud_availability": "hcp_and_tfe",
       "safe_fields": {
-        "sensitivity": "safe_metadata",
+        "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "created-at",
-          "reason",
           "rel:approval-on",
           "rel:approved-by"
         ],
-        "excluded_sensitive": []
+        "excluded_sensitive": [
+          "reason"
+        ]
       },
       "privilege": "project_read",
       "edition": "standard",
@@ -5847,12 +5853,12 @@
       "safe_fields": {
         "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
-          "policy-set-description",
           "policy-set-name",
           "rel:stack-policy-evaluation",
           "result-count"
         ],
         "excluded_sensitive": [
+          "policy-set-description",
           "policy-set-result-url"
         ]
       },
@@ -6490,11 +6496,11 @@
         "allowlisted": [
           "created-at",
           "outcome-id",
-          "rel:task-result",
-          "tags"
+          "rel:task-result"
         ],
         "excluded_sensitive": [
           "description",
+          "tags",
           "url"
         ]
       },
@@ -6579,11 +6585,11 @@
         "allowlisted": [
           "created-at",
           "outcome-id",
-          "rel:task-result",
-          "tags"
+          "rel:task-result"
         ],
         "excluded_sensitive": [
           "description",
+          "tags",
           "url"
         ]
       },
@@ -7054,7 +7060,6 @@
         "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "overridable",
-          "policy-set-description",
           "policy-set-name",
           "rel:tf-policy-evaluation",
           "result-count"
@@ -7062,6 +7067,7 @@
         "excluded_sensitive": [
           "error",
           "outcomes",
+          "policy-set-description",
           "policy-set-result-url"
         ]
       },
@@ -7084,7 +7090,6 @@
         "sensitivity": "mixed_redact_sensitive",
         "allowlisted": [
           "overridable",
-          "policy-set-description",
           "policy-set-name",
           "rel:tf-policy-evaluation",
           "result-count"
@@ -7092,6 +7097,7 @@
         "excluded_sensitive": [
           "error",
           "outcomes",
+          "policy-set-description",
           "policy-set-result-url"
         ]
       },
@@ -7757,8 +7763,6 @@
           "auto-destroy-at",
           "auto-destroy-status",
           "created-at",
-          "effective-run-data-retention-desc",
-          "effective-state-version-retention-desc",
           "environment",
           "execution-mode",
           "file-triggers-enabled",
@@ -7812,6 +7816,8 @@
         "excluded_sensitive": [
           "actions",
           "description",
+          "effective-run-data-retention-desc",
+          "effective-state-version-retention-desc",
           "locked-reason",
           "permissions",
           "rel:locked-by",
@@ -7847,8 +7853,6 @@
           "auto-destroy-at",
           "auto-destroy-status",
           "created-at",
-          "effective-run-data-retention-desc",
-          "effective-state-version-retention-desc",
           "environment",
           "execution-mode",
           "file-triggers-enabled",
@@ -7902,6 +7906,8 @@
         "excluded_sensitive": [
           "actions",
           "description",
+          "effective-run-data-retention-desc",
+          "effective-state-version-retention-desc",
           "locked-reason",
           "permissions",
           "rel:locked-by",
@@ -7937,8 +7943,6 @@
           "auto-destroy-at",
           "auto-destroy-status",
           "created-at",
-          "effective-run-data-retention-desc",
-          "effective-state-version-retention-desc",
           "environment",
           "execution-mode",
           "file-triggers-enabled",
@@ -7992,6 +7996,8 @@
         "excluded_sensitive": [
           "actions",
           "description",
+          "effective-run-data-retention-desc",
+          "effective-state-version-retention-desc",
           "locked-reason",
           "permissions",
           "rel:locked-by",
@@ -8208,8 +8214,6 @@
           "auto-destroy-at",
           "auto-destroy-status",
           "created-at",
-          "effective-run-data-retention-desc",
-          "effective-state-version-retention-desc",
           "environment",
           "execution-mode",
           "file-triggers-enabled",
@@ -8263,6 +8267,8 @@
         "excluded_sensitive": [
           "actions",
           "description",
+          "effective-run-data-retention-desc",
+          "effective-state-version-retention-desc",
           "locked-reason",
           "permissions",
           "rel:locked-by",
@@ -8405,12 +8411,15 @@
         "sensitivity": "safe_metadata",
         "allowlisted": [
           "terraform_tfc_agents",
-          "terraform_runs_active",
+          "terraform_workspace_current_run_status_count",
+          "terraform_run_transitions_total",
           "terraform_runs_completed_total",
-          "terraform_workspace_resources",
-          "terraform_projects_total",
+          "terraform_concurrent_remote_run_count",
+          "terraform_workspace_managed_resources",
           "terraform_stacks_billable_resources",
-          "terraform_team_token_age_seconds"
+          "terraform_vcs_ingress_request_total",
+          "terraform_vcs_egress_request_total",
+          "terraform_team_token_age_count"
         ],
         "excluded_sensitive": []
       },
