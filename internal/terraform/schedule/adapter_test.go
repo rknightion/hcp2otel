@@ -1,0 +1,168 @@
+package schedule
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/scheduler"
+	"github.com/rknightion/hcp2otel/internal/snapshot"
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/transport"
+)
+
+func TestClassifyErrorMapsAllTransportClasses(t *testing.T) {
+	cases := []struct {
+		name           string
+		err            error
+		wantKind       scheduler.ErrorKind
+		wantRetryAfter time.Duration
+	}{
+		{"nil", nil, scheduler.ErrorNone, 0},
+		{"denied", &transport.Error{Class: transport.ClassDenied, StatusCode: 403}, scheduler.ErrorDenied, 0},
+		{"hidden", &transport.Error{Class: transport.ClassHidden, StatusCode: 404}, scheduler.ErrorDenied, 0},
+		{"rate_limited", &transport.Error{Class: transport.ClassRateLimited, StatusCode: 429, RetryAfter: 7 * time.Second}, scheduler.ErrorRateLimited, 7 * time.Second},
+		{"transient", &transport.Error{Class: transport.ClassTransient, StatusCode: 503}, scheduler.ErrorTransient, 0},
+		{"canceled", &transport.Error{Class: transport.ClassCanceled}, scheduler.ErrorCanceled, 0},
+		{"malformed", &transport.Error{Class: transport.ClassMalformed, StatusCode: 400}, scheduler.ErrorPermanent, 0},
+		{"absent", &transport.Error{Class: transport.ClassAbsent, StatusCode: 404}, scheduler.ErrorPermanent, 0},
+		{"non_transport", errors.New("other"), scheduler.ErrorNone, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ClassifyError(tc.err)
+			if got.Kind != tc.wantKind || got.RetryAfter != tc.wantRetryAfter {
+				t.Fatalf("ClassifyError(%v) = %+v, want {%q, %v}", tc.err, got, tc.wantKind, tc.wantRetryAfter)
+			}
+		})
+	}
+}
+
+func TestTransportAdapterBudgetAndMetrics(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	budget, err := NewBudgetFromConfig(
+		config.SchedulerConfig{
+			RequestsPerSecond:         5,
+			OrganizationRunsPerMinute: 2,
+		},
+		WithBudgetClock(clk),
+		WithCounterWriter(store),
+		WithExtraOverrides(scheduler.BudgetOverride{
+			Name:     "audit",
+			Source:   SourceAudit,
+			Scope:    scheduler.BucketScopeOrganization,
+			Limit:    scheduler.RateLimit{Limit: 1, Window: time.Second},
+			Isolated: true,
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewBudgetFromConfig: %v", err)
+	}
+
+	adapter := NewTransportAdapter(budget, WithOrganizationIDs(map[string]string{
+		"example-org": "org-example-01",
+		"sandbox-org": "org-sandbox-02",
+	}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Acquire 2 runs requests for example-org (saturates the 2/min org runs bucket).
+	for i := range 2 {
+		if err := adapter.Acquire(ctx, transport.RequestMeta{
+			Organization:  "example-org",
+			Principal:     "shared-reader",
+			AuthScope:     transport.AuthScopeAPI,
+			RouteTemplate: RouteOrganizationRuns,
+			Attempt:       1,
+			Page:          i + 1,
+		}); err != nil {
+			t.Fatalf("Acquire %d: %v", i, err)
+		}
+	}
+
+	// 3rd runs request for example-org must wait until t+60s.
+	run3Done := make(chan time.Time, 1)
+	go func() {
+		if err := adapter.Acquire(ctx, transport.RequestMeta{
+			Organization:  "example-org",
+			Principal:     "shared-reader",
+			AuthScope:     transport.AuthScopeAPI,
+			RouteTemplate: RouteOrganizationRuns,
+		}); err == nil {
+			run3Done <- clk.Now()
+		}
+	}()
+	if err := clk.WaitForWaiters(ctx, 1); err != nil {
+		t.Fatalf("WaitForWaiters: %v", err)
+	}
+
+	// Observe a 429 on example-org API -> pauses shared-reader for 4s.
+	adapter.ObserveRequest(ctx, transport.RequestEvent{
+		Organization:  "example-org",
+		Principal:     "shared-reader",
+		AuthScope:     transport.AuthScopeAPI,
+		RouteTemplate: "organizations_workspaces",
+		StatusClass:   "429",
+		StatusCode:    http.StatusTooManyRequests,
+		ErrorClass:    transport.ClassRateLimited,
+		RetryAfter:    4 * time.Second,
+	})
+
+	// sandbox-org sharing shared-reader must pause for 4s.
+	sandboxDone := make(chan time.Time, 1)
+	go func() {
+		if err := adapter.Acquire(ctx, transport.RequestMeta{
+			Organization:  "sandbox-org",
+			Principal:     "shared-reader",
+			AuthScope:     transport.AuthScopeAPI,
+			RouteTemplate: "organizations_workspaces",
+		}); err == nil {
+			sandboxDone <- clk.Now()
+		}
+	}()
+	if err := clk.WaitForWaiters(ctx, 2); err != nil {
+		t.Fatalf("WaitForWaiters(2): %v", err)
+	}
+
+	clk.Advance(4 * time.Second)
+	select {
+	case ts := <-sandboxDone:
+		if !ts.Equal(start.Add(4 * time.Second)) {
+			t.Fatalf("sandbox unblocked at %v, want %v", ts, start.Add(4*time.Second))
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for sandbox-org after Retry-After")
+	}
+
+	// Complete the 1-minute window for run3.
+	clk.Advance(56 * time.Second)
+	select {
+	case ts := <-run3Done:
+		if !ts.Equal(start.Add(time.Minute)) {
+			t.Fatalf("run3 unblocked at %v, want %v", ts, start.Add(time.Minute))
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for run3 after 1m")
+	}
+
+	// Verify hcp2otel.request.count recorded with mapped org ID "org-example-01".
+	rv := store.Read()
+	if len(rv.Counters) != 1 {
+		t.Fatalf("got %d counters, want 1", len(rv.Counters))
+	}
+	obs := rv.Counters[0].Observation
+	if obs.Instrument != telemetry.MetricRequestCount || obs.OrganizationID != "org-example-01" || obs.Value != 1 {
+		t.Fatalf("unexpected request counter: %+v", obs)
+	}
+}
