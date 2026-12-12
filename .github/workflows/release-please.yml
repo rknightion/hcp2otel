@@ -1,0 +1,44 @@
+name: Release Please
+
+# Self-contained release-please workflow.
+# Triggered only by explicit workflow_dispatch and gated behind the `release` environment
+# so ordinary merges to main never create tags or publish releases automatically.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type 'release-please' to prepare or tag a release PR"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Prepare or tag release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write # Create release branches, tags, and GitHub Releases when approved
+      pull-requests: write # Open and update the release pull request
+    steps:
+      - name: Verify explicit confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "release-please" ]; then
+            echo "::error::Confirmation input must equal 'release-please'"
+            exit 1
+          fi
+
+      - name: Run release-please
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
