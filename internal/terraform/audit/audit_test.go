@@ -1920,12 +1920,13 @@ func TestAuditStream_OversizedIntervalDrainsInBoundedChunks(t *testing.T) {
 			t.Fatalf("NewCollector: %v", err)
 		}
 
-		// Tick 1: chunk 1 delivers, chunk 2 stalls -> cursor MUST NOT advance!
+		// Tick 1: chunk 1 delivers, chunk 2 stalls -> HighWaterMark MUST remain
+		// withheld (zero) while the cold-start replay boundary token is persisted.
 		if _, err := col.Collect(context.Background()); err == nil {
 			t.Fatal("expected mid-interval sink stall to return error")
 		}
-		if _, ok, err := cpStore.Cursor(col.StreamKey()); err != nil || ok {
-			t.Fatalf("cursor must remain withheld while interval is incomplete: ok=%v err=%v", ok, err)
+		if cur, ok, err := cpStore.Cursor(col.StreamKey()); err != nil || !ok || !cur.HighWaterMark.IsZero() || cur.Token == "" {
+			t.Fatalf("expected persisted replay boundary with withheld HighWaterMark: cur=%+v ok=%v err=%v", cur, ok, err)
 		}
 		if st := partitionStatus(t, snap, col.PartitionKey()); st.Coverage != snapshot.CoverageUnavailable {
 			t.Fatalf("coverage during mid-interval stall = %q, want unavailable", st.Coverage)
@@ -2044,6 +2045,126 @@ func TestAuditStream_OversizedIntervalDrainsInBoundedChunks(t *testing.T) {
 		wantIDs := []string{"aud-po-1", "aud-po-2", "aud-po-3", "aud-po-4", "aud-po-5", "aud-po-6", "aud-po-7", "aud-po-8"}
 		if !slices.Equal(gotIDs, wantIDs) {
 			t.Fatalf("delivered IDs = %v, want %v", gotIDs, wantIDs)
+		}
+	})
+	t.Run("cold_start_stall_reuses_replay_boundary_after_2h_restart", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(t0)
+
+		// Cold-start InitialLookback is 1h (since = 11:00:00Z). Seed 6 events
+		// at 11:10..11:15 so that after a 2-hour outage (clock at 14:00:00Z),
+		// recomputing now - 1h (13:00:00Z) would skip ALL remaining backfill events!
+		var rawEvents []map[string]any
+		var wantIDs []string
+		for i := 6; i >= 1; i-- {
+			ts := time.Date(2026, 12, 12, 11, 9+i, 0, 0, time.UTC)
+			rawEvents = append(rawEvents, makeAuditEvent(fmt.Sprintf("aud-cs-%d", i), ts, "run", fmt.Sprintf("run-cs-%d", i), "apply", "user-1"))
+		}
+		for i := 1; i <= 6; i++ {
+			wantIDs = append(wantIDs, fmt.Sprintf("aud-cs-%d", i))
+		}
+
+		srv := newProgrammableAuditServer(t, rawEvents)
+		cpDir := t.TempDir()
+		cpStore, err := checkpoint.Open(cpDir, &checkpoint.Options{
+			Clock:          clk.Now,
+			MaxOutboxBytes: 1200,
+		})
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+
+		snap, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+		otlpRecv := newLocalLogReceiver(t)
+		stalledAfterFirst := true
+		otlpRecv.SetBehavior(func(call int, _ *collectorlogspb.ExportLogsServiceRequest) logReceiverBehavior {
+			if stalledAfterFirst && call >= 2 {
+				return logReceiverBehavior{httpStatus: http.StatusServiceUnavailable, httpBody: "2h sink outage"}
+			}
+			return logReceiverBehavior{}
+		})
+		logExp := newTestLogExporter(t, otlpRecv.URL(), snap, clk.Now)
+		client := newTestAuditClient(t, srv.URL(), "audit-tok", clk)
+
+		col1, err := audit.NewCollector(audit.Config{
+			OrganizationID:  "org-cold-replay",
+			Client:          client,
+			Checkpoints:     cpStore,
+			Logs:            logExp,
+			Snapshot:        snap,
+			Clock:           clk.Now,
+			InitialLookback: time.Hour,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector #1: %v", err)
+		}
+
+		// Tick 1 at 12:00:00Z: chunk 1 commits + delivers, chunk 2 stalls on 503.
+		if _, err := col1.Collect(context.Background()); err == nil {
+			t.Fatal("expected cold-start chunked backfill to fail when sink stalls")
+		}
+		if err := cpStore.Close(); err != nil {
+			t.Fatalf("close checkpoint store: %v", err)
+		}
+
+		// Simulate 2-hour outage (past 1h InitialLookback) AND process restart.
+		clk.Advance(2 * time.Hour) // now = 14:00:00Z (now - 1h = 13:00:00Z)
+		stalledAfterFirst = false
+
+		cpStore2, err := checkpoint.Open(cpDir, &checkpoint.Options{
+			Clock:          clk.Now,
+			MaxOutboxBytes: 1200,
+		})
+		if err != nil {
+			t.Fatalf("reopen checkpoint store: %v", err)
+		}
+		defer func() { _ = cpStore2.Close() }()
+
+		snap2, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+		logExp2 := newTestLogExporter(t, otlpRecv.URL(), snap2, clk.Now)
+		col2, err := audit.NewCollector(audit.Config{
+			OrganizationID:  "org-cold-replay",
+			Client:          client,
+			Checkpoints:     cpStore2,
+			Logs:            logExp2,
+			Snapshot:        snap2,
+			Clock:           clk.Now,
+			InitialLookback: time.Hour,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector #2: %v", err)
+		}
+
+		// Tick 2 at 14:00:00Z: MUST reuse the original 11:00:00Z replay boundary
+		// instead of recomputing 13:00:00Z, delivering all 6 events with zero skips
+		// and zero duplicates.
+		res2, err := col2.Collect(context.Background())
+		if err != nil {
+			t.Fatalf("Collect #2 after 2h restart failed: %v", err)
+		}
+		wantSince := time.Date(2026, 12, 12, 11, 0, 0, 0, time.UTC)
+		if !res2.Since.Equal(wantSince) {
+			t.Fatalf("recovery since = %v, want original replay boundary %v", res2.Since, wantSince)
+		}
+		if res2.Delivery.Remaining != 0 || res2.OutboxPaused {
+			t.Fatalf("expected clean drain after recovery, got %+v", res2)
+		}
+
+		// Completed cursor must now hold a non-zero HighWaterMark and cleared replay token.
+		cur, ok, err := cpStore2.Cursor(col2.StreamKey())
+		if err != nil || !ok || cur.HighWaterMark.IsZero() || cur.Token != "" {
+			t.Fatalf("completed cursor = (%+v, %v, %v), want non-zero HighWaterMark and empty Token", cur, ok, err)
+		}
+		if st := partitionStatus(t, snap2, col2.PartitionKey()); st.Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("coverage after recovery = %q, want healthy", st.Coverage)
+		}
+
+		var gotIDs []string
+		for _, rec := range otlpRecv.AllRecords() {
+			gotIDs = append(gotIDs, logRecordAttrs(rec)["event.id"])
+		}
+		if !slices.Equal(gotIDs, wantIDs) {
+			t.Fatalf("delivered IDs = %v, want all 6 ordered events %v", gotIDs, wantIDs)
 		}
 	})
 }

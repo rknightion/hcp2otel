@@ -326,11 +326,19 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 		UpdatedAt:          now,
 	}
 
+	var initialBoundary *checkpoint.Cursor
+	if !hasPrevCursor || (prevCursor.HighWaterMark.IsZero() && prevCursor.Token == "") {
+		initialBoundary = &checkpoint.Cursor{
+			Token:     formatReplaySinceToken(since),
+			UpdatedAt: now,
+		}
+	}
+
 	// Phase 4: Atomically commit cursor, dedup IDs, and allowlisted outbox entries.
 	// If an oversized interval exceeds the outbox byte cap while the sink is
 	// healthy, persist and drain bounded durable chunks while withholding final
 	// cursor advancement until the entire interval is durable.
-	cursorCommitted, deliverErr, commitErr := c.commitIntervalLocked(ctx, eventRecords, nextCursor, deliverErr, &result)
+	cursorCommitted, deliverErr, commitErr := c.commitIntervalLocked(ctx, eventRecords, initialBoundary, nextCursor, deliverErr, &result)
 	if cursorCommitted {
 		result.HighWaterMark = newHWM
 	} else if hasPrevCursor {
@@ -394,6 +402,7 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 func (c *Collector) commitIntervalLocked(
 	ctx context.Context,
 	eventRecords []checkpoint.EventRecord,
+	initialBoundary *checkpoint.Cursor,
 	nextCursor checkpoint.Cursor,
 	priorDeliverErr error,
 	result *CollectResult,
@@ -420,6 +429,7 @@ func (c *Collector) commitIntervalLocked(
 	if chunkLimit == len(remaining) && chunkLimit > 1 {
 		chunkLimit = max(1, chunkLimit/2)
 	}
+	boundaryPending := initialBoundary != nil
 
 	for len(remaining) > 0 {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -429,8 +439,11 @@ func (c *Collector) commitIntervalLocked(
 		n := min(len(remaining), chunkLimit)
 		isFinal := n == len(remaining)
 		var cursorPtr *checkpoint.Cursor
-		if isFinal {
+		switch {
+		case isFinal:
 			cursorPtr = &nextCursor
+		case boundaryPending:
+			cursorPtr = initialBoundary
 		}
 
 		res, chunkErr := c.checkpoints.CommitPage(c.streamKey, checkpoint.PageCommit{
@@ -466,6 +479,7 @@ func (c *Collector) commitIntervalLocked(
 			}
 		}
 
+		boundaryPending = false
 		result.EventsApplied += res.AppliedEvents
 		result.EventsDuplicate += res.DuplicateEvents
 		remaining = remaining[n:]
@@ -495,6 +509,24 @@ func mergeDeliverResult(dst *DeliverResult, src DeliverResult) {
 	dst.Remaining = src.Remaining
 }
 
+const replaySinceTokenPrefix = "replay_since:"
+
+func formatReplaySinceToken(since time.Time) string {
+	return replaySinceTokenPrefix + since.UTC().Format(time.RFC3339Nano)
+}
+
+func parseReplaySinceToken(token string) (time.Time, bool) {
+	raw, ok := strings.CutPrefix(token, replaySinceTokenPrefix)
+	if !ok || raw == "" {
+		return time.Time{}, false
+	}
+	ts, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return ts.UTC(), true
+}
+
 func (c *Collector) computeSince(
 	now time.Time,
 	prevCursor checkpoint.Cursor,
@@ -503,6 +535,16 @@ func (c *Collector) computeSince(
 	retentionCutoff := now.Add(-c.retentionWindow).UTC()
 
 	if !hasPrevCursor || prevCursor.HighWaterMark.IsZero() {
+		if hasPrevCursor {
+			if replaySince, ok := parseReplaySinceToken(prevCursor.Token); ok {
+				if replaySince.Before(retentionCutoff) {
+					gap := now.Sub(replaySince).Round(time.Second)
+					detail := fmt.Sprintf("audit retention overrun: interrupted backfill boundary gap %s exceeded %s retention window", gap, c.retentionWindow)
+					return retentionCutoff, true, detail
+				}
+				return replaySince, false, ""
+			}
+		}
 		since = now.Add(-c.initialLookback).UTC()
 		if since.Before(retentionCutoff) {
 			since = retentionCutoff
