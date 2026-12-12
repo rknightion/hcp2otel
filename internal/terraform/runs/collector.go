@@ -31,15 +31,16 @@ const (
 var errStopScan = errors.New("runs: stop pagination")
 
 type activeRunMeta struct {
-	WorkspaceID   string    `json:"workspace_id,omitempty"`
-	ProjectID     string    `json:"project_id,omitempty"`
-	Status        string    `json:"status,omitempty"`
-	Phase         string    `json:"phase,omitempty"`
-	Operation     string    `json:"operation,omitempty"`
-	Source        string    `json:"source,omitempty"`
-	CreatedAt     time.Time `json:"created_at,omitempty"`
-	AbsentCount   int       `json:"absent_count,omitempty"`
-	FirstAbsentAt time.Time `json:"first_absent_at,omitempty"`
+	WorkspaceID            string    `json:"workspace_id,omitempty"`
+	ProjectID              string    `json:"project_id,omitempty"`
+	Status                 string    `json:"status,omitempty"`
+	Phase                  string    `json:"phase,omitempty"`
+	Operation              string    `json:"operation,omitempty"`
+	Source                 string    `json:"source,omitempty"`
+	CreatedAt              time.Time `json:"created_at,omitempty"`
+	AbsentCount            int       `json:"absent_count,omitempty"`
+	FirstAbsentAt          time.Time `json:"first_absent_at,omitempty"`
+	LastReconcileAttemptAt time.Time `json:"last_reconcile_attempt_at,omitempty"`
 }
 
 type scanContinuation struct {
@@ -67,6 +68,7 @@ type orgRuntimeState struct {
 	orgRunsRetryAfter time.Time
 	fallbackCursor    int
 	lastFullCoverage  snapshot.Coverage
+	appliedMetricSeqs map[uint64]struct{}
 }
 
 // Collector incrementally scans HCP Terraform organization runs, reconciles
@@ -308,7 +310,7 @@ func (c *Collector) CollectAt(
 	streamKey := c.streamKey(rc.host, rc.orgID)
 	partKey := c.partitionKey(rc.host, rc.orgID)
 
-	if err := c.drainPendingMetricDeltas(streamKey); err != nil {
+	if err := c.drainPendingMetricDeltas(streamKey, st); err != nil {
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return CollectResult{}, fmt.Errorf("runs: replay pending metric deltas for %q: %w", effectiveName, err)
 	}
@@ -341,6 +343,7 @@ func (c *Collector) CollectAt(
 		observed = make(map[string]RunRecord)
 	}
 	maxCreatedAt := orgScan.maxCreatedAt
+	scanHorizon := orgScan.scanHorizon
 	scanComplete := orgScan.complete
 	partial := orgScan.partial
 	nextCont := orgScan.nextContinuation
@@ -349,6 +352,7 @@ func (c *Collector) CollectAt(
 	if orgScan.denied {
 		usedFallback = true
 		nextCont = nil
+		scanHorizon = collectedAt
 		fb, fbErr := c.scanWorkspaceFallback(ctx, org, rc, st, client, cutoff)
 		if fbErr != nil {
 			// If org-runs is denied and we have no visible workspaces (and no
@@ -397,6 +401,7 @@ func (c *Collector) CollectAt(
 	res, err := c.commitAndPublish(ctx, commitInput{
 		org:              org,
 		rc:               rc,
+		st:               st,
 		streamKey:        streamKey,
 		partKey:          partKey,
 		cursor:           cursor,
@@ -409,6 +414,7 @@ func (c *Collector) CollectAt(
 		advanceCursor:    scanComplete,
 		nextContinuation: nextCont,
 		maxCreatedAt:     maxCreatedAt,
+		scanHorizon:      scanHorizon,
 		observed:         observed,
 		persistedActive:  persistedActive,
 		retainedActive:   recOutcome.retained,
@@ -463,7 +469,7 @@ func (c *Collector) ReconcileRun(
 	streamKey := c.streamKey(rc.host, rc.orgID)
 	partKey := c.partitionKey(rc.host, rc.orgID)
 
-	if err := c.drainPendingMetricDeltas(streamKey); err != nil {
+	if err := c.drainPendingMetricDeltas(streamKey, st); err != nil {
 		return CollectResult{}, fmt.Errorf("runs: replay pending metric deltas for %q: %w", effectiveName, err)
 	}
 
@@ -496,6 +502,7 @@ func (c *Collector) ReconcileRun(
 	res, err := c.commitAndPublish(ctx, commitInput{
 		org:             org,
 		rc:              rc,
+		st:              st,
 		streamKey:       streamKey,
 		partKey:         partKey,
 		cursor:          cursor,
@@ -553,7 +560,7 @@ func (c *Collector) ReconcileWorkspace(
 	streamKey := c.streamKey(rc.host, rc.orgID)
 	partKey := c.partitionKey(rc.host, rc.orgID)
 
-	if err := c.drainPendingMetricDeltas(streamKey); err != nil {
+	if err := c.drainPendingMetricDeltas(streamKey, st); err != nil {
 		return CollectResult{}, fmt.Errorf("runs: replay pending metric deltas for %q: %w", effectiveName, err)
 	}
 
@@ -594,6 +601,7 @@ func (c *Collector) ReconcileWorkspace(
 	res, err := c.commitAndPublish(ctx, commitInput{
 		org:             org,
 		rc:              rc,
+		st:              st,
 		streamKey:       streamKey,
 		partKey:         partKey,
 		cursor:          cursor,
@@ -798,6 +806,7 @@ func (c *Collector) scanCutoff(cursor checkpoint.Cursor, hasCursor bool, collect
 type orgScanOutcome struct {
 	runs             map[string]RunRecord
 	maxCreatedAt     time.Time
+	scanHorizon      time.Time
 	complete         bool
 	partial          bool
 	denied           bool
@@ -894,6 +903,7 @@ func (c *Collector) scanOrganizationRuns(
 			return orgScanOutcome{
 				runs:             runs,
 				maxCreatedAt:     targetHWM,
+				scanHorizon:      targetHWM,
 				complete:         true,
 				partial:          false,
 				nextContinuation: nil,
@@ -1026,12 +1036,17 @@ func (c *Collector) scanOrganizationRuns(
 
 	var nextCont *scanContinuation
 	effectiveMaxCreated := maxCreatedAt
+	scanHorizon := now.UTC()
 	if hasCont {
 		effectiveMaxCreated = activeCont.TargetHighWater.UTC()
+		scanHorizon = activeCont.TargetHighWater.UTC()
 	}
 
 	if hitPageCap && !repeatedFullPage && nextResumePage > 1 {
 		targetHWM := effectiveMaxCreated
+		if scanHorizon.After(targetHWM) {
+			targetHWM = scanHorizon
+		}
 		nextCont = &scanContinuation{
 			WindowCutoff:    cutoff.UTC(),
 			TargetHighWater: targetHWM,
@@ -1046,6 +1061,7 @@ func (c *Collector) scanOrganizationRuns(
 	return orgScanOutcome{
 		runs:             runs,
 		maxCreatedAt:     effectiveMaxCreated,
+		scanHorizon:      scanHorizon,
 		complete:         complete,
 		partial:          partial,
 		nextContinuation: nextCont,
@@ -1292,26 +1308,41 @@ func (c *Collector) reconcilePersistedActiveRuns(
 		return reconcileOutcome{}, nil
 	}
 
-	var missing []checkpoint.ActiveEntity
+	type reconcileCandidate struct {
+		entity checkpoint.ActiveEntity
+		meta   activeRunMeta
+	}
+
+	var missing []reconcileCandidate
 	for _, ent := range persisted {
 		if _, alreadySeen := observed[ent.ID]; alreadySeen {
 			continue
 		}
-		missing = append(missing, ent)
+		missing = append(missing, reconcileCandidate{
+			entity: ent,
+			meta:   decodeActiveRunMeta(ent.Metadata),
+		})
 	}
 	if len(missing) == 0 {
 		return reconcileOutcome{}, nil
 	}
 
-	// Reconcile oldest-checked active runs first if capped.
-	slices.SortFunc(missing, func(a, b checkpoint.ActiveEntity) int {
-		if !a.LastSeen.Equal(b.LastSeen) {
-			if a.LastSeen.Before(b.LastSeen) {
+	// Reconcile least-recently-attempted active runs first so consistently
+	// failing detail reads rotate to the back instead of starving readable runs.
+	slices.SortFunc(missing, func(a, b reconcileCandidate) int {
+		if !a.meta.LastReconcileAttemptAt.Equal(b.meta.LastReconcileAttemptAt) {
+			if a.meta.LastReconcileAttemptAt.Before(b.meta.LastReconcileAttemptAt) {
 				return -1
 			}
 			return 1
 		}
-		return cmp.Compare(a.ID, b.ID)
+		if !a.entity.LastSeen.Equal(b.entity.LastSeen) {
+			if a.entity.LastSeen.Before(b.entity.LastSeen) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.entity.ID, b.entity.ID)
 	})
 
 	var out reconcileOutcome
@@ -1321,17 +1352,18 @@ func (c *Collector) reconcilePersistedActiveRuns(
 		toFetch = missing[:c.maxActiveReconcilePerTick]
 		for _, deferred := range missing[c.maxActiveReconcilePerTick:] {
 			out.retained = append(out.retained, retainedActiveRun{
-				entity: deferred,
-				meta:   decodeActiveRunMeta(deferred.Metadata),
+				entity: deferred.entity,
+				meta:   deferred.meta,
 			})
 		}
 	}
 
-	for _, ent := range toFetch {
+	for _, cand := range toFetch {
 		if ctx.Err() != nil {
 			return reconcileOutcome{}, ctx.Err()
 		}
-		meta := decodeActiveRunMeta(ent.Metadata)
+		ent := cand.entity
+		meta := cand.meta
 		escapedID, err := transport.EscapePathSegment(ent.ID)
 		if err != nil {
 			out.absentDeletes = append(out.absentDeletes, ent.ID)
@@ -1341,8 +1373,13 @@ func (c *Collector) reconcilePersistedActiveRuns(
 		if err == nil {
 			rec, decErr := decodeRunResource(resp.Data, rc.orgID, org.Name, rc.projectByWorkspace, c.norm)
 			if decErr != nil {
+				meta.LastReconcileAttemptAt = now
 				out.partial = true
-				out.retained = append(out.retained, retainedActiveRun{entity: ent, meta: meta})
+				out.retained = append(out.retained, retainedActiveRun{
+					entity:        ent,
+					meta:          meta,
+					metadataDirty: true,
+				})
 				continue
 			}
 			observed[rec.ID] = preferRunRecord(observed[rec.ID], rec)
@@ -1351,6 +1388,7 @@ func (c *Collector) reconcilePersistedActiveRuns(
 		if ctx.Err() != nil {
 			return reconcileOutcome{}, ctx.Err()
 		}
+		meta.LastReconcileAttemptAt = now
 		if transport.IsAbsent(err) {
 			meta.AbsentCount++
 			if meta.FirstAbsentAt.IsZero() {
@@ -1368,9 +1406,14 @@ func (c *Collector) reconcilePersistedActiveRuns(
 			}
 			continue
 		}
-		// 403 denied, 429, or 5xx: preserve active run for retry on next tick.
+		// 403 denied, 429, or 5xx: persist updated attempt timestamp to rotate
+		// behind other active runs while preserving LastSeen intact.
 		out.partial = true
-		out.retained = append(out.retained, retainedActiveRun{entity: ent, meta: meta})
+		out.retained = append(out.retained, retainedActiveRun{
+			entity:        ent,
+			meta:          meta,
+			metadataDirty: true,
+		})
 	}
 
 	return out, nil
@@ -1396,6 +1439,7 @@ func retainOtherActive(persisted []checkpoint.ActiveEntity, observed map[string]
 type commitInput struct {
 	org              config.OrganizationConfig
 	rc               resolvedOrgContext
+	st               *orgRuntimeState
 	streamKey        checkpoint.StreamKey
 	partKey          snapshot.PartitionKey
 	cursor           checkpoint.Cursor
@@ -1408,6 +1452,7 @@ type commitInput struct {
 	advanceCursor    bool
 	nextContinuation *scanContinuation
 	maxCreatedAt     time.Time
+	scanHorizon      time.Time
 	observed         map[string]RunRecord
 	persistedActive  []checkpoint.ActiveEntity
 	retainedActive   []retainedActiveRun
@@ -1439,7 +1484,7 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 			pageCommit.ActiveUpserts = append(pageCommit.ActiveUpserts, checkpoint.ActiveEntity{
 				ID:        r.entity.ID,
 				FirstSeen: r.entity.FirstSeen,
-				LastSeen:  in.collectedAt,
+				LastSeen:  r.entity.LastSeen,
 				Metadata:  rawMeta,
 			})
 		}
@@ -1536,13 +1581,14 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 
 		// Non-terminal (active) run: persist independently of creation watermark.
 		meta := activeRunMeta{
-			WorkspaceID: rec.WorkspaceID,
-			ProjectID:   rec.ProjectID,
-			Status:      rec.Status,
-			Phase:       rec.ActivePhase,
-			Operation:   rec.Operation,
-			Source:      rec.Source,
-			CreatedAt:   rec.CreatedAt,
+			WorkspaceID:            rec.WorkspaceID,
+			ProjectID:              rec.ProjectID,
+			Status:                 rec.Status,
+			Phase:                  rec.ActivePhase,
+			Operation:              rec.Operation,
+			Source:                 rec.Source,
+			CreatedAt:              rec.CreatedAt,
+			LastReconcileAttemptAt: in.collectedAt,
 		}
 		rawMeta, err := encodeActiveRunMeta(meta)
 		if err != nil {
@@ -1593,7 +1639,11 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 	nextHWM := in.cursor.HighWaterMark
 	switch {
 	case in.advanceCursor:
-		nextHWM = computeNextHighWaterMark(in.cursor.HighWaterMark, in.maxCreatedAt, in.cutoff, c.overlap, in.collectedAt)
+		horizon := in.scanHorizon
+		if horizon.IsZero() {
+			horizon = in.collectedAt
+		}
+		nextHWM = computeNextHighWaterMark(in.cursor.HighWaterMark, in.maxCreatedAt, in.cutoff, c.overlap, horizon)
 		pageCommit.Cursor = &checkpoint.Cursor{
 			HighWaterMark: nextHWM,
 			Token:         "",
@@ -1672,7 +1722,7 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 
 	// Apply and acknowledge all pending completed-run metric deltas (including
 	// any newly committed ones) ONLY after the checkpoint commit succeeded.
-	if err := c.drainPendingMetricDeltas(in.streamKey); err != nil {
+	if err := c.drainPendingMetricDeltas(in.streamKey, in.st); err != nil {
 		c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
 		return CollectResult{}, fmt.Errorf("runs: apply completed deltas for %q: %w", in.org.EffectiveName(), err)
 	}
@@ -1922,25 +1972,28 @@ func computeNextHighWaterMark(
 	maxCreatedAt time.Time,
 	cutoff time.Time,
 	overlap time.Duration,
-	collectedAt time.Time,
+	scanHorizon time.Time,
 ) time.Time {
 	next := existingHWM.UTC()
 	if !maxCreatedAt.IsZero() && maxCreatedAt.UTC().After(next) {
 		next = maxCreatedAt.UTC()
 	}
+	// Advance smoothly through the completed scan horizon (collectedAt on a
+	// normal scan, or TargetHighWater on deep-scan completion) so quiet orgs
+	// advance their scan window well before 24h dedup retention expires.
+	if !scanHorizon.IsZero() && scanHorizon.UTC().After(next) {
+		next = scanHorizon.UTC()
+	}
 	// Never let the next tick's cutoff (next - overlap) drift backwards before
-	// this scan's cutoff (e.g. when a quiet org only contains older runs).
+	// this scan's cutoff.
 	if !cutoff.IsZero() {
 		floor := cutoff.UTC().Add(overlap)
-		if floor.After(collectedAt.UTC()) {
-			floor = collectedAt.UTC()
+		if !scanHorizon.IsZero() && floor.After(scanHorizon.UTC()) {
+			floor = scanHorizon.UTC()
 		}
 		if next.IsZero() || floor.After(next) {
 			next = floor
 		}
-	}
-	if next.IsZero() {
-		next = collectedAt.UTC()
 	}
 	return next
 }
@@ -2105,34 +2158,54 @@ func validateCollectInputs(org config.OrganizationConfig, client *transport.Clie
 	return nil
 }
 
-func (c *Collector) drainPendingMetricDeltas(streamKey checkpoint.StreamKey) error {
+func (c *Collector) drainPendingMetricDeltas(streamKey checkpoint.StreamKey, st *orgRuntimeState) error {
 	records, err := c.checkpoints.PeekOutbox(streamKey, 0)
 	if err != nil {
 		return fmt.Errorf("peek outbox: %w", err)
 	}
-	var deltaSeqs []uint64
-	var allObs []telemetry.Observation
+	var ackSeqs []uint64
+	var newlyAppliedSeqs []uint64
+	var toApplyObs []telemetry.Observation
 	for _, rec := range records {
 		if rec.Payload.Kind != OutboxKindRunMetricDelta {
 			continue
+		}
+		ackSeqs = append(ackSeqs, rec.Seq)
+		if st != nil && st.appliedMetricSeqs != nil {
+			if _, alreadyApplied := st.appliedMetricSeqs[rec.Seq]; alreadyApplied {
+				continue
+			}
 		}
 		obs, decErr := decodePendingMetricDeltas(rec.Payload.Body)
 		if decErr != nil {
 			return fmt.Errorf("decode metric delta seq %d: %w", rec.Seq, decErr)
 		}
-		deltaSeqs = append(deltaSeqs, rec.Seq)
-		allObs = append(allObs, obs...)
+		newlyAppliedSeqs = append(newlyAppliedSeqs, rec.Seq)
+		toApplyObs = append(toApplyObs, obs...)
 	}
-	if len(deltaSeqs) == 0 {
+	if len(ackSeqs) == 0 {
 		return nil
 	}
-	if len(allObs) > 0 {
-		if err := c.writer.ApplyDeltas(allObs...); err != nil {
+	if len(toApplyObs) > 0 {
+		if err := c.writer.ApplyDeltas(toApplyObs...); err != nil {
 			return err
 		}
 	}
-	if _, err := c.checkpoints.AckOutbox(streamKey, deltaSeqs); err != nil {
+	if st != nil && len(newlyAppliedSeqs) > 0 {
+		if st.appliedMetricSeqs == nil {
+			st.appliedMetricSeqs = make(map[uint64]struct{}, len(newlyAppliedSeqs))
+		}
+		for _, seq := range newlyAppliedSeqs {
+			st.appliedMetricSeqs[seq] = struct{}{}
+		}
+	}
+	if _, err := c.checkpoints.AckOutbox(streamKey, ackSeqs); err != nil {
 		return fmt.Errorf("ack metric deltas: %w", err)
+	}
+	if st != nil && st.appliedMetricSeqs != nil {
+		for _, seq := range ackSeqs {
+			delete(st.appliedMetricSeqs, seq)
+		}
 	}
 	return nil
 }

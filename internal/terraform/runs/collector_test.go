@@ -237,6 +237,7 @@ type dynamicRunServer struct {
 	byID              map[string]syntheticRunSpec
 	wsRuns            map[string][]syntheticRunSpec
 	absentIDs         map[string]bool
+	runDetailStatus   map[string]int
 	orgRunsStatusCode int
 	defaultPageSize   int
 	onOrgPage         func(page int, reqCount int)
@@ -250,6 +251,7 @@ func newDynamicRunServer() *dynamicRunServer {
 		byID:            make(map[string]syntheticRunSpec),
 		wsRuns:          make(map[string][]syntheticRunSpec),
 		absentIDs:       make(map[string]bool),
+		runDetailStatus: make(map[string]int),
 		defaultPageSize: 20,
 		runDetailCalls:  make(map[string]int),
 		wsListCalls:     make(map[string]int),
@@ -271,6 +273,16 @@ func (d *dynamicRunServer) putRunDetail(r syntheticRunSpec) {
 	defer d.mu.Unlock()
 	d.byID[r.ID] = r
 	delete(d.absentIDs, r.ID)
+}
+
+func (d *dynamicRunServer) setRunDetailStatus(id string, code int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if code == 0 {
+		delete(d.runDetailStatus, id)
+	} else {
+		d.runDetailStatus[id] = code
+	}
 }
 
 func (d *dynamicRunServer) markRunAbsent(id string) {
@@ -336,9 +348,15 @@ func (d *dynamicRunServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		runID := strings.TrimPrefix(path, "/api/v2/runs/")
 		d.mu.Lock()
 		d.runDetailCalls[runID]++
+		statusCode := d.runDetailStatus[runID]
 		absent := d.absentIDs[runID]
 		spec, ok := d.byID[runID]
 		d.mu.Unlock()
+		if statusCode != 0 {
+			w.WriteHeader(statusCode)
+			_, _ = w.Write([]byte(`{"errors":[{"status":"` + strconv.Itoa(statusCode) + `","title":"Injected Detail Error"}]}`))
+			return
+		}
 		if absent || !ok {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"errors":[{"status":"404","title":"Not Found","detail":"run not found"}]}`))
@@ -2310,7 +2328,7 @@ func TestDeepScanContinuationAcrossTicksAndMidBackfillArrivals(t *testing.T) {
 			if res.Coverage != snapshot.CoverageHealthy {
 				t.Fatalf("backfill completion tick %d coverage = %q, want healthy", tick, res.Coverage)
 			}
-			wantTargetHWM := start.Add(-5 * time.Minute) // run-10 (11:55Z)
+			wantTargetHWM := start // tick 1 scan horizon (12:00Z)
 			if !cur.HighWaterMark.Equal(wantTargetHWM) {
 				t.Fatalf("backfill completion HWM = %v, want fixed TargetHighWater %v", cur.HighWaterMark, wantTargetHWM)
 			}
@@ -2323,10 +2341,11 @@ func TestDeepScanContinuationAcrossTicksAndMidBackfillArrivals(t *testing.T) {
 		t.Fatal("deep-scan continuation did not complete within 10 ticks")
 	}
 
-	// Follow-up sweep from HWM 11:55Z (cutoff 11:50Z): page 1+2 holds [run-13, run-12, run-11, run-10(11:55Z)],
-	// so tick A discovers run-11 and saves resume_page=3; tick B reads page 3 ([run-09(11:50Z), run-08(11:45Z)<11:50Z]),
-	// early-terminates, clears Token, and advances HWM to 12:24Z with zero double-counting!
+	// Follow-up sweep from HWM 12:00Z (cutoff 11:55Z): page 1+2 holds [run-13, run-12, run-11, run-10(11:55Z)],
+	// so tick A discovers run-11 and saves resume_page=3 with TargetHighWater=tickA; tick B reads page 3
+	// ([run-09(11:50Z)<11:55Z, run-08(11:45Z)]), early-terminates, clears Token, and advances HWM to tickA!
 	clk.Advance(1 * time.Minute)
+	follow1At := clk.Now()
 	resFollow1, err := coll.Collect(ctx, org, client)
 	if err != nil {
 		t.Fatalf("Collect follow-up tick 1: %v", err)
@@ -2346,8 +2365,8 @@ func TestDeepScanContinuationAcrossTicksAndMidBackfillArrivals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Cursor final: %v", err)
 	}
-	if curFinal.Token != "" || !curFinal.HighWaterMark.Equal(start.Add(24*time.Minute)) {
-		t.Fatalf("unexpected final cursor after follow-up: %+v", curFinal)
+	if curFinal.Token != "" || !curFinal.HighWaterMark.Equal(follow1At) {
+		t.Fatalf("unexpected final cursor after follow-up: %+v (want HWM=%v)", curFinal, follow1At)
 	}
 
 	// Verify ALL 13 runs (run-01..run-13) were counted ONCE and duration count == 13.
@@ -2703,4 +2722,321 @@ func TestResolveImmutableOrgIDBeforeCheckpointing(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Test 13 (Repair Round 2 Finding 1): If ApplyDeltas succeeds but AckOutbox
+// fails before committing, the subsequent retry skips re-applying already-
+// applied metric deltas and retries only AckOutbox so counters and histograms
+// are never double-counted.
+func TestMetricDeltaReplayIdempotentAcrossAckOutboxFailure(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	dyn := newDynamicRunServer()
+
+	dyn.setOrgRuns([]syntheticRunSpec{
+		{
+			ID:          "run-ack-fail-01",
+			WorkspaceID: "ws-1",
+			Status:      "applied",
+			Source:      "tfe-api",
+			CreatedAt:   "2026-12-12T11:50:00Z",
+			UpdatedAt:   "2026-12-12T11:52:00Z",
+			StatusTimestamps: map[string]string{
+				"plan-queued-at": "2026-12-12T11:50:05Z",
+				"planning-at":    "2026-12-12T11:50:20Z", // queue = 15s
+				"planned-at":     "2026-12-12T11:51:00Z", // plan = 40s
+				"applying-at":    "2026-12-12T11:51:10Z",
+				"applied-at":     "2026-12-12T11:52:00Z", // apply = 50s, total = 120s
+			},
+		},
+	})
+	ts := httptest.NewServer(dyn)
+	defer ts.Close()
+
+	// Fault hook: allow CommitPage (call #1), fail AckOutbox (call #2), then allow subsequent commits.
+	var commitCount atomic.Int32
+	cpStore := openTestCheckpointStore(t, t.TempDir(), clk, &checkpoint.Options{
+		FaultHooks: &checkpoint.FaultHooks{
+			BeforeCommit: func() error {
+				if commitCount.Add(1) == 2 {
+					return errors.New("injected AckOutbox commit failure")
+				}
+				return nil
+			},
+		},
+	})
+	defer func() { _ = cpStore.Close() }()
+
+	snapStore, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	inv := buildTestInventory(t, "example-org", "org-example-01", mustURLHost(t, ts.URL), map[string]string{
+		"ws-1": "prj-alpha",
+	}, 100)
+
+	coll, err := runs.NewCollector(runs.Config{
+		Writer:      snapStore,
+		Checkpoints: cpStore,
+		Inventory:   newStaticInventoryProvider(inv),
+		Clock:       clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "example-org", ID: "org-example-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	streamKey := runs.StreamKey(mustURLHost(t, ts.URL), "org-example-01")
+	ctx := context.Background()
+
+	// Tick 1: CommitPage succeeds, ApplyDeltas succeeds, then AckOutbox fails!
+	if _, err := coll.Collect(ctx, org, client); err == nil {
+		t.Fatal("expected Collect tick 1 to fail on injected AckOutbox error")
+	}
+
+	// Verify observations are ALREADY in snapStore and the metric delta is STILL pending in outbox.
+	rv1 := snapStore.ReadAt(start)
+	attrs := map[string]string{telemetry.AttrOutcome: "applied", telemetry.AttrOperation: "plan_apply"}
+	if cp, ok := findCounter(rv1.Counters, telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-example-01", "", "", attrs); !ok || cp.Observation.Value != 1 {
+		t.Fatalf("after ApplyDeltas+AckFail, expected org counter = 1, got ok=%v val=%v", ok, cp.Observation.Value)
+	}
+	outbox1, err := cpStore.PeekOutbox(streamKey, 0)
+	if err != nil {
+		t.Fatalf("PeekOutbox after ack failure: %v", err)
+	}
+	pendingDeltas := 0
+	for _, rec := range outbox1 {
+		if rec.Payload.Kind == runs.OutboxKindRunMetricDelta {
+			pendingDeltas++
+		}
+	}
+	if pendingDeltas != 1 {
+		t.Fatalf("expected 1 unacked OutboxKindRunMetricDelta remaining after ack failure, got %d", pendingDeltas)
+	}
+
+	// Tick 2: retries ONLY AckOutbox without re-applying deltas -> counts stay EXACTLY 1!
+	clk.Advance(1 * time.Minute)
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("Collect tick 2 retry: %v", err)
+	}
+
+	rv2 := snapStore.ReadAt(clk.Now())
+	if cp, ok := findCounter(rv2.Counters, telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-example-01", "", "", attrs); !ok || cp.Observation.Value != 1 {
+		t.Fatalf("org counter double-counted after AckOutbox retry: ok=%v val=%v, want 1", ok, cp.Observation.Value)
+	}
+	if cp, ok := findCounter(rv2.Counters, telemetry.MetricRunCompleted, telemetry.ScopeWorkspace, "org-example-01", "prj-alpha", "ws-1", attrs); !ok || cp.Observation.Value != 1 {
+		t.Fatalf("workspace counter double-counted after AckOutbox retry: ok=%v val=%v, want 1", ok, cp.Observation.Value)
+	}
+	for phase, want := range map[string]float64{"queue": 15, "plan": 40, "apply": 50, "total": 120} {
+		hp, ok := findHistogram(rv2.Histograms, telemetry.MetricRunDuration, "org-example-01", phase, "applied")
+		if !ok || hp.Observation.Histogram.Count != 1 {
+			t.Fatalf("duration %s double-counted after AckOutbox retry: ok=%v hp=%+v", phase, ok, hp)
+		}
+		assertFloatNear(t, phase, hp.Observation.Histogram.Sum, want)
+	}
+
+	// Verify metric delta is now acknowledged and transition log remains untouched.
+	outbox2, err := cpStore.PeekOutbox(streamKey, 0)
+	if err != nil {
+		t.Fatalf("PeekOutbox after retry: %v", err)
+	}
+	if len(outbox2) != 1 || outbox2[0].Payload.Kind != runs.OutboxKindRunTransition {
+		t.Fatalf("expected only untouched transition log remaining after AckOutbox retry, got %+v", outbox2)
+	}
+}
+
+// Test 14 (Repair Round 2 Finding 2): On a quiet organization with no new runs,
+// completed scans advance HighWaterMark through collectedAt so old terminal
+// runs leave the scan window long before 24-hour deduplication retention
+// prunes their keys.
+func TestQuietOrgAdvancesHighWaterMarkPastDedupRetention(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	dyn := newDynamicRunServer()
+
+	oldRun := syntheticRunSpec{
+		ID:          "run-quiet-01",
+		WorkspaceID: "ws-1",
+		Status:      "applied",
+		Source:      "tfe-api",
+		CreatedAt:   "2026-12-12T11:55:00Z",
+		UpdatedAt:   "2026-12-12T11:56:00Z",
+		StatusTimestamps: map[string]string{
+			"plan-queued-at": "2026-12-12T11:55:05Z",
+			"planning-at":    "2026-12-12T11:55:15Z",
+			"planned-at":     "2026-12-12T11:55:35Z",
+			"applying-at":    "2026-12-12T11:55:40Z",
+			"applied-at":     "2026-12-12T11:56:00Z",
+		},
+	}
+	dyn.setOrgRuns([]syntheticRunSpec{oldRun})
+
+	ts := httptest.NewServer(dyn)
+	defer ts.Close()
+
+	snapStore, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	cpStore := openTestCheckpointStore(t, t.TempDir(), clk, nil) // default 24h dedup retention
+	defer func() { _ = cpStore.Close() }()
+
+	coll, err := runs.NewCollector(runs.Config{
+		Writer:      snapStore,
+		Checkpoints: cpStore,
+		Clock:       clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "example-org", ID: "org-example-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	streamKey := runs.StreamKey(mustURLHost(t, ts.URL), "org-example-01")
+	ctx := context.Background()
+
+	// Tick 1 at T0 (12:00Z): counts run-quiet-01 once and advances HWM to 12:00Z.
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("Collect T0: %v", err)
+	}
+
+	// Quiet polls over 26 hours (> 24h DefaultDedupRetention) with no new runs:
+	// HWM must keep advancing and pruning must eventually expire the old dedup key
+	// WITHOUT causing run-quiet-01 to be re-counted!
+	for _, step := range []time.Duration{6 * time.Hour, 10 * time.Hour, 10 * time.Hour} {
+		clk.Advance(step)
+		if _, err := coll.Collect(ctx, org, client); err != nil {
+			t.Fatalf("Collect quiet step +%v: %v", step, err)
+		}
+	}
+
+	// Confirm the 24h dedup key for run-quiet-01 HAS actually been pruned by checkpoint.Store!
+	hasOldDedup, err := cpStore.HasDedup(streamKey, "run:run-quiet-01:terminal")
+	if err != nil {
+		t.Fatalf("HasDedup: %v", err)
+	}
+	if hasOldDedup {
+		t.Fatal("expected run-quiet-01 terminal dedup key to have been pruned after >24h")
+	}
+
+	// Poll again after dedup pruning while the upstream still returns run-quiet-01 on page 1.
+	clk.Advance(1 * time.Minute)
+	resAfterPrune, err := coll.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("Collect after dedup prune: %v", err)
+	}
+	if len(resAfterPrune.CompletedEvents) != 0 {
+		t.Fatalf("old run-quiet-01 was re-counted after 24h dedup pruning: %+v", resAfterPrune.CompletedEvents)
+	}
+
+	rv := snapStore.ReadAt(clk.Now())
+	cp, ok := findCounter(rv.Counters, telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-example-01", "", "", map[string]string{
+		telemetry.AttrOutcome: "applied", telemetry.AttrOperation: "plan_apply",
+	})
+	if !ok || cp.Observation.Value != 1 {
+		t.Fatalf("expected run-quiet-01 counter = 1 after >26h quiet polling, got ok=%v val=%v", ok, cp.Observation.Value)
+	}
+	hp, ok := findHistogram(rv.Histograms, telemetry.MetricRunDuration, "org-example-01", "total", "applied")
+	if !ok || hp.Observation.Histogram.Count != 1 {
+		t.Fatalf("expected run-quiet-01 duration count = 1 after >26h quiet polling, got ok=%v hp=%+v", ok, hp)
+	}
+}
+
+// Test 15 (Repair Round 2 Finding 3): Consistently failing active-run detail
+// reads update last_reconcile_attempt_at and rotate behind other active runs
+// under MaxActiveReconcilePerTick while preserving LastSeen.
+func TestActiveRunReconciliationRotatesPastFailingDetailReads(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	dyn := newDynamicRunServer()
+
+	// Tick 0: two active runs discovered on org list.
+	dyn.setOrgRuns([]syntheticRunSpec{
+		{ID: "run-fail-a", WorkspaceID: "ws-1", Status: "planning", CreatedAt: "2026-12-12T11:55:00Z"},
+		{ID: "run-ok-b", WorkspaceID: "ws-2", Status: "planning", CreatedAt: "2026-12-12T11:54:00Z"},
+	})
+	ts := httptest.NewServer(dyn)
+	defer ts.Close()
+
+	snapStore, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	cpStore := openTestCheckpointStore(t, t.TempDir(), clk, nil)
+	defer func() { _ = cpStore.Close() }()
+
+	coll, err := runs.NewCollector(runs.Config{
+		Writer:                    snapStore,
+		Checkpoints:               cpStore,
+		MaxActiveReconcilePerTick: 1, // strictly 1 direct reconciliation per tick!
+		Clock:                     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "example-org", ID: "org-example-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	streamKey := runs.StreamKey(mustURLHost(t, ts.URL), "org-example-01")
+	ctx := context.Background()
+
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("Collect tick 0: %v", err)
+	}
+
+	// Both runs drop off org list. run-fail-a consistently returns 500; run-ok-b transitions to applied.
+	dyn.setOrgRuns([]syntheticRunSpec{})
+	dyn.setRunDetailStatus("run-fail-a", http.StatusInternalServerError)
+	dyn.putRunDetail(syntheticRunSpec{
+		ID:          "run-ok-b",
+		WorkspaceID: "ws-2",
+		Status:      "applied",
+		Source:      "tfe-api",
+		CreatedAt:   "2026-12-12T11:54:00Z",
+		UpdatedAt:   "2026-12-12T12:00:30Z",
+		StatusTimestamps: map[string]string{
+			"plan-queued-at": "2026-12-12T11:54:05Z",
+			"planning-at":    "2026-12-12T11:54:15Z",
+			"planned-at":     "2026-12-12T11:55:00Z",
+			"applying-at":    "2026-12-12T11:59:30Z",
+			"applied-at":     "2026-12-12T12:00:30Z",
+		},
+	})
+
+	// Tick 1: tries run-fail-a (500) and records its attempt timestamp without mutating LastSeen.
+	clk.Advance(1 * time.Minute)
+	res1, err := coll.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 1: %v", err)
+	}
+	if res1.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("tick 1 coverage = %q, want partial", res1.Coverage)
+	}
+	if dyn.runDetailCalls["run-fail-a"] != 1 || dyn.runDetailCalls["run-ok-b"] != 0 {
+		t.Fatalf("tick 1 expected 1 call to run-fail-a and 0 to run-ok-b, got %+v", dyn.runDetailCalls)
+	}
+	activeAfter1, err := cpStore.ActiveEntities(streamKey)
+	if err != nil {
+		t.Fatalf("ActiveEntities after tick 1: %v", err)
+	}
+	for _, ent := range activeAfter1 {
+		if ent.ID == "run-fail-a" && !ent.LastSeen.Equal(start) {
+			t.Fatalf("failed reconcile must preserve LastSeen=%v, got %v", start, ent.LastSeen)
+		}
+	}
+
+	// Tick 2: run-fail-a rotates behind run-ok-b -> run-ok-b is reconciled and completed!
+	clk.Advance(1 * time.Minute)
+	res2, err := coll.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 2: %v", err)
+	}
+	if dyn.runDetailCalls["run-ok-b"] != 1 {
+		t.Fatalf("tick 2 failed to rotate to run-ok-b: detail calls = %+v", dyn.runDetailCalls)
+	}
+	if len(res2.CompletedEvents) != 1 || res2.CompletedEvents[0].Run.ID != "run-ok-b" {
+		t.Fatalf("tick 2 expected run-ok-b completion, got %+v", res2.CompletedEvents)
+	}
+	if len(res2.ActiveRuns) != 1 || res2.ActiveRuns[0].ID != "run-fail-a" {
+		t.Fatalf("tick 2 expected only run-fail-a still active, got %+v", res2.ActiveRuns)
+	}
+
+	rv2 := snapStore.ReadAt(clk.Now())
+	if cp, ok := findCounter(rv2.Counters, telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-example-01", "", "", map[string]string{
+		telemetry.AttrOutcome: "applied", telemetry.AttrOperation: "plan_apply",
+	}); !ok || cp.Observation.Value != 1 {
+		t.Fatalf("expected run-ok-b applied counter = 1, got ok=%v val=%v", ok, cp.Observation.Value)
+	}
 }
