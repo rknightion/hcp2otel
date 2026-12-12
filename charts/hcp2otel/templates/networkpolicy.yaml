@@ -1,0 +1,66 @@
+{{- if .Values.networkPolicy.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "hcp2otel.fullname" . }}
+  labels:
+    {{- include "hcp2otel.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "hcp2otel.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ include "hcp2otel.adminPort" . }}
+      {{- if .Values.networkPolicy.adminFrom }}
+      from:
+        {{- toYaml .Values.networkPolicy.adminFrom | nindent 8 }}
+      {{- else }}
+      from:
+        - podSelector: {}
+      {{- end }}
+    {{- if .Values.prometheus.enabled }}
+    - ports:
+        - protocol: TCP
+          port: {{ include "hcp2otel.prometheusPort" . }}
+      {{- if .Values.networkPolicy.metricsFrom }}
+      from:
+        {{- toYaml .Values.networkPolicy.metricsFrom | nindent 8 }}
+      {{- else }}
+      from:
+        - podSelector: {}
+      {{- end }}
+    {{- end }}
+    {{- if .Values.webhook.enabled }}
+    - ports:
+        - protocol: TCP
+          port: {{ include "hcp2otel.webhookPort" . }}
+      {{- if .Values.networkPolicy.webhookFrom }}
+      from:
+        {{- toYaml .Values.networkPolicy.webhookFrom | nindent 8 }}
+      {{- else }}
+      from:
+        - podSelector: {}
+      {{- end }}
+    {{- end }}
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- if .Values.networkPolicy.allowExternalEgress }}
+    - ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+    {{- if and .Values.otlp.enabled .Values.networkPolicy.otlpPort }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.networkPolicy.otlpPort }}
+    {{- end }}
+{{- end -}}

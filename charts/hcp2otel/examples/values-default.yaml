@@ -1,0 +1,58 @@
+# Synthetic OTLP-only default profile for hcp2otel.
+# Pre-create the referenced Kubernetes Secret before installing:
+#   kubectl create secret generic hcp2otel-secrets \
+#     --from-literal=terraform_example_token=replace-with-example-token
+
+replicaCount: 1
+
+strategy:
+  type: Recreate
+
+persistence:
+  enabled: true
+  accessModes:
+    - ReadWriteOnce
+  size: 1Gi
+
+existingSecret:
+  name: hcp2otel-secrets
+  defaultMode: 0400
+  mountPath: /run/secrets/hcp2otel
+  items:
+    - key: terraform_example_token
+      path: terraform_example_token
+
+terraform:
+  api_url: https://app.terraform.io
+  organizations:
+    - name: example
+      principal: shared-reader
+      token_file: /run/secrets/hcp2otel/terraform_example_token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+
+otlp:
+  enabled: true
+  endpoint: https://collector.example:4318
+  protocol: http/protobuf
+  timeout: 10s
+  compression: none
+
+prometheus:
+  enabled: false
+  listen: 0.0.0.0:9464
+  path: /metrics
+
+serviceMonitor:
+  enabled: false
+
+webhook:
+  enabled: false
+  listen: 0.0.0.0:8081
+  service:
+    port: 8081
+  ingress:
+    enabled: false
