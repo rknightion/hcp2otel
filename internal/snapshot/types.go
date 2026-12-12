@@ -25,6 +25,7 @@ var (
 	ErrDuplicateSeries        = errors.New("duplicate metric series")
 	ErrReservedInstrument     = errors.New("reserved exporter freshness instrument")
 	ErrScopeMismatch          = errors.New("observation scope or organization does not match partition")
+	ErrIncompatibleBuckets    = errors.New("incompatible histogram bucket boundaries")
 )
 
 // Coverage describes the visibility and freshness state of a collector partition.

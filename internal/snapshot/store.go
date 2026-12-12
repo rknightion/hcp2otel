@@ -496,11 +496,16 @@ func (s *Store) SeedCounter(obs telemetry.Observation, startTime time.Time) erro
 
 // SeedHistogram sets a cumulative histogram series to an exact restored value
 // and start time (typically from persisted checkpoint state on startup) without
-// double-counting. If startTime is zero, the store's StartedAt is used.
-func (s *Store) SeedHistogram(obs telemetry.Observation, startTime time.Time) error {
+// double-counting. The persisted bucket boundaries must exactly match the
+// catalogue instrument's bounds or ErrIncompatibleBuckets is returned. If
+// startTime is zero, the store's StartedAt is used.
+func (s *Store) SeedHistogram(obs telemetry.Observation, buckets []float64, startTime time.Time) error {
 	now := s.now()
-	prepared, buckets, sk, err := s.prepareHistogramObservation(obs, now)
+	prepared, expectedBuckets, sk, err := s.prepareHistogramObservation(obs, now)
 	if err != nil {
+		return err
+	}
+	if err := validateHistogramBounds(prepared.Instrument, buckets, expectedBuckets); err != nil {
 		return err
 	}
 	st := startTime.UTC()
@@ -513,7 +518,7 @@ func (s *Store) SeedHistogram(obs telemetry.Observation, startTime time.Time) er
 
 	s.histograms[sk] = &histogramRecord{
 		obs:       prepared,
-		buckets:   buckets,
+		buckets:   expectedBuckets,
 		startTime: st,
 		updatedAt: prepared.ObservedAt,
 	}
@@ -606,6 +611,9 @@ func (s *Store) RestoreState(state CumulativeState) error {
 		if err != nil {
 			return fmt.Errorf("histogram[%d]: %w", i, err)
 		}
+		if err := validateHistogramBounds(obs.Instrument, hp.Buckets, buckets); err != nil {
+			return fmt.Errorf("histogram[%d]: %w", i, err)
+		}
 		if _, dup := nextHistograms[sk]; dup {
 			return fmt.Errorf("histogram[%d]: %w: instrument %q", i, ErrDuplicateSeries, obs.Instrument)
 		}
@@ -662,6 +670,16 @@ func (s *Store) prepareHistogramObservation(raw telemetry.Observation, fallbackT
 		return telemetry.Observation{}, nil, "", fmt.Errorf("%w: instrument %q is %s, want histogram", ErrInvalidObservationKind, obs.Instrument, inst.Kind)
 	}
 	return obs, inst.Buckets, seriesKey(obs), nil
+}
+
+func validateHistogramBounds(instrument string, persisted, expected []float64) error {
+	if len(persisted) == 0 {
+		return fmt.Errorf("%w: missing persisted bucket bounds for %q (want %v)", ErrIncompatibleBuckets, instrument, expected)
+	}
+	if !slices.Equal(persisted, expected) {
+		return fmt.Errorf("%w: persisted bucket bounds %v do not match catalogue bounds %v for %q", ErrIncompatibleBuckets, persisted, expected, instrument)
+	}
+	return nil
 }
 
 func (s *Store) addCounterLocked(sk string, delta telemetry.Observation) {

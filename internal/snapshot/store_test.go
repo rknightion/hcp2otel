@@ -1060,6 +1060,7 @@ func TestCounterAndHistogramRestartResetsAndRestore(t *testing.T) {
 	}
 	if err := warmStore.SeedHistogram(
 		telemetry.NewHistogram(telemetry.MetricRunDuration, telemetry.ScopeOrganization, "org-1", hvSeed, histBase.Attributes...),
+		telemetry.DefaultRunDurationBuckets,
 		t1,
 	); err != nil {
 		t.Fatalf("SeedHistogram: %v", err)
@@ -1102,6 +1103,137 @@ func TestCounterAndHistogramRestartResetsAndRestore(t *testing.T) {
 	afterBad := warmStore.Read()
 	if afterBad.Counters[0].Observation.Value != 5 {
 		t.Fatalf("failed RestoreState corrupted counter: got %v, want 5", afterBad.Counters[0].Observation.Value)
+	}
+}
+
+func TestRestoreStateRejectsIncompatibleHistogramBuckets(t *testing.T) {
+	t0 := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	clk := newFakeClock(t0)
+
+	// Case 1: Custom histogram whose single bucket bound changes from [10] to [1]
+	// while keeping the exact same bucket count (len(BucketCounts) == 2).
+	makeCustomCat := func(bounds []float64) *telemetry.Catalogue {
+		t.Helper()
+		cat, err := telemetry.NewCatalogue(
+			telemetry.Instrument{
+				Name:          "hcp.synthetic.event.count",
+				Description:   "Synthetic counter for restore atomicity check.",
+				Kind:          telemetry.KindCounter,
+				Unit:          "{event}",
+				AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization},
+				Collector:     "runs",
+				Default:       telemetry.DefaultEnabled,
+				Availability:  "Synthetic.",
+				Sensitivity:   telemetry.SensitivityLow,
+			},
+			telemetry.Instrument{
+				Name:          "hcp.synthetic.event.duration",
+				Description:   "Synthetic histogram for bucket-bounds drift check.",
+				Kind:          telemetry.KindHistogram,
+				Unit:          "s",
+				AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization},
+				Buckets:       bounds,
+				Collector:     "runs",
+				Default:       telemetry.DefaultEnabled,
+				Availability:  "Synthetic.",
+				Sensitivity:   telemetry.SensitivityLow,
+			},
+		)
+		if err != nil {
+			t.Fatalf("NewCatalogue(%v): %v", bounds, err)
+		}
+		return cat
+	}
+
+	oldStore, err := snapshot.NewStore(snapshot.WithCatalogue(makeCustomCat([]float64{10})), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore old: %v", err)
+	}
+	histBase := telemetry.Observation{
+		Instrument:     "hcp.synthetic.event.duration",
+		Scope:          telemetry.ScopeOrganization,
+		OrganizationID: "org-1",
+	}
+	if err := oldStore.RecordHistogramSample(histBase, 5.0); err != nil {
+		t.Fatalf("RecordHistogramSample old: %v", err)
+	}
+	exportedOld := oldStore.ExportState()
+
+	newStore, err := snapshot.NewStore(snapshot.WithCatalogue(makeCustomCat([]float64{1})), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore new: %v", err)
+	}
+	existingCounter := telemetry.NewCounter("hcp.synthetic.event.count", telemetry.ScopeOrganization, "org-1", 7)
+	if err := newStore.AddCounter(existingCounter); err != nil {
+		t.Fatalf("AddCounter new: %v", err)
+	}
+	if err := newStore.RecordHistogramSample(histBase, 0.5); err != nil {
+		t.Fatalf("RecordHistogramSample new: %v", err)
+	}
+
+	// Restoring state exported under [10] into a store configured with [1] must fail
+	// and preserve newStore's existing counter and histogram untouched.
+	exportedOld.Counters = []snapshot.CounterPoint{
+		{Observation: telemetry.NewCounter("hcp.synthetic.event.count", telemetry.ScopeOrganization, "org-1", 99), StartTime: t0},
+	}
+	if err := newStore.RestoreState(exportedOld); !errors.Is(err, snapshot.ErrIncompatibleBuckets) {
+		t.Fatalf("RestoreState with shifted bounds [10] under [1] err = %v, want ErrIncompatibleBuckets", err)
+	}
+	if err := newStore.SeedHistogram(exportedOld.Histograms[0].Observation, []float64{10}, t0); !errors.Is(err, snapshot.ErrIncompatibleBuckets) {
+		t.Fatalf("SeedHistogram with shifted bounds [10] under [1] err = %v, want ErrIncompatibleBuckets", err)
+	}
+	if err := newStore.SeedHistogram(exportedOld.Histograms[0].Observation, nil, t0); !errors.Is(err, snapshot.ErrIncompatibleBuckets) {
+		t.Fatalf("SeedHistogram with missing bounds err = %v, want ErrIncompatibleBuckets", err)
+	}
+	view := newStore.Read()
+	if len(view.Counters) != 1 || view.Counters[0].Observation.Value != 7 {
+		t.Fatalf("failed RestoreState modified counters: got %+v, want 7", view.Counters)
+	}
+	if len(view.Histograms) != 1 || view.Histograms[0].Observation.Histogram.Count != 1 || view.Histograms[0].Observation.Histogram.Sum != 0.5 {
+		t.Fatalf("failed RestoreState modified histograms: got %+v, want count=1 sum=0.5", view.Histograms)
+	}
+
+	// Case 2: Default catalogue histogram with altered DefaultRunDurationBuckets (same length) and missing bounds.
+	defStore, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore default: %v", err)
+	}
+	runDurBase := telemetry.Observation{
+		Instrument:     telemetry.MetricRunDuration,
+		Scope:          telemetry.ScopeOrganization,
+		OrganizationID: "org-1",
+		Attributes: []telemetry.Attribute{
+			{Key: telemetry.AttrPhase, Value: "plan"},
+			{Key: telemetry.AttrOutcome, Value: "applied"},
+		},
+	}
+	if err := defStore.RecordHistogramSample(runDurBase, 25.0); err != nil {
+		t.Fatalf("RecordHistogramSample default: %v", err)
+	}
+	defState := defStore.ExportState()
+
+	shifted := slices.Clone(telemetry.DefaultRunDurationBuckets)
+	shifted[0] = 2 // same count (11 finite bounds), shifted first bound 1 -> 2
+	shiftedState := defState
+	shiftedState.Histograms = []snapshot.HistogramPoint{defState.Histograms[0].Clone()}
+	shiftedState.Histograms[0].Buckets = shifted
+
+	if err := defStore.RestoreState(shiftedState); !errors.Is(err, snapshot.ErrIncompatibleBuckets) {
+		t.Fatalf("RestoreState with altered DefaultRunDurationBuckets err = %v, want ErrIncompatibleBuckets", err)
+	}
+
+	missingState := defState
+	missingState.Histograms = []snapshot.HistogramPoint{defState.Histograms[0].Clone()}
+	missingState.Histograms[0].Buckets = nil
+
+	if err := defStore.RestoreState(missingState); !errors.Is(err, snapshot.ErrIncompatibleBuckets) {
+		t.Fatalf("RestoreState with missing persisted Buckets err = %v, want ErrIncompatibleBuckets", err)
+	}
+
+	// Confirm default store still holds original histogram untouched.
+	afterDef := defStore.Read()
+	if len(afterDef.Histograms) != 1 || afterDef.Histograms[0].Observation.Histogram.Count != 1 || afterDef.Histograms[0].Observation.Histogram.Sum != 25.0 {
+		t.Fatalf("failed RestoreState mutated default store: %+v", afterDef.Histograms)
 	}
 }
 
