@@ -1,0 +1,25 @@
+{{- if .Values.webhook.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "hcp2otel.webhookServiceName" . }}
+  labels:
+    {{- include "hcp2otel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: webhook
+    {{- with .Values.webhook.service.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.webhook.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: webhook
+      port: {{ .Values.webhook.service.port }}
+      targetPort: webhook
+      protocol: TCP
+  selector:
+    {{- include "hcp2otel.selectorLabels" . | nindent 4 }}
+{{- end -}}

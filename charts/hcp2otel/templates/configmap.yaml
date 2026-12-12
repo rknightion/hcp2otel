@@ -1,0 +1,96 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "hcp2otel.configMapName" . }}
+  labels:
+    {{- include "hcp2otel.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    terraform:
+      {{- with .Values.terraform.api_url }}
+      api_url: {{ . | quote }}
+      {{- end }}
+      organizations:
+        {{- toYaml .Values.terraform.organizations | nindent 8 }}
+    otlp:
+      enabled: {{ .Values.otlp.enabled }}
+      {{- if .Values.otlp.enabled }}
+      {{- with .Values.otlp.endpoint }}
+      endpoint: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.otlp.protocol }}
+      protocol: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.otlp.timeout }}
+      timeout: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.otlp.compression }}
+      compression: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.otlp.tls }}
+      tls:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.otlp.metrics }}
+      metrics:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.otlp.logs }}
+      logs:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.otlp.traces }}
+      traces:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- end }}
+    prometheus:
+      enabled: {{ .Values.prometheus.enabled }}
+      listen: {{ .Values.prometheus.listen | quote }}
+      path: {{ .Values.prometheus.path | quote }}
+    {{- if hasKey .Values.cardinality "workspace_limit" }}
+    cardinality:
+      workspace_limit: {{ int64 .Values.cardinality.workspace_limit }}
+    {{- end }}
+    {{- if .Values.scheduler }}
+    scheduler:
+      {{- with .Values.scheduler.requests_per_second }}
+      requests_per_second: {{ . }}
+      {{- end }}
+      {{- with .Values.scheduler.organization_runs_per_minute }}
+      organization_runs_per_minute: {{ int64 . }}
+      {{- end }}
+      {{- with .Values.scheduler.workers }}
+      workers: {{ int64 . }}
+      {{- end }}
+      {{- with .Values.scheduler.inventory_interval }}
+      inventory_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.runs_interval }}
+      runs_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.runs_initial_lookback }}
+      runs_initial_lookback: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.runs_overlap }}
+      runs_overlap: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.assessments_interval }}
+      assessments_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.agents_interval }}
+      agents_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.tokens_interval }}
+      tokens_interval: {{ . | quote }}
+      {{- end }}
+    {{- end }}
+    checkpoint:
+      directory: {{ .Values.checkpoint.directory | quote }}
+      {{- with .Values.checkpoint.max_outbox_bytes }}
+      max_outbox_bytes: {{ int64 . }}
+      {{- end }}
+    admin:
+      listen: {{ .Values.admin.listen | quote }}
+    webhook:
+      listen: {{ .Values.webhook.listen | quote }}

@@ -1,0 +1,24 @@
+apiVersion: v2
+name: hcp2otel
+description: Single-writer HCP Terraform telemetry exporter for OpenTelemetry and Prometheus
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.26.0-0"
+home: https://github.com/rknightion/hcp2otel
+sources:
+  - https://github.com/rknightion/hcp2otel
+keywords:
+  - hcp
+  - terraform
+  - opentelemetry
+  - otlp
+  - prometheus
+  - exporter
+maintainers:
+  - name: rknightion
+    url: https://github.com/rknightion
+annotations:
+  artifacthub.io/license: Apache-2.0
+  org.opencontainers.image.source: https://github.com/rknightion/hcp2otel
+  org.opencontainers.image.licenses: Apache-2.0

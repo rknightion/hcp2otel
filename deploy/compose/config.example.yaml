@@ -1,0 +1,51 @@
+# Synthetic Docker Compose configuration for hcp2otel.
+# Replace endpoint URLs and secret mounts before deploying.
+terraform:
+  api_url: https://app.terraform.io
+  organizations:
+    - name: example
+      principal: shared-reader
+      token_file: /run/secrets/terraform_example_token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+    - name: sandbox
+      principal: shared-reader
+      token_file: /run/secrets/terraform_sandbox_token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+otlp:
+  enabled: true
+  endpoint: https://collector.example:4318
+  protocol: http/protobuf
+  timeout: 10s
+  compression: none
+  metrics:
+    enabled: true
+  logs:
+    enabled: true
+  traces:
+    enabled: true
+prometheus:
+  enabled: true
+  # Bind the container interface so Compose host-loopback port publishing
+  # (127.0.0.1:9464:9464) forwards scrapes without exposing the port off-host.
+  listen: 0.0.0.0:9464
+  path: /metrics
+cardinality:
+  workspace_limit: 1000
+scheduler:
+  requests_per_second: 10
+  organization_runs_per_minute: 20
+  workers: 4
+checkpoint:
+  directory: /var/lib/hcp2otel
+  max_outbox_bytes: 67108864
+admin:
+  # Bind the container interface while Compose publishes 127.0.0.1:8080:8080 only.
+  listen: 0.0.0.0:8080

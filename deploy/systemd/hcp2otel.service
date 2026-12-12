@@ -1,0 +1,50 @@
+[Unit]
+Description=HCP Terraform telemetry exporter (hcp2otel)
+Documentation=https://github.com/rknightion/hcp2otel/blob/main/docs/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=hcp2otel
+StateDirectoryMode=0750
+ConfigurationDirectory=hcp2otel
+ConfigurationDirectoryMode=0755
+ReadOnlyPaths=/etc/hcp2otel
+LoadCredential=terraform-example-token:/etc/hcp2otel/secrets/terraform-example-token
+EnvironmentFile=-/etc/default/hcp2otel
+ExecStartPre=/usr/local/bin/hcp2otel --check-config --config /etc/hcp2otel/config.yaml
+ExecStart=/usr/local/bin/hcp2otel --config /etc/hcp2otel/config.yaml
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5s
+
+# Privilege and filesystem sandboxing for a single-writer network exporter.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,61 @@
+# Synthetic dual-export profile: OTLP push + Prometheus pull + ServiceMonitor.
+
+replicaCount: 1
+
+strategy:
+  type: Recreate
+
+persistence:
+  enabled: true
+  accessModes:
+    - ReadWriteOnce
+  size: 2Gi
+
+existingSecret:
+  name: hcp2otel-secrets
+  defaultMode: 0400
+  mountPath: /run/secrets/hcp2otel
+  items:
+    - key: terraform_example_token
+      path: terraform_example_token
+    - key: terraform_sandbox_token
+      path: terraform_sandbox_token
+
+terraform:
+  api_url: https://app.terraform.io
+  organizations:
+    - name: example
+      principal: shared-reader
+      token_file: /run/secrets/hcp2otel/terraform_example_token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+    - name: sandbox
+      principal: shared-reader
+      token_file: /run/secrets/hcp2otel/terraform_sandbox_token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+
+otlp:
+  enabled: true
+  endpoint: https://collector.example:4318
+  protocol: http/protobuf
+  timeout: 10s
+  compression: gzip
+
+prometheus:
+  enabled: true
+  listen: 0.0.0.0:9464
+  path: /metrics
+
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  labels:
+    release: kube-prometheus-stack

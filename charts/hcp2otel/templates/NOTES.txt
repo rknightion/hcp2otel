@@ -1,0 +1,26 @@
+hcp2otel has been rendered as a single-writer Deployment (replicas=1, strategy=Recreate).
+
+1. Ensure the referenced Kubernetes Secret exists before starting the pod:
+   - Secret name: {{ default "<via secretMounts>" .Values.existingSecret.name }}
+   - Mounted read-only under /run/secrets/... (mode 0400, readable via fsGroup {{ .Values.podSecurityContext.fsGroup }})
+
+2. Private admin & health endpoints (ClusterIP Service {{ include "hcp2otel.fullname" . }}:{{ .Values.service.adminPort }}):
+   - Liveness:  GET /healthz
+   - Readiness: GET /readyz
+   - Status:    GET /status
+{{- if .Values.prometheus.enabled }}
+
+3. Prometheus scrape endpoint:
+   - Service {{ include "hcp2otel.fullname" . }}:{{ .Values.service.metricsPort }} ({{ .Values.prometheus.path }})
+{{- if .Values.serviceMonitor.enabled }}
+   - ServiceMonitor {{ include "hcp2otel.fullname" . }} is enabled.
+{{- end }}
+{{- end }}
+{{- if .Values.webhook.enabled }}
+
+4. Isolated webhook ingress listener:
+   - Service {{ include "hcp2otel.webhookServiceName" . }}:{{ .Values.webhook.service.port }}
+{{- if .Values.webhook.ingress.enabled }}
+   - Ingress {{ include "hcp2otel.webhookServiceName" . }} routes ONLY to {{ include "hcp2otel.webhookServiceName" . }}.
+{{- end }}
+{{- end }}
