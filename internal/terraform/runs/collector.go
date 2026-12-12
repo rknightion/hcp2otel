@@ -95,6 +95,7 @@ type Collector struct {
 	maxActiveReconcilePerTick    int
 	absentGraceCount             int
 	emitTransitionLogs           bool
+	commitMetricDeltas           func(streamKey checkpoint.StreamKey, seqs []uint64, deltas []telemetry.Observation) error
 	clock                        func() time.Time
 
 	mu        sync.RWMutex
@@ -209,6 +210,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		maxActiveReconcilePerTick:    maxActiveReconcile,
 		absentGraceCount:             absentGrace,
 		emitTransitionLogs:           emitLogs,
+		commitMetricDeltas:           cfg.CommitMetricDeltas,
 		clock:                        clk,
 		orgState:                     make(map[string]*orgRuntimeState),
 		observers:                    observers,
@@ -2184,6 +2186,17 @@ func (c *Collector) drainPendingMetricDeltas(streamKey checkpoint.StreamKey, st 
 		toApplyObs = append(toApplyObs, obs...)
 	}
 	if len(ackSeqs) == 0 {
+		return nil
+	}
+	if c.commitMetricDeltas != nil {
+		if err := c.commitMetricDeltas(streamKey, ackSeqs, toApplyObs); err != nil {
+			return fmt.Errorf("commit metric deltas: %w", err)
+		}
+		if st != nil && st.appliedMetricSeqs != nil {
+			for _, seq := range ackSeqs {
+				delete(st.appliedMetricSeqs, seq)
+			}
+		}
 		return nil
 	}
 	if len(toApplyObs) > 0 {

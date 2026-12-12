@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1242,4 +1243,431 @@ func TestRunDemo_BoundedDuration(t *testing.T) {
 			t.Errorf("demo stdout missing %q:\n%s", want, out)
 		}
 	}
+}
+
+func TestService_CrashRecovery_AbruptExitPreservesRunCountersAndHistograms(t *testing.T) {
+	_, ts, err := fixture.StartTestServer(fixture.Options{
+		RequireAuth: true,
+		ValidTokens: []string{"CANARY_EXAMPLE_TOKEN_111", "CANARY_SANDBOX_TOKEN_222"},
+	})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	otlpRecv := newLocalOTLPReceiver(t)
+	stateDir1 := t.TempDir()
+	crashDir := t.TempDir()
+
+	// Configure a 1h state-persist interval so periodic PersistState NEVER runs.
+	cfg1 := makeTwoOrgConfig(t, stateDir1, ts.URL, ts.URL, otlpRecv.URL(), true, true)
+	svc1, err := app.New(cfg1,
+		app.WithAdminListen("127.0.0.1:0"),
+		app.WithPrometheusListen("127.0.0.1:0"),
+		app.WithStatePersistInterval(1*time.Hour),
+	)
+	if err != nil {
+		t.Fatalf("app.New svc1: %v", err)
+	}
+	defer func() {
+		_ = svc1.Shutdown(context.Background())
+	}()
+
+	// Execute a single runs tick for both orgs WITHOUT calling Start,
+	// PersistState, or Shutdown — simulating an abrupt SIGKILL immediately
+	// after runs.Collector finishes draining metric deltas.
+	clients := svc1.OrgClients()
+	for _, org := range cfg1.Terraform.Organizations {
+		oc := clients[org.EffectiveName()]
+		if _, err := svc1.RunsCollector().Collect(context.Background(), org, oc.API); err != nil {
+			t.Fatalf("Collect(%s): %v", org.EffectiveName(), err)
+		}
+	}
+
+	view1 := svc1.SnapshotReader().Read()
+	var wantCompletedA, wantCompletedB float64
+	var wantHistCount uint64
+	var wantHistSum float64
+	for _, cp := range view1.Counters {
+		if cp.Observation.Instrument == telemetry.MetricRunCompleted && cp.Observation.Scope == telemetry.ScopeOrganization {
+			switch cp.Observation.OrganizationID {
+			case "org-example-01":
+				wantCompletedA += cp.Observation.Value
+			case "org-sandbox-02":
+				wantCompletedB += cp.Observation.Value
+			}
+		}
+	}
+	for _, hp := range view1.Histograms {
+		if hp.Observation.Instrument == telemetry.MetricRunDuration && hp.Observation.Histogram != nil {
+			wantHistCount += hp.Observation.Histogram.Count
+			wantHistSum += hp.Observation.Histogram.Sum
+		}
+	}
+	if wantCompletedA != 4 || wantCompletedB != 1 {
+		t.Fatalf("pre-crash completed runs = (%v, %v), want (4, 1)", wantCompletedA, wantCompletedB)
+	}
+	if wantHistCount == 0 || wantHistSum <= 0 {
+		t.Fatalf("expected non-empty pre-crash duration histograms, got count=%d sum=%v", wantHistCount, wantHistSum)
+	}
+
+	// Capture an exact on-disk snapshot of checkpoint.db BEFORE svc1 ever calls
+	// PersistState() or Shutdown() (identical to an immediate SIGKILL crash).
+	crashDBPath := filepath.Join(crashDir, checkpoint.DefaultDBFileName)
+	if err := svc1.CheckpointStore().Backup(crashDBPath); err != nil {
+		t.Fatalf("Backup checkpoint.db: %v", err)
+	}
+
+	// Restart a brand-new Service from crashDir (the abruptly-crashed DB).
+	cfg2 := makeTwoOrgConfig(t, crashDir, ts.URL, ts.URL, otlpRecv.URL(), true, true)
+	svc2, err := app.New(cfg2,
+		app.WithAdminListen("127.0.0.1:0"),
+		app.WithPrometheusListen("127.0.0.1:0"),
+		app.WithSchedulerInitialJitter(scheduler.NoJitter),
+	)
+	if err != nil {
+		t.Fatalf("app.New svc2 from crash snapshot: %v", err)
+	}
+	defer func() {
+		_ = svc2.Shutdown(context.Background())
+	}()
+
+	// Even BEFORE svc2 runs any tick, both completed-run counters AND duration
+	// histograms must already be fully restored from the atomic bbolt commit.
+	view2 := svc2.SnapshotReader().Read()
+	var gotCompletedA, gotCompletedB float64
+	var gotHistCount uint64
+	var gotHistSum float64
+	for _, cp := range view2.Counters {
+		if cp.Observation.Instrument == telemetry.MetricRunCompleted && cp.Observation.Scope == telemetry.ScopeOrganization {
+			switch cp.Observation.OrganizationID {
+			case "org-example-01":
+				gotCompletedA += cp.Observation.Value
+			case "org-sandbox-02":
+				gotCompletedB += cp.Observation.Value
+			}
+		}
+	}
+	for _, hp := range view2.Histograms {
+		if hp.Observation.Instrument == telemetry.MetricRunDuration && hp.Observation.Histogram != nil {
+			gotHistCount += hp.Observation.Histogram.Count
+			gotHistSum += hp.Observation.Histogram.Sum
+		}
+	}
+	if gotCompletedA != wantCompletedA || gotCompletedB != wantCompletedB {
+		t.Fatalf("post-crash restored completed runs = (%v, %v), want (%v, %v)", gotCompletedA, gotCompletedB, wantCompletedA, wantCompletedB)
+	}
+	if gotHistCount != wantHistCount || gotHistSum != wantHistSum {
+		t.Fatalf("post-crash restored duration histograms = (count=%d, sum=%v), want (count=%d, sum=%v)", gotHistCount, gotHistSum, wantHistCount, wantHistSum)
+	}
+
+	// Start svc2 and let runs collector poll multiple ticks — must produce ZERO double-counting.
+	if err := svc2.Start(context.Background()); err != nil {
+		t.Fatalf("svc2.Start: %v", err)
+	}
+	waitUntil(t, 6*time.Second, "svc2 runs ticks after crash recovery", func() bool {
+		var succ uint64
+		for _, j := range svc2.Scheduler().Stats().Jobs {
+			if j.Partition.Collector == "runs" {
+				succ += j.TotalSuccesses
+			}
+		}
+		return succ >= 4
+	})
+
+	fams2, _ := scrapePrometheus(t, svc2.PrometheusURL())
+	compA2, okA2 := sumPromOrgScope(fams2, "hcp_terraform_run_completed_total", "org-example-01")
+	compB2, okB2 := sumPromOrgScope(fams2, "hcp_terraform_run_completed_total", "org-sandbox-02")
+	if !okA2 || compA2 != 4 || !okB2 || compB2 != 1 {
+		t.Fatalf("after post-crash ticks completed runs = A(%v,%v) B(%v,%v), want 4 and 1", compA2, okA2, compB2, okB2)
+	}
+	view2After := svc2.SnapshotReader().Read()
+	var histCountAfter uint64
+	for _, hp := range view2After.Histograms {
+		if hp.Observation.Instrument == telemetry.MetricRunDuration && hp.Observation.Histogram != nil {
+			histCountAfter += hp.Observation.Histogram.Count
+		}
+	}
+	if histCountAfter != wantHistCount {
+		t.Fatalf("post-crash duration histogram count after replay = %d, want %d (zero double-counting)", histCountAfter, wantHistCount)
+	}
+}
+
+func TestService_AuditWithoutConfiguredOrgID_ResolvesImmutableID(t *testing.T) {
+	const (
+		tokAPI   = "CANARY_AUDIT_RESOLVE_API_111"
+		tokAudit = "CANARY_AUDIT_RESOLVE_AUD_222"
+	)
+
+	t.Run("transient_lookup_failure_creates_no_name_keyed_stream_then_recovers", func(t *testing.T) {
+		fixSrv, err := fixture.NewServer(fixture.Options{
+			RequireAuth: true,
+			ValidTokens: []string{tokAPI, tokAudit},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+
+		var failOrgLookup atomic.Bool
+		failOrgLookup.Store(true)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if failOrgLookup.Load() && r.URL.Path == "/api/v2/organizations/example-org" {
+				w.Header().Set("Content-Type", "application/vnd.api+json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"errors":[{"status":"503","title":"Service Unavailable"}]}`))
+				return
+			}
+			fixSrv.ServeHTTP(w, r)
+		}))
+		t.Cleanup(ts.Close)
+
+		otlpRecv := newLocalOTLPReceiver(t)
+		otlpEnabled := true
+		insecure := true
+		disabled := false
+		cfg := config.Config{
+			Terraform: config.TerraformConfig{
+				APIURL: ts.URL,
+				Organizations: []config.OrganizationConfig{
+					{
+						Name:  "example-org",
+						ID:    "", // Explicitly omitted!
+						Token: config.NewSecret(tokAPI),
+						Collectors: config.OrganizationCollectorsConfig{
+							Inventory:   &disabled,
+							Runs:        &disabled,
+							Assessments: &disabled,
+							Agents:      &disabled,
+						},
+						Audit: config.OrganizationAuditConfig{
+							Enabled:         true,
+							APIURL:          ts.URL,
+							Token:           config.NewSecret(tokAudit),
+							Interval:        config.Duration(150 * time.Millisecond),
+							InitialLookback: config.Duration(10 * 365 * 24 * time.Hour),
+						},
+					},
+				},
+			},
+			OTLP: config.OTLPConfig{
+				Enabled:  &otlpEnabled,
+				Endpoint: otlpRecv.URL(),
+				Protocol: "http/protobuf",
+				Timeout:  config.Duration(3 * time.Second),
+				TLS:      config.OTLPTLSConfig{Insecure: &insecure},
+			},
+			Prometheus: config.PrometheusConfig{Enabled: false},
+			Scheduler: config.SchedulerConfig{
+				RequestsPerSecond:         50,
+				OrganizationRunsPerMinute: 120,
+				Workers:                   2,
+			},
+			Checkpoint: config.CheckpointConfig{Directory: t.TempDir()},
+			Admin:      config.AdminConfig{Listen: config.DefaultAdminListen},
+		}
+
+		svc, err := app.New(cfg,
+			app.WithAdminListen("127.0.0.1:0"),
+			app.WithSchedulerInitialJitter(scheduler.NoJitter),
+			app.WithTransportRetry(transport.RetryPolicy{MaxAttempts: 1}),
+			app.WithOutboxDrainInterval(100*time.Millisecond),
+		)
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		if err := svc.Start(context.Background()); err != nil {
+			t.Fatalf("svc.Start: %v", err)
+		}
+		defer func() {
+			_ = svc.Shutdown(context.Background())
+		}()
+
+		// Wait for at least one failed attempt while /organizations/example-org returns 503.
+		waitUntil(t, 5*time.Second, "audit org lookup transient failure recorded", func() bool {
+			for _, j := range svc.Scheduler().Stats().Jobs {
+				if j.TotalFailures >= 1 {
+					return true
+				}
+			}
+			return false
+		})
+
+		// Assert zero name-keyed checkpoint streams, partitions, or audit logs were created!
+		streams, err := svc.CheckpointStore().ListStreams()
+		if err != nil {
+			t.Fatalf("ListStreams: %v", err)
+		}
+		for _, sk := range streams {
+			if sk.Organization == "example-org" || sk.Stream == "audit" {
+				t.Fatalf("unexpected audit/name-keyed stream during org-ID lookup outage: %s", sk)
+			}
+		}
+		for _, p := range svc.SnapshotReader().Read().Partitions {
+			if p.Key.OrganizationID == "example-org" {
+				t.Fatalf("unexpected name-keyed partition during outage: %+v", p.Key)
+			}
+		}
+		for _, lr := range otlpRecv.allLogs() {
+			if lr.GetEventName() == "hcp.terraform.audit.action" {
+				t.Fatalf("unexpected audit log emitted before org ID resolved")
+			}
+		}
+
+		// Restore org metadata lookup and verify audit resolves immutable org-example-01!
+		failOrgLookup.Store(false)
+		waitUntil(t, 8*time.Second, "audit recovers with immutable org-example-01", func() bool {
+			for _, lr := range otlpRecv.allLogs() {
+				if lr.GetEventName() == "hcp.terraform.audit.action" {
+					return true
+				}
+			}
+			return false
+		})
+
+		// Verify every audit log, audit partition, and audit checkpoint stream uses "org-example-01".
+		auditLogs := 0
+		for _, lr := range otlpRecv.allLogs() {
+			if lr.GetEventName() != "hcp.terraform.audit.action" {
+				continue
+			}
+			auditLogs++
+			gotOrgID := otlpAttr(lr.Attributes, telemetry.AttrOrganizationID)
+			if gotOrgID != "org-example-01" {
+				t.Fatalf("audit log hcp.organization.id = %q, want %q", gotOrgID, "org-example-01")
+			}
+		}
+		if auditLogs == 0 {
+			t.Fatal("expected at least one audit log record after recovery")
+		}
+
+		foundAuditPart := false
+		for _, p := range svc.SnapshotReader().Read().Partitions {
+			if p.Key.Collector == "audit" {
+				foundAuditPart = true
+				if p.Key.OrganizationID != "org-example-01" {
+					t.Fatalf("audit partition OrganizationID = %q, want %q", p.Key.OrganizationID, "org-example-01")
+				}
+			}
+		}
+		if !foundAuditPart {
+			t.Fatal("expected audit coverage partition under org-example-01")
+		}
+
+		foundAuditStream := false
+		streamsAfter, err := svc.CheckpointStore().ListStreams()
+		if err != nil {
+			t.Fatalf("ListStreams after recovery: %v", err)
+		}
+		for _, sk := range streamsAfter {
+			if sk.Organization == "example-org" {
+				t.Fatalf("unexpected name-keyed stream after recovery: %s", sk)
+			}
+			if sk.Stream == "audit" {
+				foundAuditStream = true
+				if sk.Organization != "org-example-01" {
+					t.Fatalf("audit checkpoint stream Organization = %q, want %q", sk.Organization, "org-example-01")
+				}
+			}
+		}
+		if !foundAuditStream {
+			t.Fatal("expected audit checkpoint stream under org-example-01")
+		}
+	})
+
+	t.Run("correlates_with_inventory_and_runs_when_org_id_omitted", func(t *testing.T) {
+		_, ts, err := fixture.StartTestServer(fixture.Options{
+			RequireAuth: true,
+			ValidTokens: []string{tokAPI, tokAudit},
+		})
+		if err != nil {
+			t.Fatalf("StartTestServer: %v", err)
+		}
+		t.Cleanup(ts.Close)
+
+		otlpRecv := newLocalOTLPReceiver(t)
+		otlpEnabled := true
+		insecure := true
+		cfg := config.Config{
+			Terraform: config.TerraformConfig{
+				APIURL: ts.URL,
+				Organizations: []config.OrganizationConfig{
+					{
+						Name:  "example-org",
+						Alias: "example-alias",
+						ID:    "", // Explicitly omitted!
+						Token: config.NewSecret(tokAPI),
+						Audit: config.OrganizationAuditConfig{
+							Enabled:         true,
+							APIURL:          ts.URL,
+							Token:           config.NewSecret(tokAudit),
+							Interval:        config.Duration(150 * time.Millisecond),
+							InitialLookback: config.Duration(10 * 365 * 24 * time.Hour),
+						},
+					},
+				},
+			},
+			OTLP: config.OTLPConfig{
+				Enabled:  &otlpEnabled,
+				Endpoint: otlpRecv.URL(),
+				Protocol: "http/protobuf",
+				Timeout:  config.Duration(3 * time.Second),
+				TLS:      config.OTLPTLSConfig{Insecure: &insecure},
+			},
+			Prometheus: config.PrometheusConfig{Enabled: false},
+			Scheduler: config.SchedulerConfig{
+				RequestsPerSecond:         50,
+				OrganizationRunsPerMinute: 120,
+				Workers:                   4,
+				InventoryInterval:         config.Duration(150 * time.Millisecond),
+				RunsInterval:              config.Duration(150 * time.Millisecond),
+				RunsInitialLookback:       config.Duration(10 * 365 * 24 * time.Hour),
+			},
+			Checkpoint: config.CheckpointConfig{Directory: t.TempDir()},
+			Admin:      config.AdminConfig{Listen: config.DefaultAdminListen},
+		}
+
+		svc, err := app.New(cfg,
+			app.WithAdminListen("127.0.0.1:0"),
+			app.WithSchedulerInitialJitter(scheduler.NoJitter),
+			app.WithOutboxDrainInterval(100*time.Millisecond),
+		)
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		if err := svc.Start(context.Background()); err != nil {
+			t.Fatalf("svc.Start: %v", err)
+		}
+		defer func() {
+			_ = svc.Shutdown(context.Background())
+		}()
+
+		waitUntil(t, 8*time.Second, "inventory, runs, and audit all published under org-example-01", func() bool {
+			seen := make(map[string]string)
+			for _, p := range svc.SnapshotReader().Read().Partitions {
+				seen[p.Key.Collector] = p.Key.OrganizationID
+			}
+			return seen["inventory"] == "org-example-01" &&
+				seen["runs"] == "org-example-01" &&
+				seen["audit"] == "org-example-01"
+		})
+
+		waitUntil(t, 5*time.Second, "audit logs exported with org-example-01", func() bool {
+			for _, lr := range otlpRecv.allLogs() {
+				if lr.GetEventName() == "hcp.terraform.audit.action" {
+					return true
+				}
+			}
+			return false
+		})
+
+		for _, lr := range otlpRecv.allLogs() {
+			if lr.GetEventName() != "hcp.terraform.audit.action" {
+				continue
+			}
+			gotOrgID := otlpAttr(lr.Attributes, telemetry.AttrOrganizationID)
+			if gotOrgID != "org-example-01" {
+				t.Fatalf("audit log hcp.organization.id = %q, want org-example-01 (never name/alias)", gotOrgID)
+			}
+		}
+	})
 }

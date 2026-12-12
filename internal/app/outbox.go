@@ -38,11 +38,14 @@ func (s *Service) DrainOutbox(ctx context.Context) (DrainOutboxResult, error) {
 	var total DrainOutboxResult
 	var errs []error
 
-	// 1. Drain active audit collectors through their synchronized Deliver path.
-	auditStreams := make(map[checkpoint.StreamKey]struct{}, len(s.auditCollectors))
-	for _, ac := range s.auditCollectors {
-		auditStreams[ac.StreamKey()] = struct{}{}
-		res, err := ac.Deliver(ctx)
+	// 1. Drain active audit collectors (eager or lazily resolved) through their
+	// synchronized Deliver path.
+	auditStreams := make(map[checkpoint.StreamKey]struct{}, len(s.auditDeliverers))
+	for _, ad := range s.auditDeliverers {
+		if sk, ok := ad.ActiveStreamKey(); ok {
+			auditStreams[sk] = struct{}{}
+		}
+		res, err := ad.Deliver(ctx)
 		total.AckedRecords += res.AckedRecords
 		total.ParkedBatches += res.ParkedBatches
 		total.ParkedRecords += res.ParkedRecords

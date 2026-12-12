@@ -88,7 +88,7 @@ type Service struct {
 	orgClients      map[string]*transport.OrgClients
 	invCollector    *inventory.Collector
 	runsCollector   *runs.Collector
-	auditCollectors []*audit.Collector
+	auditDeliverers []auditDeliverer
 	webhookHooks    []WebhookHook
 
 	otlpMetricsInterval time.Duration
@@ -110,7 +110,7 @@ type Service struct {
 	shutdownErr  error
 
 	drainMu sync.Mutex
-	saveMu  sync.Mutex
+	saveMu  *sync.Mutex
 }
 
 // New validates cfg, opens the single-writer checkpoint store, restores
@@ -298,6 +298,8 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		return nil, fmt.Errorf("app: create inventory collector: %w", err)
 	}
 
+	saveMu := &sync.Mutex{}
+
 	emitTransitionLogs := features.OTLPLogsEnabled
 	runsOverlap := normCfg.Scheduler.RunsOverlapDuration()
 	runsCollector, err := runs.NewCollector(runs.Config{
@@ -311,7 +313,10 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		Overlap:            &runsOverlap,
 		EmitTransitionLogs: &emitTransitionLogs,
 		Observers:          so.runObservers,
-		Clock:              so.clock.Now,
+		CommitMetricDeltas: func(streamKey checkpoint.StreamKey, seqs []uint64, deltas []telemetry.Observation) error {
+			return commitRunMetricDeltas(saveMu, cat, snapStore, checkpoints, so.clock.Now, streamKey, seqs, deltas)
+		},
+		Clock: so.clock.Now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("app: create runs collector: %w", err)
@@ -413,7 +418,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		}
 	}
 
-	var auditCollectors []*audit.Collector
+	var auditDeliverers []auditDeliverer
 	for _, org := range normCfg.Terraform.Organizations {
 		oc := orgClients[org.EffectiveName()]
 
@@ -443,19 +448,25 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			}
 		}
 		if promexporter.AuditInputEnabled(normCfg, org) {
-			auditOrgID := org.ID
-			if auditOrgID == "" {
-				auditOrgID = org.EffectiveName()
-			}
-			acfg := audit.FromOrganizationConfig(org, auditOrgID, oc.Audit, checkpoints, otlpPipeline, snapStore)
-			acfg.Clock = so.clock.Now
-			ac, acErr := audit.NewCollector(acfg)
-			if acErr != nil {
-				return nil, fmt.Errorf("app: create audit collector for %q: %w", org.EffectiveName(), acErr)
-			}
-			auditCollectors = append(auditCollectors, ac)
-			if err := sched.Register(ac.Job()); err != nil {
-				return nil, fmt.Errorf("app: register audit job for %q: %w", org.EffectiveName(), err)
+			if org.ID != "" {
+				acfg := audit.FromOrganizationConfig(org, org.ID, oc.Audit, checkpoints, otlpPipeline, snapStore)
+				acfg.Clock = so.clock.Now
+				ac, acErr := audit.NewCollector(acfg)
+				if acErr != nil {
+					return nil, fmt.Errorf("app: create audit collector for %q: %w", org.EffectiveName(), acErr)
+				}
+				auditDeliverers = append(auditDeliverers, eagerAuditDeliverer{collector: ac})
+				if err := sched.Register(ac.Job()); err != nil {
+					return nil, fmt.Errorf("app: register audit job for %q: %w", org.EffectiveName(), err)
+				}
+			} else {
+				// Defer constructing audit.Collector until the immutable organization
+				// ID is resolved from inventory or /api/v2/organizations/{name}.
+				lazy := newLazyAuditRunner(org, oc.API, oc.Audit, invCollector, checkpoints, otlpPipeline, snapStore, so.clock.Now)
+				auditDeliverers = append(auditDeliverers, lazy)
+				if err := sched.Register(lazy.Job()); err != nil {
+					return nil, fmt.Errorf("app: register lazy audit job for %q: %w", org.EffectiveName(), err)
+				}
 			}
 		}
 		if org.NativeMetrics.Enabled {
@@ -547,13 +558,14 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		orgClients:          orgClients,
 		invCollector:        invCollector,
 		runsCollector:       runsCollector,
-		auditCollectors:     auditCollectors,
+		auditDeliverers:     auditDeliverers,
 		webhookHooks:        slices.Clone(so.webhookHooks),
 		otlpMetricsInterval: metricsInterval,
 		outboxDrainInterval: outboxInterval,
 		stateSaveInterval:   stateInterval,
 		shutdownTimeout:     so.shutdownTimeout,
 		fatalErrCh:          make(chan error, 4),
+		saveMu:              saveMu,
 	}
 
 	adminHandler := so.adminHandler
@@ -851,6 +863,73 @@ func (s *Service) PersistState() error {
 	})
 	if err != nil {
 		return fmt.Errorf("commit cumulative snapshot state: %w", err)
+	}
+	return nil
+}
+
+// commitRunMetricDeltas coordinates applying pending completed-run metric
+// deltas to the snapshot store, persisting the updated cumulative state, and
+// acknowledging the corresponding OutboxKindRunMetricDelta records inside a
+// single atomic bbolt transaction.
+//
+// Because the updated cumulative state is computed in a scratch store seeded
+// with snapStore.StartedAt() and committed to checkpoint.Store alongside the
+// outbox acknowledgement BEFORE mutating snapStore, a crash or failure before
+// commit leaves snapStore untouched and the outbox records pending for replay,
+// while an abrupt crash immediately after commit already has the updated
+// cumulative counters and histograms durably persisted alongside the ack.
+func commitRunMetricDeltas(
+	saveMu *sync.Mutex,
+	cat *telemetry.Catalogue,
+	snapStore *snapshot.Store,
+	checkpoints *checkpoint.Store,
+	clock func() time.Time,
+	streamKey checkpoint.StreamKey,
+	seqs []uint64,
+	deltas []telemetry.Observation,
+) error {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+
+	scratch, err := snapshot.NewStore(
+		snapshot.WithCatalogue(cat),
+		snapshot.WithClock(func() time.Time { return snapStore.StartedAt() }),
+	)
+	if err != nil {
+		return fmt.Errorf("create scratch snapshot store: %w", err)
+	}
+	if err := scratch.RestoreState(snapStore.ExportState()); err != nil {
+		return fmt.Errorf("clone cumulative snapshot state: %w", err)
+	}
+	if len(deltas) > 0 {
+		if err := scratch.ApplyDeltas(deltas...); err != nil {
+			return fmt.Errorf("apply metric deltas: %w", err)
+		}
+	}
+
+	raw, err := json.Marshal(scratch.ExportState())
+	if err != nil {
+		return fmt.Errorf("encode cumulative snapshot state: %w", err)
+	}
+
+	now := clock().UTC()
+	if _, err := checkpoints.AckOutboxAndUpsertActive(
+		streamKey,
+		seqs,
+		snapshotStateStreamKey,
+		checkpoint.ActiveEntity{
+			ID:       snapshotStateEntityID,
+			LastSeen: now,
+			Metadata: raw,
+		},
+	); err != nil {
+		return fmt.Errorf("atomic ack and persist snapshot state: %w", err)
+	}
+
+	if len(deltas) > 0 {
+		if err := snapStore.ApplyDeltas(deltas...); err != nil {
+			return fmt.Errorf("apply committed metric deltas: %w", err)
+		}
 	}
 	return nil
 }
