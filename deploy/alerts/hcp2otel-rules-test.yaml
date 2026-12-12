@@ -296,3 +296,211 @@ tests:
             exp_annotations:
               summary: "hcp2otel collector tokens has persistent partial coverage for org-partial-06"
               description: "Collector tokens for organization org-partial-06 has reported coverage=partial for at least 15m, indicating degraded visibility while healthy-only domain alerts stay suppressed. Inspect /admin or /status for denied sub-resources or skipped pages."
+
+  # 8. Agent pool zero online capacity with queued work: readable-empty, stale-last-agent,
+  # no-demand, denied/missing-capacity, stale/unhealthy collection, and nonzero saturation preservation.
+  - interval: 1m
+    input_series:
+      # 1) Readable-empty pool with 1 queued run -> fires Hcp2OtelAgentPoolNoOnlineAgents.
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-empty-01",collector="agents",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-empty-01",collector="agents"}'
+        values: '60+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-empty-01",pool="apool-empty-01",status="idle"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-empty-01",pool="apool-empty-01",status="busy"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-empty-01",pool="apool-empty-01",status="exited"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-empty-01",pool="apool-empty-01",status="errored"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-empty-01",pool="apool-empty-01",status="unknown"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_offline{scope="organization",hcp_organization_id="org-empty-01",pool="apool-empty-01"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-empty-01",pool="apool-empty-01"}'
+        values: '1+0x20'
+
+      # 2) Stale-last-agent (still in busy or idle status bucket AND counted in offline) with 1 queued run -> fires.
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-agent-02",collector="agents",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-agent-02",collector="agents"}'
+        values: '60+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-busy",status="idle"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-busy",status="busy"}'
+        values: '1+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-busy",status="exited"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-busy",status="errored"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-busy",status="unknown"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_offline{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-busy"}'
+        values: '1+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-busy"}'
+        values: '1+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-idle",status="idle"}'
+        values: '1+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-idle",status="busy"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-idle",status="exited"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-idle",status="errored"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-idle",status="unknown"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_offline{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-idle"}'
+        values: '1+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-idle"}'
+        values: '1+0x20'
+
+      # 3) No demand (queued_runs == 0) -> must NOT fire.
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-nodemand-03",collector="agents",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-nodemand-03",collector="agents"}'
+        values: '60+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-nodemand-03",pool="apool-nodemand-01",status="idle"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-nodemand-03",pool="apool-nodemand-01",status="busy"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-nodemand-03",pool="apool-nodemand-01",status="exited"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-nodemand-03",pool="apool-nodemand-01",status="errored"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-nodemand-03",pool="apool-nodemand-01",status="unknown"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_offline{scope="organization",hcp_organization_id="org-nodemand-03",pool="apool-nodemand-01"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-nodemand-03",pool="apool-nodemand-01"}'
+        values: '0+0x20'
+
+      # 4) Denied or missing capacity (missing agent_count and/or offline metric with queued_runs > 0) -> must NOT fire.
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-missing-cap-04",collector="agents",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-missing-cap-04",collector="agents"}'
+        values: '60+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-denied-both"}'
+        values: '2+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-missing-offline",status="idle"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-missing-offline",status="busy"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-missing-offline",status="exited"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-missing-offline",status="errored"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-missing-offline",status="unknown"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-missing-offline"}'
+        values: '2+0x20'
+      - series: 'hcp_terraform_agent_pool_offline{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-missing-counts"}'
+        values: '1+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-missing-counts"}'
+        values: '2+0x20'
+
+      # 5) Stale or unhealthy collection -> must NOT fire.
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-unhealthy-05",collector="agents",coverage="partial"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-unhealthy-05",collector="agents"}'
+        values: '60+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-unhealthy-05",pool="apool-unhealthy-01",status="idle"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-unhealthy-05",pool="apool-unhealthy-01",status="busy"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-unhealthy-05",pool="apool-unhealthy-01",status="exited"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-unhealthy-05",pool="apool-unhealthy-01",status="errored"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-unhealthy-05",pool="apool-unhealthy-01",status="unknown"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_offline{scope="organization",hcp_organization_id="org-unhealthy-05",pool="apool-unhealthy-01"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-unhealthy-05",pool="apool-unhealthy-01"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-coll-06",collector="agents",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-coll-06",collector="agents"}'
+        values: '500+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-coll-06",pool="apool-stale-coll-01",status="idle"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-coll-06",pool="apool-stale-coll-01",status="busy"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-coll-06",pool="apool-stale-coll-01",status="exited"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-coll-06",pool="apool-stale-coll-01",status="errored"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-coll-06",pool="apool-stale-coll-01",status="unknown"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_offline{scope="organization",hcp_organization_id="org-stale-coll-06",pool="apool-stale-coll-01"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-stale-coll-06",pool="apool-stale-coll-01"}'
+        values: '1+0x20'
+
+      # 6) Nonzero saturation preserved: 1 online busy agent + 1 queued run -> ratio 2.0, NoOnlineAgents does NOT fire.
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-online-07",collector="agents",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-online-07",collector="agents"}'
+        values: '60+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy",status="idle"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy",status="busy"}'
+        values: '1+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy",status="exited"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy",status="errored"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy",status="unknown"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_offline{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy"}'
+        values: '0+0x20'
+      - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy"}'
+        values: '1+0x20'
+      - series: 'hcp_terraform_agent_pool_saturation_ratio{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy"}'
+        values: '2.0+0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: Hcp2OtelAgentPoolNoOnlineAgents
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: agents
+              scope: organization
+              hcp_organization_id: org-empty-01
+              pool: apool-empty-01
+            exp_annotations:
+              summary: "Agent pool apool-empty-01 has no online agents in org-empty-01"
+              description: "Agent pool apool-empty-01 in org-empty-01 has 1 queued run(s) with 0 online agents for 10m."
+          - exp_labels:
+              severity: warning
+              component: agents
+              scope: organization
+              hcp_organization_id: org-stale-agent-02
+              pool: apool-stale-busy
+            exp_annotations:
+              summary: "Agent pool apool-stale-busy has no online agents in org-stale-agent-02"
+              description: "Agent pool apool-stale-busy in org-stale-agent-02 has 1 queued run(s) with 0 online agents for 10m."
+          - exp_labels:
+              severity: warning
+              component: agents
+              scope: organization
+              hcp_organization_id: org-stale-agent-02
+              pool: apool-stale-idle
+            exp_annotations:
+              summary: "Agent pool apool-stale-idle has no online agents in org-stale-agent-02"
+              description: "Agent pool apool-stale-idle in org-stale-agent-02 has 1 queued run(s) with 0 online agents for 10m."
+      - eval_time: 12m
+        alertname: Hcp2OtelAgentPoolSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: agents
+              scope: organization
+              hcp_organization_id: org-online-07
+              pool: apool-online-busy
+            exp_annotations:
+              summary: "Agent pool apool-online-busy saturated in org-online-07"
+              description: "Agent pool apool-online-busy in org-online-07 has sustained saturation ratio 2.00 (>= 1.0) for 10m."
+      - eval_time: 12m
+        alertname: Hcp2OtelRunsQueuedHigh
+        exp_alerts: []
