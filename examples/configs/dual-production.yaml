@@ -1,0 +1,87 @@
+# Synthetic dual-export production profile for hcp2otel:
+# OTLP push (metrics, logs, traces) + Prometheus /metrics + audit trail + webhooks + admin status page.
+# Replace organisation names, IDs, endpoints, and secret file paths before deploying.
+terraform:
+  api_url: https://app.terraform.io
+  organizations:
+    - name: example-org
+      id: org-example-01
+      principal: shared-reader
+      token_file: /run/secrets/terraform_example_token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+        policies: true
+        cost_estimates: true
+        tokens: true
+        actor_ids: false
+      audit:
+        enabled: true
+        api_url: https://app.terraform.io
+        token_file: /run/secrets/terraform_example_audit_token
+        interval: 1m0s
+        initial_lookback: 1h0m0s
+        overlap: 5m0s
+      webhook:
+        enabled: true
+        path: /webhooks/terraform/example-org
+        secret_file: /run/secrets/terraform_example_webhook_secret
+    - name: sandbox-org
+      id: org-sandbox-02
+      principal: shared-reader
+      token_file: /run/secrets/terraform_sandbox_token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+      webhook:
+        enabled: true
+        path: /webhooks/terraform/sandbox-org
+        secret_file: /run/secrets/terraform_sandbox_webhook_secret
+
+otlp:
+  enabled: true
+  endpoint: https://collector.example:4318
+  protocol: http/protobuf
+  timeout: 10s
+  compression: gzip
+  metrics:
+    enabled: true
+  logs:
+    enabled: true
+  traces:
+    enabled: true
+
+prometheus:
+  enabled: true
+  listen: 127.0.0.1:9464
+  path: /metrics
+
+cardinality:
+  workspace_limit: 1000
+
+scheduler:
+  requests_per_second: 10
+  organization_runs_per_minute: 20
+  workers: 4
+  inventory_interval: 5m0s
+  runs_interval: 1m0s
+  runs_initial_lookback: 1h0m0s
+  runs_overlap: 5m0s
+  assessments_interval: 15m0s
+  agents_interval: 2m0s
+  tokens_interval: 1h0m0s
+
+checkpoint:
+  directory: /var/lib/hcp2otel
+  max_outbox_bytes: 67108864
+
+admin:
+  listen: 127.0.0.1:8080
+  status_page: true
+
+webhook:
+  listen: 127.0.0.1:8081

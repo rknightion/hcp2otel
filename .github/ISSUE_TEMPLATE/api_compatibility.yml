@@ -1,0 +1,54 @@
+name: HCP Terraform / TFE API Compatibility
+description: Safely report HCP Terraform or Terraform Enterprise API response shape, pagination, or permission differences.
+labels: ["api-compatibility", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy and redaction reminder:** Never paste live API tokens, `Authorization` headers, real organisation names or IDs, workspace names, email addresses, IP addresses, or unredacted customer payloads. Replace all identifiers and strings with synthetic values before submitting.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform & edition
+      options:
+        - HCP Terraform (Free)
+        - HCP Terraform (Standard)
+        - HCP Terraform (Plus)
+        - HCP Terraform (Enterprise)
+        - Terraform Enterprise (Self-hosted)
+    validations:
+      required: true
+  - type: input
+    id: endpoint
+    attributes:
+      label: Endpoint route template
+      description: Provide the parameterised route template from `docs/reads.md` (never include real org or workspace IDs).
+      placeholder: "/api/v2/organizations/{organization_name}/runs"
+    validations:
+      required: true
+  - type: input
+    id: collector
+    attributes:
+      label: Affected collector
+      placeholder: "runs"
+    validations:
+      required: true
+  - type: textarea
+    id: difference
+    attributes:
+      label: Observed API behaviour or shape difference
+      description: Describe HTTP status codes, missing/renamed JSON:API attributes, pagination differences, or rate-limit headers.
+    validations:
+      required: true
+  - type: textarea
+    id: redacted_json
+    attributes:
+      label: Redacted minimal JSON structure (optional)
+      description: 'Paste only the minimal structural keys using synthetic values (e.g. `"id": "run-example-01"`). Strip all sensitive fields and raw values.'
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy verification
+      options:
+        - label: I have redacted all tokens, secrets, real organisation IDs/names, email addresses, IP addresses, and raw payloads from the JSON and text above.
+          required: true

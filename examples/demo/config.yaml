@@ -1,0 +1,69 @@
+# Synthetic clean-checkout configuration for offline --check-config verification.
+# Uses synthetic placeholder token files under examples/demo/tokens/ and loopback
+# endpoints only. Never replace these files with real credentials.
+terraform:
+  api_url: http://127.0.0.1:18080
+  organizations:
+    - name: example-org
+      id: org-example-01
+      principal: demo-reader
+      token_file: examples/demo/tokens/example-org.token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+        tokens: true
+      audit:
+        enabled: true
+        api_url: http://127.0.0.1:18080
+        token_file: examples/demo/tokens/example-audit.token
+        interval: 1m0s
+        initial_lookback: 1h0m0s
+        overlap: 5m0s
+      webhook:
+        enabled: true
+        path: /webhooks/terraform/example-org
+        secret_file: examples/demo/tokens/example-webhook.secret
+    - name: sandbox-org
+      id: org-sandbox-02
+      principal: demo-reader
+      token_file: examples/demo/tokens/sandbox-org.token
+      collectors:
+        inventory: true
+        runs: true
+        assessments: true
+        agents: true
+
+otlp:
+  enabled: true
+  endpoint: http://127.0.0.1:4318
+  protocol: http/protobuf
+  timeout: 10s
+  compression: none
+  tls:
+    insecure: true
+
+prometheus:
+  enabled: true
+  listen: 127.0.0.1:9464
+  path: /metrics
+
+cardinality:
+  workspace_limit: 1000
+
+scheduler:
+  requests_per_second: 10
+  organization_runs_per_minute: 20
+  workers: 4
+
+checkpoint:
+  directory: /tmp/hcp2otel-demo-state
+  max_outbox_bytes: 67108864
+
+admin:
+  listen: 127.0.0.1:8080
+  status_page: true
+
+webhook:
+  listen: 127.0.0.1:8081

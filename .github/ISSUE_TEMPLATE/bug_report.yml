@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report unexpected exporter behaviour, metrics/log discrepancies, or crash recovery issues.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy and redaction reminder:** This repository is public. Before submitting, redact all API tokens, audit/metrics tokens, webhook HMAC secrets, real HCP organisation IDs or names, user email addresses, IP addresses, and raw upstream JSON payloads. Use synthetic identifiers such as `example-org` and `ws-example-01`.
+  - type: input
+    id: version
+    attributes:
+      label: hcp2otel version
+      description: Output of `hcp2otel --version` or commit SHA.
+      placeholder: "hcp2otel v0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: export_mode
+    attributes:
+      label: Export mode
+      options:
+        - OTLP only
+        - Prometheus only
+        - Dual (OTLP + Prometheus)
+        - Offline --demo mode
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the observed behaviour and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Redacted reproduction steps or config snippet
+      description: Provide minimal steps or a synthetic config snippet (with all secrets and real tenant names removed).
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted status or log excerpts
+      description: Redacted output from `/healthz`, `/readyz`, `/status`, or exporter logs.
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy verification
+      options:
+        - label: I have redacted all tokens, secrets, real organisation IDs/names, email addresses, IP addresses, and raw payloads.
+          required: true

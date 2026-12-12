@@ -1,0 +1,34 @@
+name: Feature Request
+description: Propose a new read-only collector signal, configuration option, or observability improvement.
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy and redaction reminder:** This repository is public. Do not paste real organisation IDs, tokens, secrets, email addresses, IP addresses, or unredacted tenant payloads. `hcp2otel` is strictly read-only (`GET` metadata only) and excludes state contents, variable values, plans, and console logs.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or operational need
+      description: What operational question is hard to answer today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed read-only signal or behaviour
+      description: Describe the desired metric, log event, or operational behaviour, including bounded dimensions.
+    validations:
+      required: true
+  - type: textarea
+    id: api_surface
+    attributes:
+      label: Upstream API surface (if applicable)
+      description: Link public HashiCorp API documentation or OpenAPI endpoints from `docs/reads.md`.
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy verification
+      options:
+        - label: I have redacted all tokens, secrets, real organisation IDs/names, email addresses, IP addresses, and raw payloads.
+          required: true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Operator Guide
+    url: https://github.com/rknightion/hcp2otel/blob/main/docs/operator-guide.md
+    about: Collector matrix, rate budgets, cardinality, configuration, and recovery guidance.
+  - name: Offline Quick Start
+    url: https://github.com/rknightion/hcp2otel/blob/main/docs/quickstart.md
+    about: Zero-credential build, config check, and --demo verification steps.
