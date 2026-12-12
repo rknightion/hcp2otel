@@ -41,6 +41,37 @@ spec:
           args:
             - --config
             - /etc/hcp2otel/config.yaml
+          {{- if and .Values.otlp.enabled .Values.otlp.headersExistingSecret.name }}
+          env:
+            {{- if .Values.otlp.headersExistingSecret.key }}
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.otlp.headersExistingSecret.name | quote }}
+                  key: {{ .Values.otlp.headersExistingSecret.key | quote }}
+            {{- end }}
+            {{- if .Values.otlp.headersExistingSecret.metricsKey }}
+            - name: OTEL_EXPORTER_OTLP_METRICS_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.otlp.headersExistingSecret.name | quote }}
+                  key: {{ .Values.otlp.headersExistingSecret.metricsKey | quote }}
+            {{- end }}
+            {{- if .Values.otlp.headersExistingSecret.logsKey }}
+            - name: OTEL_EXPORTER_OTLP_LOGS_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.otlp.headersExistingSecret.name | quote }}
+                  key: {{ .Values.otlp.headersExistingSecret.logsKey | quote }}
+            {{- end }}
+            {{- if .Values.otlp.headersExistingSecret.tracesKey }}
+            - name: OTEL_EXPORTER_OTLP_TRACES_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.otlp.headersExistingSecret.name | quote }}
+                  key: {{ .Values.otlp.headersExistingSecret.tracesKey | quote }}
+            {{- end }}
+          {{- end }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           ports:

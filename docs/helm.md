@@ -30,6 +30,8 @@ kubectl create secret generic hcp2otel-secrets \
 
 With `defaultMode: 0400` (`256`) and pod `fsGroup: 65532`, kubelet grants group `65532` read access to the mounted files while keeping write bits disabled. Use `secretMounts` if you prefer mounting additional `Secret` objects under `/run/secrets/...`. Restart or roll the deployment after updating secret values because `hcp2otel` reads token files once at startup.
 
+For OTLP collectors requiring `Authorization` or API-key headers, reference a pre-existing Kubernetes `Secret` via `otlp.headersExistingSecret` (`name`, `key` for `OTEL_EXPORTER_OTLP_HEADERS`, and optional `metricsKey` / `logsKey` / `tracesKey`). The chart injects those environment variables using `valueFrom.secretKeyRef` without placing credential strings in `values.yaml` or the `ConfigMap`.
+
 ## Export profiles
 
 Three synthetic profiles live under [charts/hcp2otel/examples](../charts/hcp2otel/examples):
@@ -67,7 +69,7 @@ Admin (`/healthz`, `/readyz`, `/status`) and Prometheus (`/metrics`) listeners s
 - The rendered `networking.k8s.io/v1` `Ingress` routes traffic exclusively to `<fullname>-webhook` on port `webhook`. It never targets the admin or metrics service or ports.
 - Terminate TLS at the ingress controller (`webhook.ingress.tls`) and configure per-organisation `webhook.secret_file` mounts under `/run/secrets/...` so HMAC-SHA512 signatures are verified before payloads trigger a bounded poll.
 
-Optionally enable `networkPolicy.enabled: true` to restrict pod ingress to `admin`, `metrics` (when enabled), and `webhook` (when enabled) ports.
+Optionally enable `networkPolicy.enabled: true` to restrict pod ingress to `admin`, `metrics` (when enabled), and `webhook` (when enabled) ports. Empty `adminFrom`, `metricsFrom`, and `webhookFrom` lists fall back to `from: [{ podSelector: {} }]` (same-namespace pods only) rather than opening ingress across namespaces. Set explicit `namespaceSelector` / `podSelector` peers when Prometheus or an ingress controller runs in a separate namespace.
 
 ## Offline lint and render verification
 

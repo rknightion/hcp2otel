@@ -66,7 +66,7 @@ ServiceAccount name.
 ConfigMap name.
 */}}
 {{- define "hcp2otel.configMapName" -}}
-{{- printf "%s-config" (include "hcp2otel.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- printf "%s-config" (include "hcp2otel.fullname" . | trunc 56 | trimSuffix "-") -}}
 {{- end -}}
 
 {{/*
@@ -76,7 +76,7 @@ PersistentVolumeClaim name.
 {{- if .Values.persistence.existingClaim -}}
 {{- .Values.persistence.existingClaim -}}
 {{- else -}}
-{{- printf "%s-data" (include "hcp2otel.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- printf "%s-data" (include "hcp2otel.fullname" . | trunc 58 | trimSuffix "-") -}}
 {{- end -}}
 {{- end -}}
 
@@ -84,7 +84,7 @@ PersistentVolumeClaim name.
 Webhook Service name.
 */}}
 {{- define "hcp2otel.webhookServiceName" -}}
-{{- printf "%s-webhook" (include "hcp2otel.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- printf "%s-webhook" (include "hcp2otel.fullname" . | trunc 55 | trimSuffix "-") -}}
 {{- end -}}
 
 {{/*
@@ -226,7 +226,13 @@ Runs on every render even if --skip-schema-validation is passed to Helm.
 {{- end -}}
 {{- end -}}
 {{- if or (hasKey .Values.otlp "headers") (and (hasKey .Values.otlp "metrics") (hasKey .Values.otlp.metrics "headers")) (and (hasKey .Values.otlp "logs") (hasKey .Values.otlp.logs "headers")) (and (hasKey .Values.otlp "traces") (hasKey .Values.otlp.traces "headers")) -}}
-{{- fail "inline otlp.headers are forbidden in Helm values/ConfigMap; keep secrets in mounted Secrets" -}}
+{{- fail "inline otlp.headers are forbidden in Helm values/ConfigMap; use otlp.headersExistingSecret or mounted Secrets" -}}
+{{- end -}}
+{{- if and (hasKey .Values.otlp "headersExistingSecret") (ne (default "" .Values.otlp.headersExistingSecret.name) "") -}}
+{{- $hs := .Values.otlp.headersExistingSecret -}}
+{{- if and (eq (default "" $hs.key) "") (eq (default "" $hs.metricsKey) "") (eq (default "" $hs.logsKey) "") (eq (default "" $hs.tracesKey) "") -}}
+{{- fail "otlp.headersExistingSecret requires at least one of key, metricsKey, logsKey, or tracesKey when name is set" -}}
+{{- end -}}
 {{- end -}}
 {{- $adminPort := int (include "hcp2otel.adminPort" .) -}}
 {{- $promPort := int (include "hcp2otel.prometheusPort" .) -}}

@@ -16,26 +16,35 @@ spec:
     - ports:
         - protocol: TCP
           port: {{ include "hcp2otel.adminPort" . }}
-      {{- with .Values.networkPolicy.adminFrom }}
+      {{- if .Values.networkPolicy.adminFrom }}
       from:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml .Values.networkPolicy.adminFrom | nindent 8 }}
+      {{- else }}
+      from:
+        - podSelector: {}
       {{- end }}
     {{- if .Values.prometheus.enabled }}
     - ports:
         - protocol: TCP
           port: {{ include "hcp2otel.prometheusPort" . }}
-      {{- with .Values.networkPolicy.metricsFrom }}
+      {{- if .Values.networkPolicy.metricsFrom }}
       from:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml .Values.networkPolicy.metricsFrom | nindent 8 }}
+      {{- else }}
+      from:
+        - podSelector: {}
       {{- end }}
     {{- end }}
     {{- if .Values.webhook.enabled }}
     - ports:
         - protocol: TCP
           port: {{ include "hcp2otel.webhookPort" . }}
-      {{- with .Values.networkPolicy.webhookFrom }}
+      {{- if .Values.networkPolicy.webhookFrom }}
       from:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml .Values.networkPolicy.webhookFrom | nindent 8 }}
+      {{- else }}
+      from:
+        - podSelector: {}
       {{- end }}
     {{- end }}
   egress:

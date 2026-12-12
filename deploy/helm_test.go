@@ -428,6 +428,128 @@ func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 			if tc.wantNetworkPolicy != (networkPolicyDoc != nil) {
 				t.Errorf("NetworkPolicy present = %v, want %v", networkPolicyDoc != nil, tc.wantNetworkPolicy)
 			}
+			if networkPolicyDoc != nil {
+				assertNetworkPolicyDefaultIngressRestricted(t, networkPolicyDoc)
+			}
+		})
+	}
+}
+
+func TestHelmOTLPHeadersExistingSecret(t *testing.T) {
+	helmBin := requireHelm(t)
+	cdir := chartDir(t)
+
+	rendered, err := runHelm(t, helmBin, "template", "hcp2otel", cdir,
+		"--set", "otlp.headersExistingSecret.name=hcp2otel-otlp-headers",
+		"--set", "otlp.headersExistingSecret.metricsKey=METRICS_HEADERS",
+	)
+	if err != nil {
+		t.Fatalf("helm template with otlp.headersExistingSecret failed: %v\n%s", err, rendered)
+	}
+
+	docs := parseYAMLDocs(t, rendered)
+	var dep, cm map[string]any
+	for _, doc := range docs {
+		switch doc["kind"] {
+		case "Secret":
+			t.Fatalf("chart must never render kind: Secret")
+		case "Deployment":
+			dep = doc
+		case "ConfigMap":
+			cm = doc
+		}
+	}
+	if dep == nil || cm == nil {
+		t.Fatalf("missing Deployment or ConfigMap")
+	}
+
+	rawCfg := nestedString(cm, "data", "config.yaml")
+	if strings.Contains(rawCfg, "headers:") {
+		t.Errorf("ConfigMap config.yaml must not contain inline headers:\n%s", rawCfg)
+	}
+
+	containers := nestedSlice(dep, "spec", "template", "spec", "containers")
+	if len(containers) != 1 {
+		t.Fatalf("Deployment containers = %d, want 1", len(containers))
+	}
+	c, _ := containers[0].(map[string]any)
+	envList := nestedSlice(c, "env")
+	if len(envList) != 2 {
+		t.Fatalf("container env count = %d, want 2 (OTEL_EXPORTER_OTLP_HEADERS, OTEL_EXPORTER_OTLP_METRICS_HEADERS)", len(envList))
+	}
+
+	gotEnv := make(map[string]string)
+	for _, rawE := range envList {
+		e, _ := rawE.(map[string]any)
+		name, _ := e["name"].(string)
+		if e["value"] != nil {
+			t.Errorf("env %q must not embed literal value; must use valueFrom.secretKeyRef", name)
+		}
+		secName := nestedString(e, "valueFrom", "secretKeyRef", "name")
+		secKey := nestedString(e, "valueFrom", "secretKeyRef", "key")
+		if secName != "hcp2otel-otlp-headers" || secKey == "" {
+			t.Errorf("env %q secretKeyRef = (%q, %q), want secretName=hcp2otel-otlp-headers and non-empty key", name, secName, secKey)
+		}
+		gotEnv[name] = secKey
+	}
+	if gotEnv["OTEL_EXPORTER_OTLP_HEADERS"] != "OTEL_EXPORTER_OTLP_HEADERS" {
+		t.Errorf("OTEL_EXPORTER_OTLP_HEADERS key = %q, want OTEL_EXPORTER_OTLP_HEADERS", gotEnv["OTEL_EXPORTER_OTLP_HEADERS"])
+	}
+	if gotEnv["OTEL_EXPORTER_OTLP_METRICS_HEADERS"] != "METRICS_HEADERS" {
+		t.Errorf("OTEL_EXPORTER_OTLP_METRICS_HEADERS key = %q, want METRICS_HEADERS", gotEnv["OTEL_EXPORTER_OTLP_METRICS_HEADERS"])
+	}
+}
+
+func TestHelmLongFullnameWebhookServiceSeparation(t *testing.T) {
+	helmBin := requireHelm(t)
+	cdir := chartDir(t)
+
+	for _, override := range []string{
+		strings.Repeat("a", 63),
+		strings.Repeat("b", 62),
+	} {
+		t.Run("len_"+string(rune('0'+len(override)/10))+string(rune('0'+len(override)%10)), func(t *testing.T) {
+			rendered, err := runHelm(t, helmBin, "template", "hcp2otel", cdir,
+				"--set", "fullnameOverride="+override,
+				"--set", "webhook.enabled=true",
+				"--set", "webhook.ingress.enabled=true",
+			)
+			if err != nil {
+				t.Fatalf("helm template failed: %v\n%s", err, rendered)
+			}
+
+			docs := parseYAMLDocs(t, rendered)
+			var svcNames []string
+			var primarySvc, webhookSvc, ingressDoc map[string]any
+			for _, doc := range docs {
+				switch doc["kind"] {
+				case "Service":
+					name := nestedString(doc, "metadata", "name")
+					svcNames = append(svcNames, name)
+					if nestedString(doc, "metadata", "labels", "app.kubernetes.io/component") == "webhook" {
+						webhookSvc = doc
+					} else {
+						primarySvc = doc
+					}
+				case "Ingress":
+					ingressDoc = doc
+				}
+			}
+			if primarySvc == nil || webhookSvc == nil || ingressDoc == nil {
+				t.Fatalf("missing Service or Ingress (services=%v, ingress=%v)", svcNames, ingressDoc != nil)
+			}
+			primaryName := nestedString(primarySvc, "metadata", "name")
+			webhookName := nestedString(webhookSvc, "metadata", "name")
+			if primaryName == webhookName {
+				t.Fatalf("primary Service and webhook Service collided on %q", primaryName)
+			}
+			if len(primaryName) > 63 || len(webhookName) > 63 {
+				t.Fatalf("Service names must be <= 63 chars (primary=%d, webhook=%d)", len(primaryName), len(webhookName))
+			}
+			if !strings.HasSuffix(webhookName, "-webhook") {
+				t.Errorf("webhook Service name %q should retain -webhook suffix", webhookName)
+			}
+			assertWebhookIngressIsolated(t, ingressDoc, webhookName)
 		})
 	}
 }
@@ -467,6 +589,10 @@ func TestHelmNegativeValidations(t *testing.T) {
 		{
 			name: "inline_token_env",
 			args: []string{"--set", "terraform.organizations[0].token_env=INLINE_TOKEN"},
+		},
+		{
+			name: "inline_otlp_headers",
+			args: []string{"--set", "otlp.headers.authorization=BearerSecret"},
 		},
 		{
 			name: "autoscaling_enabled",
@@ -654,6 +780,28 @@ func assertDeploymentHardened(t *testing.T, dep map[string]any, wantPVC string) 
 	}
 	if !hasData || !hasConfig || !hasTmp || !hasSecret {
 		t.Errorf("missing expected mounts (data=%v config=%v tmp=%v secret=%v)", hasData, hasConfig, hasTmp, hasSecret)
+	}
+}
+
+func assertNetworkPolicyDefaultIngressRestricted(t *testing.T, np map[string]any) {
+	t.Helper()
+	ingressRules := nestedSlice(np, "spec", "ingress")
+	if len(ingressRules) == 0 {
+		t.Fatalf("NetworkPolicy spec.ingress is empty")
+	}
+	for i, rawRule := range ingressRules {
+		rule, _ := rawRule.(map[string]any)
+		fromList := nestedSlice(rule, "from")
+		if len(fromList) == 0 {
+			t.Fatalf("NetworkPolicy spec.ingress[%d] omits 'from' (would allow all namespaces/sources)", i)
+		}
+		if i == 0 {
+			peer, _ := fromList[0].(map[string]any)
+			podSel, ok := peer["podSelector"].(map[string]any)
+			if !ok || len(podSel) != 0 {
+				t.Errorf("NetworkPolicy default admin ingress from[0] = %v, want empty podSelector (same-namespace only)", fromList[0])
+			}
+		}
 	}
 }
 

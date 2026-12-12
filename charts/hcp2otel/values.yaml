@@ -124,11 +124,11 @@ serviceMonitor:
 # Optional NetworkPolicy isolating admin, metrics, and webhook listeners.
 networkPolicy:
   enabled: false
-  # Allow kubelet/namespace probes to admin (8080). Leave empty to allow same-namespace pods.
+  # Allow kubelet/namespace probes to admin (8080). When empty, defaults to same-namespace pods (podSelector: {}).
   adminFrom: []
-  # Restrict Prometheus /metrics scrapes when prometheus.enabled is true.
+  # Restrict Prometheus /metrics scrapes when prometheus.enabled is true. When empty, defaults to same-namespace pods (podSelector: {}).
   metricsFrom: []
-  # Restrict webhook ingress controller traffic when webhook.enabled is true.
+  # Restrict webhook ingress controller traffic when webhook.enabled is true. When empty, defaults to same-namespace pods (podSelector: {}).
   webhookFrom: []
   # Allow outbound HTTPS (443), DNS (53), and OTLP collector egress.
   allowExternalEgress: true
@@ -153,6 +153,14 @@ otlp:
   protocol: http/protobuf
   timeout: 10s
   compression: none
+  # Optional pre-existing Secret supplying OTLP auth headers via secretKeyRef env vars
+  # (never inline header tokens in values.yaml or ConfigMap).
+  headersExistingSecret:
+    name: ""
+    key: "OTEL_EXPORTER_OTLP_HEADERS"
+    metricsKey: ""
+    logsKey: ""
+    tracesKey: ""
   tls: {}
   metrics: {}
   logs: {}
