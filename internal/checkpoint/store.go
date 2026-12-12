@@ -830,6 +830,10 @@ func (s *Store) Stats() (StoreStats, error) {
 
 // Backup writes a consistent point-in-time snapshot of the store to destPath
 // atomically (write to temp file, fsync, rename, fsync parent directory).
+//
+// Destinations resolving to the live database file or lock file (including via
+// relative paths, symlinks, or hard links) are rejected with ErrInvalidKey
+// before creating or renaming any files.
 func (s *Store) Backup(destPath string) error {
 	if destPath == "" {
 		return fmt.Errorf("%w: backup destination path is required", ErrInvalidKey)
@@ -838,6 +842,10 @@ func (s *Store) Backup(destPath string) error {
 	defer s.mu.RUnlock()
 	if s.closed {
 		return ErrClosed
+	}
+
+	if err := checkBackupDestination(destPath, s.dbPath, s.lockPath); err != nil {
+		return err
 	}
 
 	destDir := filepath.Dir(destPath)
@@ -883,6 +891,84 @@ func (s *Store) Backup(destPath string) error {
 		return classifyStorageError(fmt.Errorf("checkpoint: sync backup directory: %w", err))
 	}
 	return nil
+}
+
+func checkBackupDestination(destPath, dbPath, lockPath string) error {
+	destAbs, err := filepath.Abs(destPath)
+	if err != nil {
+		return fmt.Errorf("%w: resolve backup path %q: %w", ErrInvalidKey, destPath, err)
+	}
+	destResolved, err := resolvePathBestEffort(destAbs)
+	if err != nil {
+		return fmt.Errorf("%w: resolve backup path %q: %w", ErrInvalidKey, destPath, err)
+	}
+	destInfo, destStatErr := os.Stat(destAbs)
+	if destStatErr == nil && destInfo.IsDir() {
+		return fmt.Errorf("%w: backup destination %q is a directory", ErrInvalidKey, destPath)
+	}
+
+	for _, target := range []struct {
+		label string
+		path  string
+	}{
+		{"live database", dbPath},
+		{"live lock file", lockPath},
+	} {
+		targetAbs, err := filepath.Abs(target.path)
+		if err != nil {
+			return fmt.Errorf("checkpoint: resolve %s path: %w", target.label, err)
+		}
+		targetResolved, err := resolvePathBestEffort(targetAbs)
+		if err != nil {
+			return fmt.Errorf("checkpoint: resolve %s path: %w", target.label, err)
+		}
+		if destAbs == targetAbs || destResolved == targetResolved {
+			return fmt.Errorf("%w: backup destination %q resolves to %s", ErrInvalidKey, destPath, target.label)
+		}
+		if destStatErr == nil {
+			if targetInfo, err := os.Stat(targetAbs); err == nil && os.SameFile(destInfo, targetInfo) {
+				return fmt.Errorf("%w: backup destination %q refers to %s", ErrInvalidKey, destPath, target.label)
+			}
+		}
+	}
+	return nil
+}
+
+// resolvePathBestEffort resolves symlinks for absPath, falling back to
+// resolving the nearest existing ancestor when the leaf or parent directories
+// do not exist yet.
+func resolvePathBestEffort(absPath string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(absPath)
+	if err == nil {
+		return filepath.Clean(resolved), nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	var tail []string
+	cur := filepath.Clean(absPath)
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		resolvedAncestor, ancErr := filepath.EvalSymlinks(cur)
+		if ancErr == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, resolvedAncestor)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...)), nil
+		}
+		if !errors.Is(ancErr, os.ErrNotExist) {
+			return "", ancErr
+		}
+	}
+	return filepath.Clean(absPath), nil
 }
 
 // Restore replaces the store in dir with a verified copy of backupPath.

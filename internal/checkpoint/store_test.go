@@ -950,6 +950,101 @@ func TestSafeRecoveryBackupRestoreAndReset(t *testing.T) {
 	}
 }
 
+func TestBackupRejectsLiveStorePaths(t *testing.T) {
+	dir := t.TempDir()
+	key := testStream("org-backup-guard", "runs")
+	t1 := time.Date(2026, 12, 12, 14, 30, 0, 0, time.UTC)
+
+	s, err := checkpoint.Open(dir, &checkpoint.Options{Clock: func() time.Time { return t1 }})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if _, err := s.CommitPage(key, checkpoint.PageCommit{
+		Cursor: &checkpoint.Cursor{HighWaterMark: t1, Token: "before-backup"},
+		Events: []checkpoint.EventRecord{
+			{
+				ID:            "ev-1",
+				CounterDeltas: []checkpoint.CounterDelta{{Name: "completed", Delta: 1}},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("CommitPage(before): %v", err)
+	}
+
+	// Build a symlinked directory pointing to the live store directory.
+	symlinkDir := filepath.Join(t.TempDir(), "store-link")
+	if err := os.Symlink(dir, symlinkDir); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	// Relative path to the live database from the current working directory.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	relDBPath, err := filepath.Rel(cwd, s.Path())
+	if err != nil {
+		t.Fatalf("filepath.Rel: %v", err)
+	}
+
+	lockPath := filepath.Join(dir, checkpoint.DefaultLockFileName)
+
+	rejectedPaths := []struct {
+		name string
+		path string
+	}{
+		{name: "direct live database path", path: s.Path()},
+		{name: "relative path to live database", path: relDBPath},
+		{name: "symlinked directory to live database", path: filepath.Join(symlinkDir, checkpoint.DefaultDBFileName)},
+		{name: "live lock file path", path: lockPath},
+		{name: "symlinked directory to live lock file", path: filepath.Join(symlinkDir, checkpoint.DefaultLockFileName)},
+	}
+
+	for _, tc := range rejectedPaths {
+		t.Run(tc.name, func(t *testing.T) {
+			err := s.Backup(tc.path)
+			if !errors.Is(err, checkpoint.ErrInvalidKey) {
+				t.Fatalf("Backup(%q) error = %v, want ErrInvalidKey", tc.path, err)
+			}
+		})
+	}
+
+	// Verify subsequent writes remain durable across Close + Open (no unlinked-inode data loss).
+	t2 := t1.Add(time.Minute)
+	if _, err := s.CommitPage(key, checkpoint.PageCommit{
+		Cursor: &checkpoint.Cursor{HighWaterMark: t2, Token: "after-rejected-backups"},
+		Events: []checkpoint.EventRecord{
+			{
+				ID:            "ev-2",
+				CounterDeltas: []checkpoint.CounterDelta{{Name: "completed", Delta: 3}},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("CommitPage(after): %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := checkpoint.Open(dir, &checkpoint.Options{Clock: func() time.Time { return t2 }})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	snap, err := reopened.StreamSnapshot(key)
+	if err != nil {
+		t.Fatalf("StreamSnapshot: %v", err)
+	}
+	if !snap.HasCursor || snap.Cursor.Token != "after-rejected-backups" || snap.Counters["completed"] != 4 || snap.DedupCount != 2 {
+		t.Fatalf("post-backup commit lost across reopen: %+v", snap)
+	}
+	if err := reopened.Verify(); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+}
+
 func TestBoundedDedupRetention(t *testing.T) {
 	dir := t.TempDir()
 	clk := newFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
