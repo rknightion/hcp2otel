@@ -659,22 +659,50 @@ func TestObservability_DualExportPathAgreement(t *testing.T) {
 		}
 	}()
 
-	// Wait for default collectors + tokens + governance + run transition logs.
+	coreChecks := []struct {
+		otlpName string
+		promName string
+		orgID    string
+	}{
+		{telemetry.MetricWorkspaceCount, "hcp_terraform_workspace_count", "org-example-01"},
+		{telemetry.MetricResourceCount, "hcp_terraform_resource_count", "org-example-01"},
+		{telemetry.MetricRunActive, "hcp_terraform_run_active", "org-example-01"},
+		{telemetry.MetricRunCompleted, "hcp_terraform_run_completed_total", "org-example-01"},
+		{telemetry.MetricAssessmentCount, "hcp_terraform_assessment_count", "org-example-01"},
+		{telemetry.MetricAgentCount, "hcp_terraform_agent_count", "org-example-01"},
+		{telemetry.MetricTokenCount, "hcp_terraform_token_count", "org-example-01"},
+		{telemetry.MetricCollectionStatus, "hcp2otel_collection_status", "org-example-01"},
+	}
+
+	// Wait for default collectors + tokens + governance + run transition logs to
+	// publish to both Prometheus and OTLP before asserting dual-path agreement.
 	deadline := time.Now().Add(8 * time.Second)
+	ready := false
 	for time.Now().Before(deadline) {
 		fams := scrapePrometheus(t, svc.PrometheusURL())
 		latest := otlpRecv.latestMetrics()
-		_, hasWS := fams["hcp_terraform_workspace_count"]
-		_, hasAssess := fams["hcp_terraform_assessment_count"]
-		_, hasAgents := fams["hcp_terraform_agent_count"]
-		_, hasTokens := fams["hcp_terraform_token_count"]
 		_, hasGov := fams["hcp_terraform_governance_execution_count"]
-		_, hasDur := fams["hcp_terraform_run_duration_seconds"]
-		otlpWS, okWS := sumOTLPMetricOrgScope(latest, telemetry.MetricWorkspaceCount, "org-example-01")
-		if hasWS && hasAssess && hasAgents && hasTokens && hasGov && hasDur && okWS && otlpWS > 0 && len(otlpRecv.allLogs()) > 0 {
+		otlpDur, okDurO := sumOTLPHistogramCountOrgScope(latest, telemetry.MetricRunDuration, "org-example-01")
+		promDur, okDurP := sumPromHistogramCountOrgScope(fams, "hcp_terraform_run_duration_seconds", "org-example-01")
+		allCoreReady := true
+		for _, tc := range coreChecks {
+			if _, okO := sumOTLPMetricOrgScope(latest, tc.otlpName, tc.orgID); !okO {
+				allCoreReady = false
+				break
+			}
+			if _, okP := sumPromOrgScope(fams, tc.promName, tc.orgID); !okP {
+				allCoreReady = false
+				break
+			}
+		}
+		if hasGov && okDurO && okDurP && otlpDur > 0 && promDur > 0 && allCoreReady && len(otlpRecv.allLogs()) > 0 {
+			ready = true
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("timed out waiting for dual-export Prometheus and OTLP metrics and logs")
 	}
 
 	promFams := scrapePrometheus(t, svc.PrometheusURL())
@@ -695,20 +723,6 @@ func TestObservability_DualExportPathAgreement(t *testing.T) {
 	}
 
 	// Verify core dashboard families match exactly across Prometheus pull and OTLP push.
-	coreChecks := []struct {
-		otlpName string
-		promName string
-		orgID    string
-	}{
-		{telemetry.MetricWorkspaceCount, "hcp_terraform_workspace_count", "org-example-01"},
-		{telemetry.MetricResourceCount, "hcp_terraform_resource_count", "org-example-01"},
-		{telemetry.MetricRunActive, "hcp_terraform_run_active", "org-example-01"},
-		{telemetry.MetricRunCompleted, "hcp_terraform_run_completed_total", "org-example-01"},
-		{telemetry.MetricAssessmentCount, "hcp_terraform_assessment_count", "org-example-01"},
-		{telemetry.MetricAgentCount, "hcp_terraform_agent_count", "org-example-01"},
-		{telemetry.MetricTokenCount, "hcp_terraform_token_count", "org-example-01"},
-		{telemetry.MetricCollectionStatus, "hcp2otel_collection_status", "org-example-01"},
-	}
 	for _, tc := range coreChecks {
 		gotOTLP, okO := sumOTLPMetricOrgScope(otlpLatest, tc.otlpName, tc.orgID)
 		gotProm, okP := sumPromOrgScope(promFams, tc.promName, tc.orgID)
