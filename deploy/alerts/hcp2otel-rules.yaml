@@ -229,6 +229,29 @@ groups:
           summary: "Agent pool {{ $labels.pool }} saturated in {{ $labels.hcp_organization_id }}"
           description: "Agent pool {{ $labels.pool }} in {{ $labels.hcp_organization_id }} has sustained saturation ratio {{ $value | printf \"%.2f\" }} (>= 1.0) for 10m."
 
+      - alert: Hcp2OtelAgentPoolNoOnlineAgents
+        expr: |
+          hcp_terraform_agent_pool_queued_runs{scope="organization"} > 0
+          and on(hcp_organization_id, pool) (
+            (
+              sum by (hcp_organization_id, pool) (hcp_terraform_agent_count{scope="organization"})
+              - on(hcp_organization_id, pool)
+              sum by (hcp_organization_id, pool) (hcp_terraform_agent_pool_offline{scope="organization"})
+            ) == 0
+          )
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="agents",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="agents"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_agents_seconds or on() vector(360))
+          )
+        for: 10m
+        labels:
+          severity: warning
+          component: agents
+        annotations:
+          summary: "Agent pool {{ $labels.pool }} has no online agents in {{ $labels.hcp_organization_id }}"
+          description: "Agent pool {{ $labels.pool }} in {{ $labels.hcp_organization_id }} has {{ $value | printf \"%.0f\" }} queued run(s) with 0 online agents for 10m."
+
       - alert: Hcp2OtelRunsQueuedHigh
         expr: |
           sum by (hcp_organization_id) (hcp_terraform_run_active{scope="organization",phase="queued"})
