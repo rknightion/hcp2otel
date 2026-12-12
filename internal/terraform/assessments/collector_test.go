@@ -1431,3 +1431,136 @@ func TestExplorerDivergenceDoesNotStarveOrdinaryCachedRefreshes(t *testing.T) {
 			lastSnap.Workspaces["ws-ok-01"].Result, lastSnap.Workspaces["ws-ok-02"].Result)
 	}
 }
+
+func TestDriftTransitionsIndependentOfFailedChecks(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	var phase atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		p := phase.Load()
+		var (
+			asmtID       string
+			drifted      bool
+			allChecks    bool
+			checksFailed int
+		)
+		switch p {
+		case 0:
+			// Clean baseline.
+			asmtID = "asmt-fc-0"
+			drifted = false
+			allChecks = true
+			checksFailed = 0
+		case 1:
+			// Fresh successful assessment with both drifted=true and checks-failed=1.
+			asmtID = "asmt-fc-1"
+			drifted = true
+			allChecks = false
+			checksFailed = 1
+		default:
+			// Drift resolves while checks still fail.
+			asmtID = "asmt-fc-2"
+			drifted = false
+			allChecks = false
+			checksFailed = 1
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"id":   asmtID,
+				"type": "assessment-results",
+				"attributes": map[string]any{
+					"succeeded":            true,
+					"drifted":              drifted,
+					"all-checks-succeeded": allChecks,
+					"checks-failed":        checksFailed,
+					"checks-errored":       0,
+					"created-at":           clk.Now().UTC().Format(time.RFC3339),
+				},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	invProv := &staticInventoryProvider{}
+	admitter, _ := telemetry.NewEntityAdmitter(10)
+	admission, _ := admitter.Admit("org-fc-01", []string{"ws-fc-1"})
+	invProv.set("fc-org", inventory.OrgInventory{
+		OrganizationName: "fc-org",
+		OrganizationID:   "org-fc-01",
+		Host:             "127.0.0.1",
+		CollectedAt:      start,
+		Admission:        admission,
+		Workspaces: map[string]inventory.WorkspaceRecord{
+			"ws-fc-1": {ID: "ws-fc-1", ProjectID: "prj-fc-1", AssessmentsEnabled: true},
+		},
+	})
+
+	driftSink := &recordingDriftSink{}
+	coll, err := assessments.NewCollector(assessments.Config{
+		Writer:    store,
+		Inventory: invProv,
+		DriftSink: driftSink,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	ctx := context.Background()
+	org := config.OrganizationConfig{Name: "fc-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk, 1)
+
+	// Tick 0: clean baseline -> 0 events.
+	snap0, err := coll.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("tick 0 Collect: %v", err)
+	}
+	if snap0.Workspaces["ws-fc-1"].Result != assessments.ResultClean {
+		t.Fatalf("tick 0 result = %q, want clean", snap0.Workspaces["ws-fc-1"].Result)
+	}
+	if len(driftSink.Events()) != 0 {
+		t.Fatalf("expected 0 events on tick 0, got %+v", driftSink.Events())
+	}
+
+	// Tick 1: drifted=true + checks_failed=1 -> classified failed_checks, emits drift_detected.
+	phase.Store(1)
+	clk.Advance(15 * time.Minute)
+	snap1, err := coll.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("tick 1 Collect: %v", err)
+	}
+	if snap1.Workspaces["ws-fc-1"].Result != assessments.ResultFailedChecks {
+		t.Fatalf("tick 1 result = %q, want failed_checks", snap1.Workspaces["ws-fc-1"].Result)
+	}
+	events := driftSink.Events()
+	if len(events) != 1 || events[0].Action != "drift_detected" || !events[0].Drifted {
+		t.Fatalf("tick 1 drift events = %+v, want 1 drift_detected", events)
+	}
+	if logEv := events[0].LogEvent(); logEv.Action != "drift_detected" {
+		t.Fatalf("tick 1 LogEvent.Action = %q, want drift_detected", logEv.Action)
+	}
+
+	// Tick 2: drifted=false + checks_failed=1 -> still classified failed_checks, emits drift_resolved.
+	phase.Store(2)
+	clk.Advance(15 * time.Minute)
+	snap2, err := coll.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("tick 2 Collect: %v", err)
+	}
+	if snap2.Workspaces["ws-fc-1"].Result != assessments.ResultFailedChecks {
+		t.Fatalf("tick 2 result = %q, want failed_checks", snap2.Workspaces["ws-fc-1"].Result)
+	}
+	events = driftSink.Events()
+	if len(events) != 2 || events[1].Action != "drift_resolved" || events[1].Drifted {
+		t.Fatalf("tick 2 drift events = %+v, want drift_resolved as 2nd event", events)
+	}
+	if logEv := events[1].LogEvent(); logEv.Action != "drift_resolved" {
+		t.Fatalf("tick 2 LogEvent.Action = %q, want drift_resolved", logEv.Action)
+	}
+}

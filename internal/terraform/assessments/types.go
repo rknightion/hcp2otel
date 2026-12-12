@@ -206,7 +206,9 @@ type DriftEvent struct {
 	AssessmentID     string
 	PreviousState    Result
 	CurrentState     Result
+	Action           string
 	Drifted          bool
+	DriftKnown       bool
 	ResourcesDrifted *int
 	SourceTime       time.Time
 	ObservedTime     time.Time
@@ -215,16 +217,19 @@ type DriftEvent struct {
 // LogEvent converts the drift transition into a structured otlp.LogEvent
 // without free-text upstream payloads or actor identifiers.
 func (e DriftEvent) LogEvent() otlp.LogEvent {
-	action := "drift_detected"
+	action := e.Action
 	sev := otlp.SeverityWarn
-	if !e.Drifted {
-		if e.CurrentState == ResultClean {
-			action = "drift_cleared"
-			sev = otlp.SeverityInfo
+	if action == "" {
+		if e.Drifted {
+			action = "drift_detected"
+		} else if e.DriftKnown || e.CurrentState == ResultClean {
+			action = "drift_resolved"
 		} else {
 			action = "drift_unknown"
-			sev = otlp.SeverityWarn
 		}
+	}
+	if action == "drift_resolved" {
+		sev = otlp.SeverityInfo
 	}
 	prev := string(e.PreviousState)
 	if prev == "" {

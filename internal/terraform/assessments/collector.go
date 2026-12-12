@@ -955,6 +955,22 @@ func (c *Collector) commitDriftStatesLocked(st *orgRuntimeState, commits []drift
 	}
 }
 
+func confirmedDriftStatus(wa WorkspaceAssessment) (drifted bool, known bool) {
+	if !wa.AssessmentsEnabled || wa.Denied || wa.NeverAssessed {
+		return false, false
+	}
+	if !wa.Fetched {
+		if wa.Drifted != nil && *wa.Drifted {
+			return true, true
+		}
+		return false, false
+	}
+	if wa.Overdue || wa.Succeeded == nil || !*wa.Succeeded || wa.Drifted == nil {
+		return false, false
+	}
+	return *wa.Drifted, true
+}
+
 func evaluateDriftTransition(
 	wc *workspaceCache,
 	orgID string,
@@ -962,7 +978,7 @@ func evaluateDriftTransition(
 	wa WorkspaceAssessment,
 	observedAt time.Time,
 ) (DriftEvent, bool, driftStateCommit) {
-	currDrifted := wa.Result == ResultDrifted
+	currDrifted, driftKnown := confirmedDriftStatus(wa)
 	commit := driftStateCommit{
 		workspaceID: ws.ID,
 		state:       wa.Result,
@@ -979,7 +995,9 @@ func evaluateDriftTransition(
 			AssessmentID:     wa.AssessmentID,
 			PreviousState:    ResultUnknown,
 			CurrentState:     wa.Result,
+			Action:           "drift_detected",
 			Drifted:          true,
+			DriftKnown:       driftKnown,
 			ResourcesDrifted: cloneIntPtr(wa.ResourcesDrifted),
 			SourceTime:       wa.AssessmentCreatedAt,
 			ObservedTime:     observedAt,
@@ -992,6 +1010,15 @@ func evaluateDriftTransition(
 		return DriftEvent{}, false, commit
 	}
 
+	action := "drift_detected"
+	if !currDrifted {
+		if driftKnown {
+			action = "drift_resolved"
+		} else {
+			action = "drift_unknown"
+		}
+	}
+
 	ev := DriftEvent{
 		OrganizationID:   orgID,
 		ProjectID:        ws.ProjectID,
@@ -999,7 +1026,9 @@ func evaluateDriftTransition(
 		AssessmentID:     wa.AssessmentID,
 		PreviousState:    wc.lastState,
 		CurrentState:     wa.Result,
+		Action:           action,
 		Drifted:          currDrifted,
+		DriftKnown:       driftKnown,
 		ResourcesDrifted: cloneIntPtr(wa.ResourcesDrifted),
 		SourceTime:       wa.AssessmentCreatedAt,
 		ObservedTime:     observedAt,
