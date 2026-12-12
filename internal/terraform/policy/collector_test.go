@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -267,9 +268,37 @@ func (m *mockPolicyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				items = append(items, pe)
 			}
 		}
+		pageNum := 1
+		if raw := r.URL.Query().Get("page[number]"); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				pageNum = n
+			}
+		}
+		pageSize := 20
+		if raw := r.URL.Query().Get("page[size]"); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				pageSize = n
+			}
+		}
+		start := (pageNum - 1) * pageSize
+		if start > len(items) {
+			start = len(items)
+		}
+		end := start + pageSize
+		if end > len(items) {
+			end = len(items)
+		}
+		var nextPage any
+		links := map[string]any{}
+		if end < len(items) {
+			np := pageNum + 1
+			nextPage = np
+			links["next"] = fmt.Sprintf("http://%s%s?page[number]=%d&page[size]=%d", r.Host, r.URL.Path, np, pageSize)
+		}
 		writeRes(http.StatusOK, map[string]any{
-			"data": items,
-			"meta": map[string]any{"pagination": map[string]any{"current-page": 1, "page-size": 20, "next-page": nil}},
+			"data":  items[start:end],
+			"meta":  map[string]any{"pagination": map[string]any{"current-page": pageNum, "page-size": pageSize, "next-page": nextPage}},
+			"links": links,
 		})
 
 	// /api/v2/policy-evaluations/{id}
@@ -2099,6 +2128,231 @@ func TestFallbackProbeRetainsDiscoveredCheckIDsAcrossOverride(t *testing.T) {
 		policy.AttrPolicyKind: "sentinel",
 	}); !ok || v != 1 {
 		t.Errorf("sentinel override counter = (%v, %v), want (1, true)", v, ok)
+	}
+}
+
+func TestStageProgressPreservedWithFetchCapOne(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	_, store := newExtendedStore(t, clk.Now)
+	cp := openTestCheckpoints(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	srv.taskStages["ts-one"] = fixture.Resource{
+		ID:         "ts-one",
+		Type:       "task-stages",
+		Attributes: map[string]any{"stage": "post_plan", "status": "passed"},
+		Relationships: map[string]any{
+			"run":                map[string]any{"data": map[string]any{"id": "run-one", "type": "runs"}},
+			"task-results":       map[string]any{"data": []any{map[string]any{"id": "tr-one", "type": "task-results"}}},
+			"policy-evaluations": map[string]any{"data": []any{map[string]any{"id": "pe-one", "type": "policy-evaluations"}}},
+		},
+	}
+	srv.taskResults["tr-one"] = fixture.Resource{
+		ID:   "tr-one",
+		Type: "task-results",
+		Attributes: map[string]any{
+			"stage":                            "post_plan",
+			"status":                           "passed",
+			"workspace-task-enforcement-level": "mandatory",
+		},
+	}
+	srv.policyEvaluations["pe-one"] = fixture.Resource{
+		ID:         "pe-one",
+		Type:       "policy-evaluations",
+		Attributes: map[string]any{"policy-kind": "opa", "status": "passed"},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	coll, err := policy.NewCollector(policy.Config{
+		Writer:            store,
+		Checkpoints:       cp,
+		MaxFetchesPerTick: 1,
+		Clock:             clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:             "run-one",
+				OrganizationID: "org-ex-01",
+				WorkspaceID:    "ws-1",
+				Status:         "applied",
+				Terminal:       true,
+				TaskStageIDs:   []string{"ts-one"},
+			},
+		},
+	})
+
+	// Tick 1 (budget=1): fetches ts-one, caches it, caps before tr-one.
+	res1, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 1: %v", err)
+	}
+	if !res1.Capped || res1.FetchesUsed != 1 || res1.PendingRunsRemaining != 1 {
+		t.Fatalf("tick 1: capped=%v fetches=%d pending=%d, want true/1/1", res1.Capped, res1.FetchesUsed, res1.PendingRunsRemaining)
+	}
+
+	// Tick 2 (budget=1): skips ts-one (cached!), fetches tr-one, caps before pe-one.
+	clk.Advance(1 * time.Minute)
+	res2, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 2: %v", err)
+	}
+	if !res2.Capped || res2.FetchesUsed != 1 || res2.PendingRunsRemaining != 1 {
+		t.Fatalf("tick 2: capped=%v fetches=%d pending=%d, want true/1/1", res2.Capped, res2.FetchesUsed, res2.PendingRunsRemaining)
+	}
+
+	// Tick 3 (budget=1): skips ts-one & tr-one, fetches pe-one, finishes!
+	clk.Advance(1 * time.Minute)
+	res3, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 3: %v", err)
+	}
+	if res3.Capped || res3.FetchesUsed != 1 || res3.PendingRunsRemaining != 0 {
+		t.Fatalf("tick 3: capped=%v fetches=%d pending=%d, want false/1/0", res3.Capped, res3.FetchesUsed, res3.PendingRunsRemaining)
+	}
+
+	if got := srv.count("/api/v2/task-stages/ts-one"); got != 1 {
+		t.Errorf("expected /task-stages/ts-one to be fetched exactly once across 3 ticks, got %d", got)
+	}
+	view := store.ReadAt(clk.Now())
+	if v, ok := findCounterValue(t, view, policy.MetricTaskStageCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrStage: "post_plan", telemetry.AttrStatus: "passed",
+	}); !ok || v != 1 {
+		t.Errorf("task_stage count = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view, policy.MetricTaskResultCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrStage: "post_plan", telemetry.AttrEnforcement: "mandatory", telemetry.AttrStatus: "passed",
+	}); !ok || v != 1 {
+		t.Errorf("task_result count = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view, policy.MetricPolicyEvaluationCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrPolicyKind: "opa", policy.AttrStage: "post_plan", telemetry.AttrResult: "passed",
+	}); !ok || v != 1 {
+		t.Errorf("policy_evaluation count = (%v, %v), want (1, true)", v, ok)
+	}
+}
+
+func TestMultiPageDetailListChargedAgainstFetchCap(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	_, store := newExtendedStore(t, clk.Now)
+	cp := openTestCheckpoints(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	srv.taskStages["ts-3page"] = fixture.Resource{
+		ID:         "ts-3page",
+		Type:       "task-stages",
+		Attributes: map[string]any{"stage": "post_plan", "status": "passed"},
+		Relationships: map[string]any{
+			"run": map[string]any{"data": map[string]any{"id": "run-3page", "type": "runs"}},
+			"policy-evaluations": map[string]any{"data": []any{
+				map[string]any{"id": "pe-p1", "type": "policy-evaluations"},
+				map[string]any{"id": "pe-p2", "type": "policy-evaluations"},
+				map[string]any{"id": "pe-p3", "type": "policy-evaluations"},
+			}},
+		},
+	}
+	for i := 1; i <= 3; i++ {
+		id := fmt.Sprintf("pe-p%d", i)
+		srv.policyEvaluations[id] = fixture.Resource{
+			ID:         id,
+			Type:       "policy-evaluations",
+			Attributes: map[string]any{"policy-kind": "opa", "status": "passed"},
+		}
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	// PageSize=1 forces 3 pages on /task-stages/ts-3page/policy-evaluations.
+	// MaxFetchesPerTick=2 allows: fetch 1 = ts-3page, fetch 2 = page 1 of evals -> stops before page 2!
+	coll, err := policy.NewCollector(policy.Config{
+		Writer:            store,
+		Checkpoints:       cp,
+		PageSize:          1,
+		MaxFetchesPerTick: 2,
+		Clock:             clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:             "run-3page",
+				OrganizationID: "org-ex-01",
+				WorkspaceID:    "ws-1",
+				Status:         "applied",
+				Terminal:       true,
+				TaskStageIDs:   []string{"ts-3page"},
+			},
+		},
+	})
+
+	res1, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 1: %v", err)
+	}
+	if !res1.Capped || res1.FetchesUsed != 2 || res1.PendingRunsRemaining != 1 {
+		t.Fatalf("tick 1: capped=%v fetches=%d pending=%d, want true/2/1", res1.Capped, res1.FetchesUsed, res1.PendingRunsRemaining)
+	}
+	if got := srv.count("/api/v2/task-stages/ts-3page/policy-evaluations"); got != 1 {
+		t.Fatalf("tick 1 expected exactly 1 page request to policy-evaluations list, got %d", got)
+	}
+
+	// Tick 2 (budget=2): skips cached ts-3page, resumes at page 2 (fetch 1) + page 3 (fetch 2) and completes!
+	clk.Advance(1 * time.Minute)
+	res2, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 2: %v", err)
+	}
+	if res2.Capped || res2.FetchesUsed != 2 || res2.PendingRunsRemaining != 0 {
+		t.Fatalf("tick 2: capped=%v fetches=%d pending=%d, want false/2/0", res2.Capped, res2.FetchesUsed, res2.PendingRunsRemaining)
+	}
+	if got := srv.count("/api/v2/task-stages/ts-3page/policy-evaluations"); got != 3 {
+		t.Fatalf("total page requests to policy-evaluations list = %d, want 3", got)
+	}
+
+	view := store.ReadAt(clk.Now())
+	if v, ok := findCounterValue(t, view, policy.MetricPolicyEvaluationCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrPolicyKind: "opa", policy.AttrStage: "post_plan", telemetry.AttrResult: "passed",
+	}); !ok || v != 3 {
+		t.Errorf("policy_evaluation count across 3 pages = (%v, %v), want (3, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view, policy.MetricTaskStageCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrStage: "post_plan", telemetry.AttrStatus: "passed",
+	}); !ok || v != 1 {
+		t.Errorf("task_stage count = (%v, %v), want (1, true)", v, ok)
 	}
 }
 

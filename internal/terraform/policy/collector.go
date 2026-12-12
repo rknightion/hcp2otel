@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,14 +29,17 @@ const (
 	collectorName = "policy"
 	streamName    = "policy"
 
-	activePrefixCheck   = "check:"
-	activePrefixPending = "pending:"
+	activePrefixCheck      = "check:"
+	activePrefixPending    = "pending:"
+	activePrefixStage      = "stage:"
+	activePrefixListCursor = "listpage:"
 )
 
 var (
 	_ runs.ChangeObserver = (*Collector)(nil)
 
 	errStopPolicySetScan = errors.New("policy: stop policy-sets pagination")
+	errStopDetailCap     = errors.New("policy: stop detail pagination on fetch cap")
 )
 
 type pendingRunItem struct {
@@ -91,6 +95,8 @@ type orgRuntimeState struct {
 	memDedup         *memoryDedup
 	memTrackedChecks map[string]PolicyCheckRecord
 	memPendingRuns   map[string]runs.RunRecord
+	memPendingStages map[string]TaskStageRecord
+	memListCursors   map[string]int
 }
 
 // Collector collects HCP Terraform legacy Sentinel policy checks, current OPA
@@ -506,10 +512,18 @@ func (c *Collector) collectWithOptions(
 	streamKey := StreamKey(rc.host, rc.orgID)
 	partKey := c.partitionKey(rc.host, rc.orgID)
 
-	trackedChecks, persistedPendingRuns, err := c.loadPersistedState(st, streamKey)
+	trackedChecks, persistedPendingRuns, cachedStages, listCursors, err := c.loadPersistedState(st, streamKey)
 	if err != nil {
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return CollectResult{}, fmt.Errorf("policy: load state for %q: %w", effectiveName, err)
+	}
+	initialStageIDs := make(map[string]struct{}, len(cachedStages))
+	for id := range cachedStages {
+		initialStageIDs[id] = struct{}{}
+	}
+	initialCursorPaths := make(map[string]struct{}, len(listCursors))
+	for p := range listCursors {
+		initialCursorPaths[p] = struct{}{}
 	}
 
 	queuedRuns := c.drainPendingRuns(st)
@@ -544,7 +558,7 @@ func (c *Collector) collectWithOptions(
 		return CollectResult{}, ctx.Err()
 	}
 
-	detailOut, err := c.processWorkQueue(ctx, rc, client, dedup, workQueue, collectedAt)
+	detailOut, err := c.processWorkQueue(ctx, rc, client, dedup, workQueue, cachedStages, listCursors, collectedAt)
 	if err != nil {
 		c.requeueRuns(st, queuedRuns)
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
@@ -633,6 +647,48 @@ func (c *Collector) collectWithOptions(
 		}
 	}
 
+	// Persist cached terminal stages whose children are still pending, and delete
+	// any stages whose children completed on this tick.
+	if c.checkpoints != nil {
+		for stageID, stg := range detailOut.pendingStages {
+			rawStage, encErr := json.Marshal(stg)
+			if encErr != nil {
+				c.requeueRuns(st, queuedRuns)
+				return CollectResult{}, fmt.Errorf("policy: encode pending stage %q: %w", stageID, encErr)
+			}
+			pageCommit.ActiveUpserts = append(pageCommit.ActiveUpserts, checkpoint.ActiveEntity{
+				ID:        activePrefixStage + stageID,
+				FirstSeen: collectedAt,
+				LastSeen:  collectedAt,
+				Metadata:  rawStage,
+			})
+		}
+		for stageID := range initialStageIDs {
+			if _, still := detailOut.pendingStages[stageID]; !still {
+				pageCommit.ActiveDeletes = append(pageCommit.ActiveDeletes, activePrefixStage+stageID)
+			}
+		}
+
+		for path, pageNum := range detailOut.listCursors {
+			rawCursor, encErr := json.Marshal(pageNum)
+			if encErr != nil {
+				c.requeueRuns(st, queuedRuns)
+				return CollectResult{}, fmt.Errorf("policy: encode list cursor %q: %w", path, encErr)
+			}
+			pageCommit.ActiveUpserts = append(pageCommit.ActiveUpserts, checkpoint.ActiveEntity{
+				ID:        activePrefixListCursor + path,
+				FirstSeen: collectedAt,
+				LastSeen:  collectedAt,
+				Metadata:  rawCursor,
+			})
+		}
+		for path := range initialCursorPaths {
+			if _, still := detailOut.listCursors[path]; !still {
+				pageCommit.ActiveDeletes = append(pageCommit.ActiveDeletes, activePrefixListCursor+path)
+			}
+		}
+	}
+
 	for _, id := range detailOut.terminalDedupIDs {
 		pageCommit.DedupEntries = append(pageCommit.DedupEntries, checkpoint.DedupEntry{
 			ID:         id,
@@ -692,6 +748,12 @@ func (c *Collector) collectWithOptions(
 			nextPending[r.ID] = r.Clone()
 		}
 		st.memPendingRuns = nextPending
+		nextStages := make(map[string]TaskStageRecord, len(detailOut.pendingStages))
+		for id, stg := range detailOut.pendingStages {
+			nextStages[id] = stg.Clone()
+		}
+		st.memPendingStages = nextStages
+		st.memListCursors = maps.Clone(detailOut.listCursors)
 	}
 
 	if len(detailOut.requeue) > 0 {
@@ -835,6 +897,8 @@ type workQueueOutcome struct {
 	stillPending        []runs.RunRecord
 	completedPendingIDs []string
 	requeue             []runs.RunRecord
+	pendingStages       map[string]TaskStageRecord
+	listCursors         map[string]int
 	fetchesUsed         int
 	succeededFetches    int
 	deniedCount         int
@@ -850,9 +914,21 @@ func (c *Collector) processWorkQueue(
 	client *transport.Client,
 	dedup *tickDedupView,
 	queue []runs.RunRecord,
+	cachedStages map[string]TaskStageRecord,
+	listCursors map[string]int,
 	now time.Time,
 ) (workQueueOutcome, error) {
-	out := workQueueOutcome{}
+	pendingStagesCopy := make(map[string]TaskStageRecord, len(cachedStages))
+	for id, stg := range cachedStages {
+		pendingStagesCopy[id] = stg.Clone()
+	}
+	listCursorsCopy := make(map[string]int, len(listCursors))
+	maps.Copy(listCursorsCopy, listCursors)
+
+	out := workQueueOutcome{
+		pendingStages: pendingStagesCopy,
+		listCursors:   listCursorsCopy,
+	}
 	seen := newSeenTick()
 	pendingNextMap := make(map[string]runs.RunRecord)
 	completedIDs := make(map[string]struct{})
@@ -944,38 +1020,41 @@ func (c *Collector) processRun(
 			if out.fetchesUsed >= c.maxFetchesPerTick {
 				return runProcessOutcome{hitCap: true}, nil
 			}
-			out.fetchesUsed++
-			items, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/policy-checks")
+			items, listHitCap, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/policy-checks", out)
 			if fetchErr != nil {
 				if handleDetailError(fetchErr, out) {
 					keepPending = true
 				}
 			} else {
 				out.succeededFetches++
-				for _, item := range items {
-					if _, ok := seen.policyChecks[item.ID]; ok {
-						continue
-					}
-					if term, err := dedup.has(terminalPolicyCheckKey(item.ID)); err != nil {
-						return runProcessOutcome{}, err
-					} else if term {
-						continue
-					}
-					seen.policyChecks[item.ID] = struct{}{}
-					chk, decErr := decodePolicyCheckResource(item, rc.orgID, run.ID, run.WorkspaceID, run.ProjectID, run.Terminal, now)
-					if decErr != nil {
-						out.partial = true
-						continue
-					}
-					if err := c.recordPolicyCheck(chk, dedup, out, now); err != nil {
-						return runProcessOutcome{}, err
-					}
-					if !chk.Terminal {
-						keepPending = true
-					}
+			}
+			for _, item := range items {
+				if _, ok := seen.policyChecks[item.ID]; ok {
+					continue
+				}
+				if term, err := dedup.has(terminalPolicyCheckKey(item.ID)); err != nil {
+					return runProcessOutcome{}, err
+				} else if term {
+					continue
+				}
+				seen.policyChecks[item.ID] = struct{}{}
+				chk, decErr := decodePolicyCheckResource(item, rc.orgID, run.ID, run.WorkspaceID, run.ProjectID, run.Terminal, now)
+				if decErr != nil {
+					out.partial = true
+					continue
+				}
+				if err := c.recordPolicyCheck(chk, dedup, out, now); err != nil {
+					return runProcessOutcome{}, err
+				}
+				if !chk.Terminal {
+					keepPending = true
 				}
 			}
+			if listHitCap {
+				return runProcessOutcome{hitCap: true}, nil
+			}
 		} else {
+			listPath := runChildListPath("/api/v2/runs/", run.ID, "/policy-checks")
 			for _, id := range toFetch {
 				if out.fetchesUsed >= c.maxFetchesPerTick {
 					return runProcessOutcome{hitCap: true}, nil
@@ -1002,6 +1081,7 @@ func (c *Collector) processRun(
 					keepPending = true
 				}
 			}
+			delete(out.listCursors, listPath)
 		}
 	} else if len(run.TFPolicyEvaluationIDs) == 0 && len(run.TaskStageIDs) == 0 && runIndicatesPolicyActivity(*run) {
 		probeKey := "probe:pchk:" + run.ID
@@ -1013,52 +1093,54 @@ func (c *Collector) processRun(
 			if out.fetchesUsed >= c.maxFetchesPerTick {
 				return runProcessOutcome{hitCap: true}, nil
 			}
-			out.fetchesUsed++
-			items, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/policy-checks")
+			items, listHitCap, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/policy-checks", out)
 			if fetchErr != nil {
 				if handleDetailError(fetchErr, out) {
 					keepPending = true
 				}
 			} else {
 				out.succeededFetches++
-				discoveredIDs := make([]string, 0, len(items))
-				allTerminal := true
-				for _, item := range items {
-					if item.ID != "" {
-						discoveredIDs = append(discoveredIDs, item.ID)
-					}
-					if _, ok := seen.policyChecks[item.ID]; ok {
-						continue
-					}
-					if term, err := dedup.has(terminalPolicyCheckKey(item.ID)); err != nil {
-						return runProcessOutcome{}, err
-					} else if term {
-						continue
-					}
-					seen.policyChecks[item.ID] = struct{}{}
-					chk, decErr := decodePolicyCheckResource(item, rc.orgID, run.ID, run.WorkspaceID, run.ProjectID, run.Terminal, now)
-					if decErr != nil {
-						out.partial = true
-						allTerminal = false
-						continue
-					}
-					if err := c.recordPolicyCheck(chk, dedup, out, now); err != nil {
-						return runProcessOutcome{}, err
-					}
-					if !chk.Terminal {
-						allTerminal = false
-						keepPending = true
-					}
+			}
+			discoveredIDs := make([]string, 0, len(items))
+			allTerminal := true
+			for _, item := range items {
+				if item.ID != "" {
+					discoveredIDs = append(discoveredIDs, item.ID)
 				}
-				if len(discoveredIDs) > 0 {
-					run.PolicyCheckIDs = unionIDs(run.PolicyCheckIDs, discoveredIDs)
+				if _, ok := seen.policyChecks[item.ID]; ok {
+					continue
 				}
-				// Only retire the fallback probe once every discovered check is
-				// terminal (or when a terminal run confirmed empty checks).
-				if (len(items) > 0 && allTerminal) || (len(items) == 0 && run.Terminal) {
-					dedup.stage(probeKey)
-					out.terminalDedupIDs = append(out.terminalDedupIDs, probeKey)
+				if term, err := dedup.has(terminalPolicyCheckKey(item.ID)); err != nil {
+					return runProcessOutcome{}, err
+				} else if term {
+					continue
 				}
+				seen.policyChecks[item.ID] = struct{}{}
+				chk, decErr := decodePolicyCheckResource(item, rc.orgID, run.ID, run.WorkspaceID, run.ProjectID, run.Terminal, now)
+				if decErr != nil {
+					out.partial = true
+					allTerminal = false
+					continue
+				}
+				if err := c.recordPolicyCheck(chk, dedup, out, now); err != nil {
+					return runProcessOutcome{}, err
+				}
+				if !chk.Terminal {
+					allTerminal = false
+					keepPending = true
+				}
+			}
+			if len(discoveredIDs) > 0 {
+				run.PolicyCheckIDs = unionIDs(run.PolicyCheckIDs, discoveredIDs)
+			}
+			if listHitCap {
+				return runProcessOutcome{hitCap: true}, nil
+			}
+			// Only retire the fallback probe once every discovered check is
+			// terminal (or when a terminal run confirmed empty checks).
+			if fetchErr == nil && ((len(items) > 0 && allTerminal) || (len(items) == 0 && run.Terminal)) {
+				dedup.stage(probeKey)
+				out.terminalDedupIDs = append(out.terminalDedupIDs, probeKey)
 			}
 		}
 	}
@@ -1085,38 +1167,41 @@ func (c *Collector) processRun(
 			if out.fetchesUsed >= c.maxFetchesPerTick {
 				return runProcessOutcome{hitCap: true}, nil
 			}
-			out.fetchesUsed++
-			items, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/tf-policy-evaluations")
+			items, listHitCap, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/tf-policy-evaluations", out)
 			if fetchErr != nil {
 				if handleDetailError(fetchErr, out) {
 					keepPending = true
 				}
 			} else {
 				out.succeededFetches++
-				for _, item := range items {
-					if _, ok := seen.tfEvals[item.ID]; ok {
-						continue
-					}
-					if term, err := dedup.has(terminalTFEvalKey(item.ID)); err != nil {
-						return runProcessOutcome{}, err
-					} else if term {
-						continue
-					}
-					seen.tfEvals[item.ID] = struct{}{}
-					chk, decErr := decodePolicyEvaluationResource(item, "tf_policy_evaluation", rc.orgID, run.ID, run.WorkspaceID, run.ProjectID, "", run.Terminal, now)
-					if decErr != nil {
-						out.partial = true
-						continue
-					}
-					if err := c.recordPolicyEvaluation(chk, dedup, out, now); err != nil {
-						return runProcessOutcome{}, err
-					}
-					if !chk.Terminal {
-						keepPending = true
-					}
+			}
+			for _, item := range items {
+				if _, ok := seen.tfEvals[item.ID]; ok {
+					continue
+				}
+				if term, err := dedup.has(terminalTFEvalKey(item.ID)); err != nil {
+					return runProcessOutcome{}, err
+				} else if term {
+					continue
+				}
+				seen.tfEvals[item.ID] = struct{}{}
+				chk, decErr := decodePolicyEvaluationResource(item, "tf_policy_evaluation", rc.orgID, run.ID, run.WorkspaceID, run.ProjectID, "", run.Terminal, now)
+				if decErr != nil {
+					out.partial = true
+					continue
+				}
+				if err := c.recordPolicyEvaluation(chk, dedup, out, now); err != nil {
+					return runProcessOutcome{}, err
+				}
+				if !chk.Terminal {
+					keepPending = true
 				}
 			}
+			if listHitCap {
+				return runProcessOutcome{hitCap: true}, nil
+			}
 		} else {
+			listPath := runChildListPath("/api/v2/runs/", run.ID, "/tf-policy-evaluations")
 			for _, id := range toFetch {
 				if out.fetchesUsed >= c.maxFetchesPerTick {
 					return runProcessOutcome{hitCap: true}, nil
@@ -1143,6 +1228,7 @@ func (c *Collector) processRun(
 					keepPending = true
 				}
 			}
+			delete(out.listCursors, listPath)
 		}
 	}
 
@@ -1175,6 +1261,14 @@ func (c *Collector) processRunTaskStages(
 ) (runProcessOutcome, error) {
 	keepPending := false
 
+	type stageWork struct {
+		stage               TaskStageRecord
+		includedTaskResults map[string]transport.Resource
+		includedPolicyEvals map[string]transport.Resource
+	}
+	readyStages := make(map[string]stageWork)
+	var readyOrder []string
+
 	var toFetch []string
 	for _, id := range run.TaskStageIDs {
 		if _, ok := seen.taskStages[id]; ok {
@@ -1187,10 +1281,13 @@ func (c *Collector) processRunTaskStages(
 		if term {
 			continue
 		}
+		if cached, ok := out.pendingStages[id]; ok && cached.Terminal {
+			seen.taskStages[id] = struct{}{}
+			readyStages[id] = stageWork{stage: cached.Clone()}
+			readyOrder = append(readyOrder, id)
+			continue
+		}
 		toFetch = append(toFetch, id)
-	}
-	if len(toFetch) == 0 {
-		return runProcessOutcome{}, nil
 	}
 
 	type fetchedStage struct {
@@ -1198,24 +1295,26 @@ func (c *Collector) processRunTaskStages(
 		included []transport.Resource
 	}
 	var stageDocs []fetchedStage
+	listHitCap := false
 
 	if len(toFetch) > 1 {
 		if out.fetchesUsed >= c.maxFetchesPerTick {
 			return runProcessOutcome{hitCap: true}, nil
 		}
-		out.fetchesUsed++
-		items, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/task-stages")
+		items, hitCap, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/task-stages", out)
 		if fetchErr != nil {
 			if handleDetailError(fetchErr, out) {
 				keepPending = true
 			}
-			return runProcessOutcome{keepPending: keepPending}, nil
+		} else {
+			out.succeededFetches++
 		}
-		out.succeededFetches++
+		listHitCap = hitCap
 		for _, item := range items {
 			stageDocs = append(stageDocs, fetchedStage{resource: item})
 		}
-	} else {
+	} else if len(toFetch) == 1 {
+		listPath := runChildListPath("/api/v2/runs/", run.ID, "/task-stages")
 		for _, id := range toFetch {
 			if out.fetchesUsed >= c.maxFetchesPerTick {
 				return runProcessOutcome{hitCap: true}, nil
@@ -1231,8 +1330,12 @@ func (c *Collector) processRunTaskStages(
 			out.succeededFetches++
 			stageDocs = append(stageDocs, fetchedStage{resource: doc.Data, included: doc.Included})
 		}
+		delete(out.listCursors, listPath)
 	}
 
+	// Decode and persist all fetched stages before traversing children so that
+	// hitting the fetch cap on a child or on list pagination never discards or
+	// repeats an already-fetched terminal stage.
 	for _, sd := range stageDocs {
 		if _, ok := seen.taskStages[sd.resource.ID]; ok {
 			continue
@@ -1249,22 +1352,46 @@ func (c *Collector) processRunTaskStages(
 			out.partial = true
 			continue
 		}
-
-		// Index any included resources by type+id to avoid redundant HTTP fetches.
-		includedTaskResults := make(map[string]transport.Resource)
-		includedPolicyEvals := make(map[string]transport.Resource)
-		for _, inc := range sd.included {
-			switch inc.Type {
-			case "task-results":
-				includedTaskResults[inc.ID] = inc
-			case "policy-evaluations":
-				includedPolicyEvals[inc.ID] = inc
-			}
-		}
+		_, hasPolicyEvalRel := sd.resource.Relationships["policy-evaluations"]
+		stage.DiscoverPolicyEvals = !hasPolicyEvalRel && c.discoverStagePolicyEvaluations && (stage.Stage == "post_plan" || stage.Stage == "pre_apply")
 
 		if err := c.recordTaskStage(stage, dedup, out, now); err != nil {
 			return runProcessOutcome{}, err
 		}
+		if stage.Terminal {
+			out.pendingStages[stage.ID] = stage.Clone()
+		} else {
+			keepPending = true
+		}
+
+		incTR := make(map[string]transport.Resource)
+		incPE := make(map[string]transport.Resource)
+		for _, inc := range sd.included {
+			switch inc.Type {
+			case "task-results":
+				incTR[inc.ID] = inc
+			case "policy-evaluations":
+				incPE[inc.ID] = inc
+			}
+		}
+
+		if _, exists := readyStages[stage.ID]; !exists {
+			readyOrder = append(readyOrder, stage.ID)
+		}
+		readyStages[stage.ID] = stageWork{
+			stage:               stage,
+			includedTaskResults: incTR,
+			includedPolicyEvals: incPE,
+		}
+	}
+
+	if listHitCap {
+		return runProcessOutcome{hitCap: true}, nil
+	}
+
+	for _, stageID := range readyOrder {
+		sw := readyStages[stageID]
+		stage := sw.stage
 		stageChildrenIncomplete := false
 		if !stage.Terminal {
 			keepPending = true
@@ -1285,7 +1412,7 @@ func (c *Collector) processRunTaskStages(
 			}
 
 			var trRes transport.Resource
-			if inc, ok := includedTaskResults[trID]; ok {
+			if inc, ok := sw.includedTaskResults[trID]; ok {
 				trRes = inc
 			} else {
 				if out.fetchesUsed >= c.maxFetchesPerTick {
@@ -1320,10 +1447,9 @@ func (c *Collector) processRunTaskStages(
 		}
 
 		// Fetch current OPA/Sentinel policy evaluations referenced by this task stage.
-		_, hasPolicyEvalRel := sd.resource.Relationships["policy-evaluations"]
-		shouldDiscover := !hasPolicyEvalRel && c.discoverStagePolicyEvaluations && (stage.Stage == "post_plan" || stage.Stage == "pre_apply")
+		shouldDiscover := stage.DiscoverPolicyEvals
 		if len(stage.PolicyEvaluationIDs) > 0 || shouldDiscover {
-			peRes, err := c.processStagePolicyEvaluations(ctx, rc, client, dedup, seen, run, stage, includedPolicyEvals, shouldDiscover, out, now)
+			peRes, err := c.processStagePolicyEvaluations(ctx, rc, client, dedup, seen, run, stage, sw.includedPolicyEvals, shouldDiscover, out, now)
 			if err != nil {
 				return runProcessOutcome{}, err
 			}
@@ -1340,6 +1466,7 @@ func (c *Collector) processRunTaskStages(
 		// terminal AND all of its child task results and policy evaluations
 		// completed without hitting fetch caps or retryable errors.
 		if stage.Terminal && !stageChildrenIncomplete {
+			delete(out.pendingStages, stage.ID)
 			termKey := terminalTaskStageKey(stage.ID)
 			dedup.stage(termKey)
 			out.terminalDedupIDs = append(out.terminalDedupIDs, termKey)
@@ -1387,15 +1514,14 @@ func (c *Collector) processStagePolicyEvaluations(
 		if out.fetchesUsed >= c.maxFetchesPerTick {
 			return runProcessOutcome{hitCap: true}, nil
 		}
-		out.fetchesUsed++
-		items, fetchErr := c.fetchStagePolicyEvaluations(ctx, client, stage.ID)
+		items, listHitCap, fetchErr := c.fetchStagePolicyEvaluations(ctx, client, stage.ID, out)
 		if fetchErr != nil {
 			if handleDetailError(fetchErr, out) {
 				keepPending = true
 			}
-			return runProcessOutcome{keepPending: keepPending}, nil
+		} else {
+			out.succeededFetches++
 		}
-		out.succeededFetches++
 		for _, item := range items {
 			if _, ok := seen.policyEvals[item.ID]; ok {
 				continue
@@ -1418,9 +1544,13 @@ func (c *Collector) processStagePolicyEvaluations(
 				keepPending = true
 			}
 		}
+		if listHitCap {
+			return runProcessOutcome{hitCap: true}, nil
+		}
 		return runProcessOutcome{keepPending: keepPending}, nil
 	}
 
+	stageEvalPath := stagePolicyEvaluationsPath(stage.ID)
 	for _, id := range toFetch {
 		var peRes transport.Resource
 		if inc, ok := included[id]; ok {
@@ -1453,6 +1583,7 @@ func (c *Collector) processStagePolicyEvaluations(
 			keepPending = true
 		}
 	}
+	delete(out.listCursors, stageEvalPath)
 
 	return runProcessOutcome{keepPending: keepPending}, nil
 }
@@ -2070,49 +2201,132 @@ func (c *Collector) fetchSingleResource(
 	return doc, nil
 }
 
+func runChildListPath(prefix, runID, suffix string) string {
+	escapedRunID, err := transport.EscapePathSegment(runID)
+	if err != nil {
+		return ""
+	}
+	return prefix + escapedRunID + suffix
+}
+
+func stagePolicyEvaluationsPath(stageID string) string {
+	escapedID, err := transport.EscapePathSegment(stageID)
+	if err != nil {
+		return ""
+	}
+	return "/api/v2/task-stages/" + escapedID + "/policy-evaluations"
+}
+
 func (c *Collector) fetchRunChildList(
 	ctx context.Context,
 	client *transport.Client,
 	prefix, runID, suffix string,
-) ([]transport.Resource, error) {
+	out *workQueueOutcome,
+) ([]transport.Resource, bool, error) {
 	escapedRunID, err := transport.EscapePathSegment(runID)
 	if err != nil {
-		return nil, &transport.Error{
+		return nil, false, &transport.Error{
 			Class:   transport.ClassMalformed,
 			Message: "invalid run identifier",
 		}
 	}
 	path := prefix + escapedRunID + suffix
-	return c.collectAllPages(ctx, client, path)
+	return c.collectBoundedPages(ctx, client, path, out)
 }
 
 func (c *Collector) fetchStagePolicyEvaluations(
 	ctx context.Context,
 	client *transport.Client,
 	stageID string,
-) ([]transport.Resource, error) {
+	out *workQueueOutcome,
+) ([]transport.Resource, bool, error) {
 	escapedID, err := transport.EscapePathSegment(stageID)
 	if err != nil {
-		return nil, &transport.Error{
+		return nil, false, &transport.Error{
 			Class:   transport.ClassMalformed,
 			Message: "invalid task stage identifier",
 		}
 	}
 	path := "/api/v2/task-stages/" + escapedID + "/policy-evaluations"
-	return c.collectAllPages(ctx, client, path)
+	return c.collectBoundedPages(ctx, client, path, out)
 }
 
-func (c *Collector) collectAllPages(ctx context.Context, client *transport.Client, path string) ([]transport.Resource, error) {
-	var out []transport.Resource
-	opts := c.listOptions()
+func (c *Collector) collectBoundedPages(
+	ctx context.Context,
+	client *transport.Client,
+	path string,
+	out *workQueueOutcome,
+) ([]transport.Resource, bool, error) {
+	if out.fetchesUsed >= c.maxFetchesPerTick {
+		return nil, true, nil
+	}
+
+	startPage := 1
+	if out.listCursors != nil {
+		if saved := out.listCursors[path]; saved > 1 {
+			startPage = saved
+		}
+	}
+
+	var opts []transport.RequestOption
+	if startPage > 1 || c.pageSize > 0 {
+		opts = append(opts, transport.WithPage(startPage, c.pageSize))
+	}
+
+	var items []transport.Resource
+	currentPage := startPage
+	hitCap := false
 	err := client.IterateJSONAPI(ctx, path, func(page *transport.JSONAPIPage) error {
-		out = append(out, page.Data...)
+		out.fetchesUsed++
+		items = append(items, page.Data...)
+		if page.Pagination.CurrentPage > 0 {
+			currentPage = page.Pagination.CurrentPage
+		}
+		hasNext, nextPage := nextListPage(page, currentPage)
+		if hasNext && out.fetchesUsed >= c.maxFetchesPerTick {
+			if out.listCursors == nil {
+				out.listCursors = make(map[string]int)
+			}
+			out.listCursors[path] = nextPage
+			hitCap = true
+			return errStopDetailCap
+		}
+		currentPage = nextPage
 		return nil
 	}, opts...)
-	if err != nil {
-		return nil, sanitizeTransportError(err)
+
+	if errors.Is(err, errStopDetailCap) {
+		return items, hitCap, nil
 	}
-	return out, nil
+	if err != nil {
+		// Account for the HTTP request attempt that failed before callback.
+		out.fetchesUsed++
+		return items, false, sanitizeTransportError(err)
+	}
+	if out.listCursors != nil {
+		delete(out.listCursors, path)
+	}
+	return items, false, nil
+}
+
+func nextListPage(page *transport.JSONAPIPage, currentPage int) (bool, int) {
+	if page == nil {
+		return false, currentPage
+	}
+	if page.Pagination.NextPage != nil && *page.Pagination.NextPage > 0 {
+		return true, *page.Pagination.NextPage
+	}
+	if page.Links.Next != nil && strings.TrimSpace(*page.Links.Next) != "" {
+		if u, err := url.Parse(strings.TrimSpace(*page.Links.Next)); err == nil {
+			if raw := u.Query().Get("page[number]"); raw != "" {
+				if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+					return true, n
+				}
+			}
+		}
+		return true, currentPage + 1
+	}
+	return false, currentPage
 }
 
 func handleDetailError(err error, out *workQueueOutcome) (retryLater bool) {
@@ -2146,7 +2360,7 @@ func handleDetailError(err error, out *workQueueOutcome) (retryLater bool) {
 func (c *Collector) loadPersistedState(
 	st *orgRuntimeState,
 	streamKey checkpoint.StreamKey,
-) (map[string]PolicyCheckRecord, []runs.RunRecord, error) {
+) (map[string]PolicyCheckRecord, []runs.RunRecord, map[string]TaskStageRecord, map[string]int, error) {
 	if c.checkpoints == nil {
 		tracked := maps.Clone(st.memTrackedChecks)
 		if tracked == nil {
@@ -2159,15 +2373,25 @@ func (c *Collector) loadPersistedState(
 		slices.SortFunc(pending, func(a, b runs.RunRecord) int {
 			return cmp.Compare(a.ID, b.ID)
 		})
-		return tracked, pending, nil
+		stages := make(map[string]TaskStageRecord, len(st.memPendingStages))
+		for id, stg := range st.memPendingStages {
+			stages[id] = stg.Clone()
+		}
+		cursors := maps.Clone(st.memListCursors)
+		if cursors == nil {
+			cursors = make(map[string]int)
+		}
+		return tracked, pending, stages, cursors, nil
 	}
 
 	entities, err := c.checkpoints.ActiveEntities(streamKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	tracked := make(map[string]PolicyCheckRecord)
 	var pending []runs.RunRecord
+	stages := make(map[string]TaskStageRecord)
+	cursors := make(map[string]int)
 	for _, ent := range entities {
 		switch {
 		case strings.HasPrefix(ent.ID, activePrefixCheck):
@@ -2181,12 +2405,24 @@ func (c *Collector) loadPersistedState(
 			if len(ent.Metadata) > 0 && json.Unmarshal(ent.Metadata, &rec) == nil && rec.ID != "" {
 				pending = append(pending, rec)
 			}
+		case strings.HasPrefix(ent.ID, activePrefixStage):
+			id := strings.TrimPrefix(ent.ID, activePrefixStage)
+			var stg TaskStageRecord
+			if len(ent.Metadata) > 0 && json.Unmarshal(ent.Metadata, &stg) == nil && stg.ID != "" {
+				stages[id] = stg
+			}
+		case strings.HasPrefix(ent.ID, activePrefixListCursor):
+			path := strings.TrimPrefix(ent.ID, activePrefixListCursor)
+			var pageNum int
+			if len(ent.Metadata) > 0 && json.Unmarshal(ent.Metadata, &pageNum) == nil && pageNum > 1 {
+				cursors[path] = pageNum
+			}
 		}
 	}
 	slices.SortFunc(pending, func(a, b runs.RunRecord) int {
 		return cmp.Compare(a.ID, b.ID)
 	})
-	return tracked, pending, nil
+	return tracked, pending, stages, cursors, nil
 }
 
 func pruneTrackedChecks(
@@ -2465,6 +2701,8 @@ func (c *Collector) getOrgState(effectiveName string) *orgRuntimeState {
 			memDedup:         newMemoryDedup(DefaultMaxMemoryDedup),
 			memTrackedChecks: make(map[string]PolicyCheckRecord),
 			memPendingRuns:   make(map[string]runs.RunRecord),
+			memPendingStages: make(map[string]TaskStageRecord),
+			memListCursors:   make(map[string]int),
 		}
 		c.orgState[effectiveName] = st
 	}

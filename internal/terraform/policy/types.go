@@ -122,19 +122,20 @@ type PolicyCheckRecord struct {
 
 // TaskStageRecord is a metadata-only normalized view of a run task stage.
 type TaskStageRecord struct {
-	ID                  string
-	RunID               string
-	OrganizationID      string
-	WorkspaceID         string
-	ProjectID           string
-	Stage               string
-	Status              string
-	RawStatus           string
-	Terminal            bool
-	TaskResultIDs       []string
-	PolicyEvaluationIDs []string
-	SourceTime          time.Time
-	ObservedAt          time.Time
+	ID                  string    `json:"id"`
+	RunID               string    `json:"run_id,omitempty"`
+	OrganizationID      string    `json:"organization_id"`
+	WorkspaceID         string    `json:"workspace_id,omitempty"`
+	ProjectID           string    `json:"project_id,omitempty"`
+	Stage               string    `json:"stage"`
+	Status              string    `json:"status"`
+	RawStatus           string    `json:"raw_status"`
+	Terminal            bool      `json:"terminal"`
+	TaskResultIDs       []string  `json:"task_result_ids,omitempty"`
+	PolicyEvaluationIDs []string  `json:"policy_evaluation_ids,omitempty"`
+	DiscoverPolicyEvals bool      `json:"discover_policy_evals,omitempty"`
+	SourceTime          time.Time `json:"source_time,omitempty"`
+	ObservedAt          time.Time `json:"observed_at,omitempty"`
 }
 
 // Clone returns a deep copy of r.
