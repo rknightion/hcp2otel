@@ -32,12 +32,13 @@ import (
 
 // proofSweepTimeout returns the 10,000-workspace sweep timeout. Under -race
 // both the parent harness and child hcp2otel binary carry race instrumentation
-// (~3x overhead), so a 2x budget multiplier is applied only when proofRaceEnabled
-// is true while keeping the strict 25s production budget for non-race runs.
+// (~3x-4x CPU/memory overhead under load), so a 4x budget multiplier is applied
+// only when proofRaceEnabled is true while keeping the strict 25s production
+// budget for non-race runs.
 func proofSweepTimeout() time.Duration {
 	const base = 25 * time.Second
 	if proofRaceEnabled {
-		return 2 * base
+		return 4 * base
 	}
 	return base
 }
@@ -97,7 +98,7 @@ otlp:
   enabled: true
   endpoint: %q
   protocol: http/protobuf
-  timeout: 2s
+  timeout: 5s
   tls:
     insecure: true
 prometheus:
@@ -141,28 +142,37 @@ webhook:
 
 	// Wait until all default + opt-in partitions have succeeded AND OTLP has received
 	// the 10,000-workspace snapshot, logs, and self-tracing spans.
-	WaitUntil(t, proofSweepTimeout(), "10,000-workspace full sweep in Prometheus and OTLP", func() bool {
+	var lastDiag string
+	sweepDeadline := time.Now().Add(proofSweepTimeout())
+	sweepReady := false
+	for time.Now().Before(sweepDeadline) {
 		latest := otlpRecv.LatestMetrics()
 		ws, ok := SumOTLPScope(latest, telemetry.MetricWorkspaceCount, telemetry.ScopeOrganization, "org-proof-01")
-		if !ok || ws != 10000 {
-			return false
-		}
-		if len(otlpRecv.AllLogs()) == 0 || len(otlpRecv.AllSpans()) == 0 {
-			return false
-		}
-		fams, _, err := ScrapeProm(promURL)
-		if err != nil {
-			return false
+		logsN := len(otlpRecv.AllLogs())
+		spansN := len(otlpRecv.AllSpans())
+		fams, _, pErr := ScrapeProm(promURL)
+		if pErr != nil {
+			lastDiag = fmt.Sprintf("otlp_ws=(%v,%v) logs=%d spans=%d promErr=%v", ws, ok, logsN, spansN, pErr)
+			time.Sleep(50 * time.Millisecond)
+			continue
 		}
 		pWS, pOK := SumPromScope(fams, "hcp_terraform_workspace_count", telemetry.ScopeOrganization, "org-proof-01")
 		pAsmt, pAOK := SumPromScope(fams, "hcp_terraform_assessment_count", telemetry.ScopeOrganization, "org-proof-01")
-		if !pOK || !pAOK || pWS != 10000 || pAsmt == 0 || pAsmt != 10000 {
-			return false
-		}
 		_, promWSIDs := CountPromSeries(fams)
 		_, otlpWSIDs := CountOTLPDataPoints(latest)
-		return len(promWSIDs) == 1000 && len(otlpWSIDs) == 1000
-	})
+		lastDiag = fmt.Sprintf("otlp_ws=(%v,%v) logs=%d spans=%d prom_ws=(%v,%v) prom_asmt=(%v,%v) promWSIDs=%d otlpWSIDs=%d",
+			ws, ok, logsN, spansN, pWS, pOK, pAsmt, pAOK, len(promWSIDs), len(otlpWSIDs))
+		if ok && ws == 10000 && logsN > 0 && spansN > 0 &&
+			pOK && pAOK && pWS == 10000 && pAsmt == 10000 &&
+			len(promWSIDs) == 1000 && len(otlpWSIDs) == 1000 {
+			sweepReady = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !sweepReady {
+		t.Fatalf("timed out waiting for 10,000-workspace full sweep: %s\nstderr:\n%s", lastDiag, proc.Stderr.String())
+	}
 	sweepDuration := time.Since(sweepStart)
 
 	// Send one signed webhook carrying canary free-text message, email, URL, and secret.
@@ -351,7 +361,7 @@ otlp:
   enabled: true
   endpoint: %q
   protocol: http/protobuf
-  timeout: 2s
+  timeout: 5s
   tls:
     insecure: true
 prometheus:
@@ -841,19 +851,69 @@ admin:
 	_, sRaw1, _ := HTTPGet(adminBase + "/status")
 	proc1.StopSIGTERM(t, 10*time.Second)
 
+	preRotWSReqs := len(up.RequestTimestamps("/api/v2/organizations/proof-org/workspaces"))
+	preRotRunsReqs := len(up.RequestTimestamps("/api/v2/organizations/proof-org/runs"))
+	_, preRotByStatus, _ := up.RequestStats()
+	preRot200s := preRotByStatus[http.StatusOK]
+
 	WriteSecretFile(t, workDir, "api-token", canaries.RotatedAPIToken)
 	rotStart := time.Now()
 	proc2 := StartBinary(t, binPath, nil, "--config", cfgPath)
-	WaitUntil(t, 10*time.Second, "post-rotation healthy recovery", func() bool {
-		st, raw, err := HTTPGet(adminBase + "/readyz")
-		if err != nil || st != http.StatusOK {
+	WaitUntil(t, 12*time.Second, "post-rotation healthy recovery with live collection", func() bool {
+		stR, rawR, errR := HTTPGet(adminBase + "/readyz")
+		if errR != nil || stR != http.StatusOK {
 			return false
 		}
 		var body struct {
 			Ready    bool `json:"ready"`
 			Degraded bool `json:"degraded"`
 		}
-		return json.Unmarshal(raw, &body) == nil && body.Ready && !body.Degraded
+		if json.Unmarshal(rawR, &body) != nil || !body.Ready || body.Degraded {
+			return false
+		}
+		if len(up.RequestTimestamps("/api/v2/organizations/proof-org/workspaces")) <= preRotWSReqs ||
+			len(up.RequestTimestamps("/api/v2/organizations/proof-org/runs")) <= preRotRunsReqs {
+			return false
+		}
+		_, curByStatus, _ := up.RequestStats()
+		if curByStatus[http.StatusOK] <= preRot200s {
+			return false
+		}
+		stS, rawS, errS := HTTPGet(adminBase + "/status")
+		if errS != nil || stS != http.StatusOK {
+			return false
+		}
+		var statusBody struct {
+			Scheduler struct {
+				Jobs []struct {
+					Partition struct {
+						Collector string `json:"collector"`
+					} `json:"Partition"`
+					TotalSuccesses uint64 `json:"TotalSuccesses"`
+				} `json:"Jobs"`
+			} `json:"scheduler"`
+		}
+		if json.Unmarshal(rawS, &statusBody) != nil {
+			return false
+		}
+		invOK, runsOK := false, false
+		for _, j := range statusBody.Scheduler.Jobs {
+			if j.Partition.Collector == "inventory" && j.TotalSuccesses >= 1 {
+				invOK = true
+			}
+			if j.Partition.Collector == "runs" && j.TotalSuccesses >= 1 {
+				runsOK = true
+			}
+		}
+		if !invOK || !runsOK {
+			return false
+		}
+		fams, _, pErr := ScrapeProm(promURL)
+		if pErr != nil {
+			return false
+		}
+		ws, okWS := SumPromScope(fams, "hcp_terraform_workspace_count", telemetry.ScopeOrganization, "org-proof-01")
+		return okWS && ws == 40
 	})
 	authRecovery := time.Since(rotStart)
 
@@ -1009,6 +1069,7 @@ func TestProof_InProcess_UnavailableTiers_AbruptRecovery_And_ScaleMemory(t *test
 		svc1, err := app.New(cfg1,
 			app.WithAdminListen("127.0.0.1:0"),
 			app.WithPrometheusListen("127.0.0.1:0"),
+			app.WithSchedulerInitialJitter(scheduler.NoJitter),
 			app.WithStatePersistInterval(1*time.Hour),
 			app.WithExtraInstruments(extraInsts...),
 			app.WithOptionalCollectors(app.OptionalCollectors{
@@ -1072,33 +1133,80 @@ func TestProof_InProcess_UnavailableTiers_AbruptRecovery_And_ScaleMemory(t *test
 		}
 		defer func() { _ = svc1.Shutdown(context.Background()) }()
 
-		org := cfg1.Terraform.Organizations[0]
-		cli := svc1.OrgClients()[org.EffectiveName()].API
-		if _, err := svc1.InventoryCollector().Collect(context.Background(), org, cli); err != nil {
+		if err := svc1.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc1.RunsCollector().Collect(context.Background(), org, cli); err != nil {
-			t.Fatal(err)
+
+		expectedPromFamilies := []string{
+			"hcp_terraform_cost_delta",
+			"hcp_terraform_cost_estimate_count",
+			"hcp_terraform_policy_count",
+			"hcp_terraform_plan_count_total",
+			"hcp_terraform_stack_count",
+			"hcp_terraform_state_serial",
 		}
-		if _, err := rdCol.Collect(context.Background(), org, cli); err != nil {
-			t.Fatal(err)
+		expectedOTLPMetrics := []string{
+			telemetry.MetricCostDelta,
+			cost.MetricCostEstimateCount,
+			telemetry.MetricPolicyCount,
+			rundetail.MetricPlanCount,
+			"hcp.terraform.stack.count",
+			"hcp.terraform.state.serial",
 		}
-		if _, err := polCol.Collect(context.Background(), org, cli); err != nil {
-			t.Fatal(err)
+		deadline := time.Now().Add(12 * time.Second)
+		var missingProm, missingOTLP []string
+		published := false
+		for time.Now().Before(deadline) {
+			missingProm = nil
+			missingOTLP = nil
+			comp, okC := sumViewOrgCounter(svc1.SnapshotReader().Read(), telemetry.MetricRunCompleted, "org-proof-01")
+			fams, _, pErr := ScrapeProm(svc1.PrometheusURL())
+			if pErr == nil {
+				for _, fam := range expectedPromFamilies {
+					if _, ok := fams[fam]; !ok {
+						missingProm = append(missingProm, fam)
+					}
+				}
+			} else {
+				missingProm = append(missingProm, "scrape_err:"+pErr.Error())
+			}
+			for _, name := range expectedOTLPMetrics {
+				if !otlpRecv.HasMetric(name) {
+					missingOTLP = append(missingOTLP, name)
+				}
+			}
+			if okC && comp == 8 && len(missingProm) == 0 && len(missingOTLP) == 0 {
+				published = true
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-		if _, err := costCol.Collect(context.Background(), org, cli); err != nil {
-			t.Fatal(err)
+		if !published {
+			t.Fatalf("timed out waiting for svc1 optional-collector metrics: missingProm=%v missingOTLP=%v", missingProm, missingOTLP)
 		}
 
 		preComp, okPre := sumViewOrgCounter(svc1.SnapshotReader().Read(), telemetry.MetricRunCompleted, "org-proof-01")
 		if !okPre || preComp != 8 {
 			t.Fatalf("pre-crash completed = (%v, %v), want 8", preComp, okPre)
 		}
+		fams1, prom1Raw, err := ScrapeProm(svc1.PrometheusURL())
+		if err != nil {
+			t.Fatalf("scrape svc1 prometheus: %v", err)
+		}
+		for _, fam := range expectedPromFamilies {
+			if _, ok := fams1[fam]; !ok {
+				t.Fatalf("missing optional-collector Prometheus family %s on svc1", fam)
+			}
+		}
+		_, h1Raw, _ := HTTPGet(svc1.AdminURL() + "/healthz")
+		_, r1Raw, _ := HTTPGet(svc1.AdminURL() + "/readyz")
+		_, s1Raw, _ := HTTPGet(svc1.AdminURL() + "/status")
 
 		// Capture bbolt backup BEFORE PersistState or Shutdown (abrupt SIGKILL simulation).
 		if err := svc1.CheckpointStore().Backup(CheckpointDBPath(crashDir)); err != nil {
 			t.Fatal(err)
 		}
+		_ = svc1.Shutdown(context.Background())
 
 		cfg2 := makeInProcConfig(crashDir, up.URL(), otlpRecv.URL(), canaries)
 		svc2, err := app.New(cfg2,
@@ -1130,21 +1238,21 @@ func TestProof_InProcess_UnavailableTiers_AbruptRecovery_And_ScaleMemory(t *test
 			t.Fatalf("post-crash double counting: got %v, want %v", afterComp, preComp)
 		}
 
-		_, promRaw, _ := ScrapeProm(svc2.PrometheusURL())
-		_, hRaw, _ := HTTPGet(svc2.AdminURL() + "/healthz")
-		_, rRaw, _ := HTTPGet(svc2.AdminURL() + "/readyz")
-		_, sRaw, _ := HTTPGet(svc2.AdminURL() + "/status")
+		_, prom2Raw, _ := ScrapeProm(svc2.PrometheusURL())
+		_, h2Raw, _ := HTTPGet(svc2.AdminURL() + "/healthz")
+		_, r2Raw, _ := HTTPGet(svc2.AdminURL() + "/readyz")
+		_, s2Raw, _ := HTTPGet(svc2.AdminURL() + "/status")
 		_ = svc2.Shutdown(context.Background())
 
 		mRaw, lRaw, tRaw := otlpRecv.RawPayloads()
 		scanRes, err := ScanAllSurfaces(canaries, SurfaceData{
 			OTLPLogsRaw:      lRaw,
-			PrometheusText:   promRaw,
+			PrometheusText:   prom1Raw + "\n" + prom2Raw,
 			OTLPMetricsRaw:   mRaw,
 			OTLPTracesRaw:    tRaw,
-			AdminHealthz:     string(hRaw),
-			AdminReadyz:      string(rRaw),
-			AdminStatus:      string(sRaw),
+			AdminHealthz:     string(h1Raw) + string(h2Raw),
+			AdminReadyz:      string(r1Raw) + string(r2Raw),
+			AdminStatus:      string(s1Raw) + string(s2Raw),
 			CheckpointDBPath: CheckpointDBPath(crashDir),
 		})
 		if err != nil {

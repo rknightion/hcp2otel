@@ -210,6 +210,31 @@ func (r *OTLPReceiver) LatestMetrics() *collectormetricspb.ExportMetricsServiceR
 	return r.metricRequests[len(r.metricRequests)-1]
 }
 
+// HasMetric reports whether any accepted OTLP metrics batch contains metricName
+// with at least one data point.
+func (r *OTLPReceiver) HasMetric(metricName string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, req := range r.metricRequests {
+		for _, rm := range req.ResourceMetrics {
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					if m.GetName() != metricName {
+						continue
+					}
+					if len(otlpNumberDataPoints(m)) > 0 {
+						return true
+					}
+					if h, ok := m.Data.(*metricspb.Metric_Histogram); ok && h.Histogram != nil && len(h.Histogram.GetDataPoints()) > 0 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 // AllLogs returns all accepted OTLP LogRecords in delivery order.
 func (r *OTLPReceiver) AllLogs() []*logpb.LogRecord {
 	r.mu.Lock()

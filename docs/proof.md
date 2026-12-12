@@ -6,7 +6,7 @@ This document records the offline verification harness in `internal/proof/` and 
 
 - Host and toolchain: `go1.27.5 linux/arm64`
 - All runs executed against local synthetic HTTP upstreams and a local OTLP receiver (`example.invalid` / `127.0.0.1`). No live HCP API calls are made.
-- Build-tag wiring (`internal/proof/race_enabled.go` and `internal/proof/race_disabled.go`, defining `proofRaceEnabled`) ensures `BuildBinary` compiles the child `hcp2otel` binary with `-race` and `CGO_ENABLED=1` whenever the proof tests run with `-race`, and compiles a standard uninstrumented production binary otherwise. A `2x` (`50s`) sweep timeout budget applies only when `proofRaceEnabled` is true; non-race runs retain the strict `25s` sweep timeout budget.
+- Build-tag wiring (`internal/proof/race_enabled.go` and `internal/proof/race_disabled.go`, defining `proofRaceEnabled`) ensures `BuildBinary` compiles the child `hcp2otel` binary with `-race` and `CGO_ENABLED=1` whenever the proof tests run with `-race`, and compiles a standard uninstrumented production binary otherwise. A `4x` (`100s`) sweep timeout budget applies only when `proofRaceEnabled` is true; non-race runs retain the strict `25s` sweep timeout budget.
 
 Run the proof suite with `-race` (covers both parent harness and compiled child binary):
 
@@ -40,38 +40,38 @@ Measured by `TestProof_CompiledBinary_Scale10k_Cardinality_And_Privacy` driving 
 
 | Metric | `-race` Child Binary | Standard Binary (Non-Race) | Notes |
 | --- | --- | --- | --- |
-| Full 10,000-workspace sweep duration | `8.457s` | `4.358s` | Time from binary start to complete 10,000-workspace Prometheus and OTLP publication |
-| Max collection age at capture | `8.319s` | `4.170s` | Observed collection lag after full sweep |
-| Upstream HTTP requests | `720` (`718` `200`, `2` `403`) | `651` (`649` `200`, `2` `403`) | Includes `403` denied access surface probe |
+| Full 10,000-workspace sweep duration | `17.986s` | `4.82s` | Time from binary start to complete 10,000-workspace Prometheus and OTLP publication |
+| Max collection age at capture | `10.373s` | `4.471s` | Observed collection lag after full sweep |
+| Upstream HTTP requests | `1,275` (`1,273` `200`, `2` `403`) | `666` (`664` `200`, `2` `403`) | Includes `403` denied access surface probe |
 | Prometheus total series (`workspace_limit: 1000`) | `3,469` | `3,469` | Strictly bounded well below the 76,754 series budget in `docs/metrics.md` |
 | Distinct workspace IDs in Prometheus | `1,000` | `1,000` | Enforced at `workspace_limit: 1000` across workspace-scoped metrics |
 | Organisation & project rollup accuracy | `10,000` / `1,000` each | `10,000` / `1,000` each | All 10,000 workspaces counted accurately despite the 1,000-workspace detail cap |
 | OTLP metric data points (captured batch) | `3,243` | `3,243` | Organisation `hcp_terraform_workspace_count` sums to `10,000` |
-| Compiled process resident memory (`VmRSS`) | `250.32 MiB` | `55.94 MiB` | `-race` shadow memory adds ~194 MiB overhead over the `55.94 MiB` standard binary footprint |
+| Compiled process resident memory (`VmRSS`) | `265.21 MiB` | `69.07 MiB` | `-race` shadow memory adds ~196 MiB overhead over the `69.07 MiB` standard binary footprint |
 | On-disk `bbolt` state (`checkpoint.db`) | `1,048,576` bytes (`1.00 MiB`) | `1,048,576` bytes (`1.00 MiB`) | Persistent checkpoint and outbox database size after sweep |
 
 Capped vs uncapped cardinality delta (`TestProof_InProcess_UnavailableTiers_AbruptRecovery_And_ScaleMemory/scale_10k_cardinality_cap_vs_uncapped_memory_and_series`):
 
 | Build / Configuration | Inventory Series | `HeapAlloc` | `HeapInuse` | Sweep Heap Delta | Sweep Duration |
 | --- | --- | --- | --- | --- | --- |
-| `-race` Capped (`workspace_limit: 1000`) | `2,056` | `70.28 MiB` | `78.61 MiB` | `+2.06 MiB` | `6.294s` |
-| `-race` Uncapped (`workspace_limit: 10000`) | `20,056` | `85.63 MiB` | `98.89 MiB` | `+17.35 MiB` | `6.579s` |
-| Non-race Capped (`workspace_limit: 1000`) | `2,056` | `70.53 MiB` | `78.31 MiB` | `+2.33 MiB` | `430ms` |
-| Non-race Uncapped (`workspace_limit: 10000`) | `20,056` | `85.31 MiB` | `93.73 MiB` | `+17.05 MiB` | `502ms` |
+| `-race` Capped (`workspace_limit: 1000`) | `2,056` | `70.13 MiB` | `77.59 MiB` | `+1.84 MiB` | `6.218s` |
+| `-race` Uncapped (`workspace_limit: 10000`) | `20,056` | `85.69 MiB` | `99.08 MiB` | `+17.35 MiB` | `6.537s` |
+| Non-race Capped (`workspace_limit: 1000`) | `2,056` | `70.70 MiB` | `78.30 MiB` | `+2.44 MiB` | `556ms` |
+| Non-race Uncapped (`workspace_limit: 10000`) | `20,056` | `85.37 MiB` | `93.45 MiB` | `+17.04 MiB` | `788ms` |
 
-The 10:1 cardinality cap reduces inventory series from `20,056` to `2,056` and cuts heap growth across a 10,000-workspace sweep by nearly an order of magnitude (`+2.06 MiB` vs `+17.35 MiB` under `-race`; `+2.33 MiB` vs `+17.05 MiB` non-race) while preserving exact organisation and project totals.
+The 10:1 cardinality cap reduces inventory series from `20,056` to `2,056` and cuts heap growth across a 10,000-workspace sweep by nearly an order of magnitude (`+1.84 MiB` vs `+17.35 MiB` under `-race`; `+2.44 MiB` vs `+17.04 MiB` non-race) while preserving exact organisation and project totals.
 
 ## Recovery and Fault-Tolerance Measurements
 
 | Scenario | Test Coverage | Observed Behaviour & Timing (`-race` / Non-Race) |
 | --- | --- | --- |
 | Signed webhooks + lost-hint polling repair | `TestProof_CompiledBinary_BusyRuns_Webhooks_And_RestartRecovery` | Valid HMAC webhook accepted with HTTP `202` and accelerated collection; unnotified new runs recovered on the next poll |
-| Clean `SIGTERM` restart against persistent `bbolt` state | `TestProof_CompiledBinary_BusyRuns_Webhooks_And_RestartRecovery` | Shutdown + `/readyz` recovery in `1.186s` (`63ms` non-race); cumulative completed runs (`163`) preserved immediately on restart and incremented strictly by `+1` to `164` (`histogram_count=570`, zero double-counting) |
-| Upstream `429 Retry-After: 1s` throttling | `TestProof_CompiledBinary_Throttling429_AuthRotation_And_BlockedOTLPOutbox` | Budget backoff prevents tight-loop retry storms on `/runs` while `429` is active; recovers healthy polling in `1.308s` (`1.313s` non-race) after fault clearance |
-| Blocked OTLP sink (`503`) and bounded outbox drain | `TestProof_CompiledBinary_Throttling429_AuthRotation_And_BlockedOTLPOutbox` | `bbolt` outbox (`max_outbox_bytes: 65536`) buffers metric deltas and run transition logs under cap (verified via `GET /status` `drops.outbox_bytes` and `drops.outbox_records`) during `503` outage, then drains in order with zero data loss in `833ms` (`1.069s` non-race) |
-| Auth failure (`401`) and `token_file` rotation | `TestProof_CompiledBinary_Throttling429_AuthRotation_And_BlockedOTLPOutbox` | Invalidated token triggers auth failure cleanly; updating `token_file` and restarting recovers collection in `53ms` (`52ms` non-race) with zero fabricated zeros |
+| Clean `SIGTERM` restart against persistent `bbolt` state | `TestProof_CompiledBinary_BusyRuns_Webhooks_And_RestartRecovery` | Shutdown + `/readyz` recovery in `5.856s` (`68ms` non-race); cumulative completed runs (`163`) preserved immediately on restart and incremented strictly by `+1` to `164` (`histogram_count=570`, zero double-counting) |
+| Upstream `429 Retry-After: 1s` throttling | `TestProof_CompiledBinary_Throttling429_AuthRotation_And_BlockedOTLPOutbox` | Budget backoff prevents tight-loop retry storms on `/runs` while `429` is active; recovers healthy polling in `1.242s` (`1.321s` non-race) after fault clearance |
+| Blocked OTLP sink (`503`) and bounded outbox drain | `TestProof_CompiledBinary_Throttling429_AuthRotation_And_BlockedOTLPOutbox` | `bbolt` outbox (`max_outbox_bytes: 65536`) buffers metric deltas and run transition logs under cap (verified via `GET /status` `drops.outbox_bytes` and `drops.outbox_records`) during `503` outage, then drains in order with zero data loss in `1.164s` (`1.052s` non-race) |
+| Auth failure (`401`) and `token_file` rotation | `TestProof_CompiledBinary_Throttling429_AuthRotation_And_BlockedOTLPOutbox` | Invalidated token triggers auth failure cleanly; updating `token_file` and restarting recovers collection - verified by `/readyz` (`ready:true,degraded:false`), upstream HTTP `200` requests, `/status` `inventory` + `runs` successes, and `/metrics` `workspace_count=40` - in `1.332s` (`1.114s` non-race) with zero fabricated zeros |
 | Unavailable tiers (`404` / `403` on Stacks, audit, native metrics, assessments) | `TestProof_InProcess_UnavailableTiers_AbruptRecovery_And_ScaleMemory` | Degrades coverage status in `/status` without emitting fabricated zero values |
-| Abrupt crash recovery (mid-run `checkpoint.db` copy) | `TestProof_InProcess_UnavailableTiers_AbruptRecovery_And_ScaleMemory` | Restores exact cumulative completed-run counter (`163`) and skips already-checkpointed runs cleanly with zero double-counting |
+| Abrupt crash recovery + optional collectors | `TestProof_InProcess_UnavailableTiers_AbruptRecovery_And_ScaleMemory` | Optional collectors (`cost`, `policy`, `rundetail`, `stacks`, `state`) verified present on both Prometheus and OTLP before backup; mid-run `checkpoint.db` copy restores exact cumulative completed-run counter (`8`) and skips already-checkpointed runs cleanly with zero double-counting |
 
 ## Privacy Scan Across All 5 Output Surfaces
 
