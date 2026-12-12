@@ -46,12 +46,28 @@ func (b *SyncedBuffer) String() string {
 }
 
 // BuildBinary compiles the production ./cmd/hcp2otel binary into a temporary directory.
+// When the proof test itself is compiled with -race, the child binary is also
+// compiled with -race and CGO_ENABLED=1 so race detection covers the subprocess.
 func BuildBinary(t *testing.T) string {
 	t.Helper()
 	binPath := filepath.Join(t.TempDir(), "hcp2otel")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", binPath, "../../cmd/hcp2otel") //nolint:gosec // builds local repo cmd
+	args := []string{"build", "-trimpath"}
+	if proofRaceEnabled {
+		args = append(args, "-race")
+	}
+	args = append(args, "-o", binPath, "../../cmd/hcp2otel")
+	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // builds local repo cmd
+	if proofRaceEnabled {
+		env := make([]string, 0, len(os.Environ())+1)
+		for _, e := range os.Environ() {
+			if !strings.HasPrefix(e, "CGO_ENABLED=") {
+				env = append(env, e)
+			}
+		}
+		cmd.Env = append(env, "CGO_ENABLED=1")
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build hcp2otel binary: %v\n%s", err, string(out))

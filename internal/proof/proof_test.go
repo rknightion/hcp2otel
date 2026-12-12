@@ -30,7 +30,17 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
-const proofTimeout = 25 * time.Second
+// proofSweepTimeout returns the 10,000-workspace sweep timeout. Under -race
+// both the parent harness and child hcp2otel binary carry race instrumentation
+// (~3x overhead), so a 2x budget multiplier is applied only when proofRaceEnabled
+// is true while keeping the strict 25s production budget for non-race runs.
+func proofSweepTimeout() time.Duration {
+	const base = 25 * time.Second
+	if proofRaceEnabled {
+		return 2 * base
+	}
+	return base
+}
 
 func TestProof_CompiledBinary_Scale10k_Cardinality_And_Privacy(t *testing.T) {
 	canaries := NewCanarySet("scale10k")
@@ -131,7 +141,7 @@ webhook:
 
 	// Wait until all default + opt-in partitions have succeeded AND OTLP has received
 	// the 10,000-workspace snapshot, logs, and self-tracing spans.
-	WaitUntil(t, proofTimeout, "10,000-workspace full sweep in Prometheus and OTLP", func() bool {
+	WaitUntil(t, proofSweepTimeout(), "10,000-workspace full sweep in Prometheus and OTLP", func() bool {
 		latest := otlpRecv.LatestMetrics()
 		ws, ok := SumOTLPScope(latest, telemetry.MetricWorkspaceCount, telemetry.ScopeOrganization, "org-proof-01")
 		if !ok || ws != 10000 {
@@ -685,6 +695,7 @@ admin:
 
 	var lastComp float64
 	var lastOutbox int64
+	var lastOutboxRecords int64
 	var lastStatusRaw string
 	deadline := time.Now().Add(8 * time.Second)
 	committedOutbox := false
@@ -697,15 +708,19 @@ admin:
 			if err == nil && st == http.StatusOK {
 				lastStatusRaw = string(raw)
 				var status struct {
-					Ready            bool  `json:"ready"`
-					CheckpointOutbox int64 `json:"checkpoint_outbox_bytes"`
+					Ready bool `json:"ready"`
+					Drops struct {
+						OutboxRecords int64 `json:"outbox_records"`
+						OutboxBytes   int64 `json:"outbox_bytes"`
+					} `json:"drops"`
 				}
 				if json.Unmarshal(raw, &status) == nil {
-					lastOutbox = status.CheckpointOutbox
-					if status.CheckpointOutbox > 65536 {
-						t.Fatalf("outbox exceeded 65536 byte cap: %d", status.CheckpointOutbox)
+					lastOutbox = status.Drops.OutboxBytes
+					lastOutboxRecords = status.Drops.OutboxRecords
+					if status.Drops.OutboxBytes > 65536 {
+						t.Fatalf("outbox exceeded 65536 byte cap: %d", status.Drops.OutboxBytes)
 					}
-					if ok && comp >= preOutboxCompleted+12 && status.Ready && status.CheckpointOutbox > 0 {
+					if ok && comp >= preOutboxCompleted+12 && status.Ready && status.Drops.OutboxBytes > 0 && status.Drops.OutboxRecords > 0 {
 						committedOutbox = true
 						break
 					}
@@ -715,8 +730,8 @@ admin:
 		time.Sleep(50 * time.Millisecond)
 	}
 	if !committedOutbox {
-		t.Fatalf("timed out waiting for runs outbox commit: preComp=%v lastComp=%v lastOutbox=%d stderr=%s status=%s",
-			preOutboxCompleted, lastComp, lastOutbox, proc1.Stderr.String(), lastStatusRaw)
+		t.Fatalf("timed out waiting for runs outbox commit: preComp=%v lastComp=%v lastOutbox=%d lastOutboxRecords=%d stderr=%s status=%s",
+			preOutboxCompleted, lastComp, lastOutbox, lastOutboxRecords, proc1.Stderr.String(), lastStatusRaw)
 	}
 
 	// Now push enough audit events to hit the 64 KiB max_outbox_bytes cap and confirm bounded outbox.
@@ -729,16 +744,19 @@ admin:
 			return false
 		}
 		var status struct {
-			Ready            bool  `json:"ready"`
-			CheckpointOutbox int64 `json:"checkpoint_outbox_bytes"`
+			Ready bool `json:"ready"`
+			Drops struct {
+				OutboxRecords int64 `json:"outbox_records"`
+				OutboxBytes   int64 `json:"outbox_bytes"`
+			} `json:"drops"`
 		}
 		if json.Unmarshal(raw, &status) != nil {
 			return false
 		}
-		if status.CheckpointOutbox > 65536 {
-			t.Fatalf("outbox exceeded 65536 byte cap: %d", status.CheckpointOutbox)
+		if status.Drops.OutboxBytes > 65536 {
+			t.Fatalf("outbox exceeded 65536 byte cap: %d", status.Drops.OutboxBytes)
 		}
-		return status.Ready && status.CheckpointOutbox > 40000
+		return status.Ready && status.Drops.OutboxBytes > 40000 && status.Drops.OutboxRecords > 0
 	})
 
 	// Recover OTLP /v1/logs sink -> verify outbox drains to 0 and all 12 queued run events arrive in order.
@@ -750,12 +768,15 @@ admin:
 			return false
 		}
 		var status struct {
-			CheckpointOutbox int64 `json:"checkpoint_outbox_bytes"`
+			Drops struct {
+				OutboxRecords int64 `json:"outbox_records"`
+				OutboxBytes   int64 `json:"outbox_bytes"`
+			} `json:"drops"`
 		}
 		if json.Unmarshal(raw, &status) != nil {
 			return false
 		}
-		if status.CheckpointOutbox != 0 {
+		if status.Drops.OutboxBytes != 0 || status.Drops.OutboxRecords != 0 {
 			return false
 		}
 		logs := otlpRecv.AllLogs()
