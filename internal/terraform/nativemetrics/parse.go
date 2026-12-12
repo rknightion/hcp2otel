@@ -75,6 +75,7 @@ func (s *ParseStats) recordAnomaly(msg string) {
 // prior to overlap filtering, counter delta calculation, and scope rollup.
 type ParsedSample struct {
 	Family            FamilySpec
+	SourceKey         string
 	Observation       telemetry.Observation
 	ExplicitTimestamp bool
 }
@@ -173,7 +174,7 @@ func ParseExposition(body []byte, opts ParseOptions) (*ParseResult, error) {
 				continue
 			}
 
-			key := normalizedSampleKey(sample.Observation)
+			key := sample.SourceKey
 			if prev, exists := dedup[key]; exists {
 				res.Stats.DuplicateSeriesDropped++
 				res.Stats.recordAnomaly(fmt.Sprintf("deduplicated duplicate series for %q", spec.SourceName))
@@ -317,6 +318,7 @@ func parseSingleMetric(
 
 	return ParsedSample{
 		Family:            spec,
+		SourceKey:         sourceSeriesKey(spec, orgID, labels),
 		Observation:       obs,
 		ExplicitTimestamp: explicitTS,
 	}, true
@@ -534,6 +536,29 @@ func shouldReplaceDuplicate(prev, next ParsedSample) bool {
 	return next.Observation.ObservedAt.After(prev.Observation.ObservedAt)
 }
 
+func sourceSeriesKey(spec FamilySpec, orgID string, labels map[string]string) string {
+	keys := slices.Clone(spec.AllowedSourceLabels)
+	slices.Sort(keys)
+
+	var b strings.Builder
+	writeField := func(s string) {
+		b.WriteString(strconv.Itoa(len(s)))
+		b.WriteByte(':')
+		b.WriteString(s)
+		b.WriteByte('|')
+	}
+	writeField(spec.SourceName)
+	for _, k := range keys {
+		writeField(k)
+		if k == "organization_id" {
+			writeField(orgID)
+			continue
+		}
+		writeField(strings.TrimSpace(labels[k]))
+	}
+	return b.String()
+}
+
 func normalizedSampleKey(obs telemetry.Observation) string {
 	var b strings.Builder
 	writeField := func(s string) {
@@ -555,7 +580,10 @@ func normalizedSampleKey(obs telemetry.Observation) string {
 }
 
 func compareParsedSample(a, b ParsedSample) int {
-	return compareObservation(a.Observation, b.Observation)
+	if c := compareObservation(a.Observation, b.Observation); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.SourceKey, b.SourceKey)
 }
 
 func compareObservation(a, b telemetry.Observation) int {

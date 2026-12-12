@@ -957,6 +957,287 @@ func TestConfigValidationErrors(t *testing.T) {
 	}
 }
 
+func TestSameClassHTTPStatusesPreserveSourceSeriesAndSumDeltas(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	cat, err := nativemetrics.DefaultCatalogueWithExtra()
+	if err != nil {
+		t.Fatalf("DefaultCatalogueWithExtra: %v", err)
+	}
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	fetcher := &stubFetcher{
+		origin: "https://api.cloud.hashicorp.com",
+		org:    "example-org",
+		body: []byte(strings.Join([]string{
+			"# TYPE terraform_vcs_ingress_request_total counter",
+			`terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-1",workspace="ws-a",vcs_provider="github",status="200"} 3`,
+			// Identical raw source series with extra unknown label -> deduplicated (not summed!).
+			`terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-1",workspace="ws-a",vcs_provider="github",status="200",pod="p2"} 3`,
+			// Distinct raw source series in the same 2xx class -> preserved & summed!
+			`terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-1",workspace="ws-a",vcs_provider="github",status="201"} 2`,
+			// Distinct raw unknown gauge statuses clamping to "unknown" -> preserved & summed!
+			"# TYPE terraform_tfc_agents gauge",
+			`terraform_tfc_agents{agent_pool_id="apool-ex-01",organization_id="org-example-01",status="starting"} 1`,
+			`terraform_tfc_agents{agent_pool_id="apool-ex-01",organization_id="org-example-01",status="terminating"} 2`,
+		}, "\n") + "\n"),
+	}
+
+	collector, err := nativemetrics.NewCollector(nativemetrics.Config{
+		Client:         fetcher,
+		OrganizationID: "org-example-01",
+		Catalogue:      cat,
+		Writer:         store,
+		Clock:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	res1, err := collector.CollectOnce(context.Background())
+	if err != nil {
+		t.Fatalf("CollectOnce #1: %v", err)
+	}
+	if res1.Stats.DuplicateSeriesDropped != 1 {
+		t.Fatalf("DuplicateSeriesDropped = %d, want 1", res1.Stats.DuplicateSeriesDropped)
+	}
+
+	view1 := store.ReadAt(now)
+	assertHasCounterScope(t, view1, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeOrganization, "", "", 5)
+	assertHasCounterScope(t, view1, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeProject, "prj-1", "", 5)
+	assertHasCounterScope(t, view1, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeWorkspace, "prj-1", "ws-a", 5)
+	assertHasGauge(t, view1, nativemetrics.MetricNativeAgentCount, 3)
+
+	// Scrape 2: status=200 increases 3 -> 5 (+2) and status=201 increases 2 -> 6 (+4). Total must become 5 + 6 = 11.
+	fetcher.body = []byte(strings.Join([]string{
+		"# TYPE terraform_vcs_ingress_request_total counter",
+		`terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-1",workspace="ws-a",vcs_provider="github",status="200"} 5`,
+		`terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-1",workspace="ws-a",vcs_provider="github",status="201"} 6`,
+	}, "\n") + "\n")
+	if _, err := collector.CollectOnce(context.Background()); err != nil {
+		t.Fatalf("CollectOnce #2: %v", err)
+	}
+
+	view2 := store.ReadAt(now)
+	assertHasCounterScope(t, view2, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeOrganization, "", "", 11)
+	assertHasCounterScope(t, view2, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeProject, "prj-1", "", 11)
+	assertHasCounterScope(t, view2, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeWorkspace, "prj-1", "ws-a", 11)
+}
+
+type failingWriter struct {
+	store          *snapshot.Store
+	failPublishErr error
+	failDeltaErr   error
+}
+
+func (w *failingWriter) Publish(u snapshot.PartitionUpdate) error {
+	if w.failPublishErr != nil {
+		return w.failPublishErr
+	}
+	return w.store.Publish(u)
+}
+
+func (w *failingWriter) RecordFailure(key snapshot.PartitionKey, cov snapshot.Coverage, interval time.Duration, at time.Time, msg string) error {
+	return w.store.RecordFailure(key, cov, interval, at, msg)
+}
+
+func (w *failingWriter) RemovePartition(key snapshot.PartitionKey) bool {
+	return w.store.RemovePartition(key)
+}
+
+func (w *failingWriter) AddCounter(obs telemetry.Observation) error {
+	return w.store.AddCounter(obs)
+}
+
+func (w *failingWriter) RecordHistogram(obs telemetry.Observation) error {
+	return w.store.RecordHistogram(obs)
+}
+
+func (w *failingWriter) RecordHistogramSample(base telemetry.Observation, sample float64) error {
+	return w.store.RecordHistogramSample(base, sample)
+}
+
+func (w *failingWriter) ApplyDeltas(deltas ...telemetry.Observation) error {
+	if w.failDeltaErr != nil {
+		return w.failDeltaErr
+	}
+	return w.store.ApplyDeltas(deltas...)
+}
+
+func (w *failingWriter) RemoveCounters(orgID, instrument string) int {
+	return w.store.RemoveCounters(orgID, instrument)
+}
+
+func TestFailedWriterDoesNotAdvanceCounterBaselines(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	cat, err := nativemetrics.DefaultCatalogueWithExtra()
+	if err != nil {
+		t.Fatalf("DefaultCatalogueWithExtra: %v", err)
+	}
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fw := &failingWriter{
+		store:          store,
+		failPublishErr: errors.New("publish failed"),
+	}
+	fetcher := &stubFetcher{
+		origin: "https://api.cloud.hashicorp.com",
+		org:    "example-org",
+		body: []byte(strings.Join([]string{
+			"# TYPE terraform_run_transitions_total counter",
+			`terraform_run_transitions_total{organization_id="org-example-01",phase="planning"} 5`,
+		}, "\n") + "\n"),
+	}
+
+	collector, err := nativemetrics.NewCollector(nativemetrics.Config{
+		Client:         fetcher,
+		OrganizationID: "org-example-01",
+		Catalogue:      cat,
+		Reader:         store,
+		Writer:         fw,
+		Clock:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	// Scrape 1 fails on Publish -> baseline must NOT advance.
+	if _, err := collector.CollectOnce(context.Background()); err == nil {
+		t.Fatal("expected Publish error on scrape 1")
+	}
+	if len(collector.CounterBaselinesSnapshot()) != 0 {
+		t.Fatalf("expected empty baselines after Publish failure, got %v", collector.CounterBaselinesSnapshot())
+	}
+
+	// Scrape 2 fails on ApplyDeltas -> baseline must STILL NOT advance.
+	fw.failPublishErr = nil
+	fw.failDeltaErr = errors.New("apply deltas failed")
+	if _, err := collector.CollectOnce(context.Background()); err == nil {
+		t.Fatal("expected ApplyDeltas error on scrape 2")
+	}
+	if len(collector.CounterBaselinesSnapshot()) != 0 {
+		t.Fatalf("expected empty baselines after ApplyDeltas failure, got %v", collector.CounterBaselinesSnapshot())
+	}
+
+	// Scrape 3 succeeds with identical upstream value 5 -> delta 5 must be emitted and committed.
+	fw.failDeltaErr = nil
+	if _, err := collector.CollectOnce(context.Background()); err != nil {
+		t.Fatalf("CollectOnce #3: %v", err)
+	}
+	view3 := store.ReadAt(now)
+	assertHasCounter(t, view3, nativemetrics.MetricNativeRunTransitions, 5, telemetry.Attribute{Key: telemetry.AttrPhase, Value: "planning"})
+
+	// Scrape 4 advances upstream to 8 but fails ApplyDeltas -> baseline remains 5.
+	fetcher.body = []byte(strings.Join([]string{
+		"# TYPE terraform_run_transitions_total counter",
+		`terraform_run_transitions_total{organization_id="org-example-01",phase="planning"} 8`,
+	}, "\n") + "\n")
+	fw.failDeltaErr = errors.New("apply deltas failed")
+	if _, err := collector.CollectOnce(context.Background()); err == nil {
+		t.Fatal("expected ApplyDeltas error on scrape 4")
+	}
+
+	// Scrape 5 succeeds with upstream still 8 -> delta 3 must be emitted, reaching total 8.
+	fw.failDeltaErr = nil
+	if _, err := collector.CollectOnce(context.Background()); err != nil {
+		t.Fatalf("CollectOnce #5: %v", err)
+	}
+	view5 := store.ReadAt(now)
+	assertHasCounter(t, view5, nativemetrics.MetricNativeRunTransitions, 8, telemetry.Attribute{Key: telemetry.AttrPhase, Value: "planning"})
+}
+
+func TestSuppressedCounterSeriesRemovedOnAPIRecoveryAndResumesCleanly(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	cat, err := nativemetrics.DefaultCatalogueWithExtra()
+	if err != nil {
+		t.Fatalf("DefaultCatalogueWithExtra: %v", err)
+	}
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	runsPartition := snapshot.PartitionKey{
+		Product:        "terraform",
+		Host:           "app.terraform.io",
+		OrganizationID: "org-example-01",
+		Collector:      "runs",
+		Scope:          telemetry.ScopeOrganization,
+	}
+	// Start with API runs unavailable so native completed runs counter falls back.
+	if err := store.RecordFailure(runsPartition, snapshot.CoverageUnavailable, 1*time.Minute, start, "503"); err != nil {
+		t.Fatalf("RecordFailure runs: %v", err)
+	}
+
+	fetcher := &stubFetcher{
+		origin: "https://api.cloud.hashicorp.com",
+		org:    "example-org",
+		body: []byte(strings.Join([]string{
+			"# TYPE terraform_runs_completed_total counter",
+			`terraform_runs_completed_total{organization_id="org-example-01",status="applied"} 4`,
+		}, "\n") + "\n"),
+	}
+	collector, err := nativemetrics.NewCollector(nativemetrics.Config{
+		Client:         fetcher,
+		OrganizationID: "org-example-01",
+		OverlapPolicy:  nativemetrics.OverlapPreferAPI,
+		Catalogue:      cat,
+		Writer:         store,
+		Clock:          clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	if _, err := collector.CollectOnce(context.Background()); err != nil {
+		t.Fatalf("CollectOnce #1 (runs unavailable): %v", err)
+	}
+	assertHasCounter(t, store.ReadAt(clk.Now()), nativemetrics.MetricNativeRunCompleted, 4, telemetry.Attribute{Key: telemetry.AttrStatus, Value: "applied"})
+
+	// API runs partition recovers to healthy; native completed counter advances to 7 while suppressed.
+	clk.Advance(30 * time.Second)
+	if err := store.Publish(snapshot.PartitionUpdate{
+		Key:          runsPartition,
+		Observations: []telemetry.Observation{telemetry.NewGauge(telemetry.MetricRunActive, telemetry.ScopeOrganization, "org-example-01", 0, telemetry.Attribute{Key: telemetry.AttrPhase, Value: "planning"}).WithObservedAt(clk.Now())},
+		Coverage:     snapshot.CoverageHealthy,
+		CollectedAt:  clk.Now(),
+		Interval:     1 * time.Minute,
+		Complete:     true,
+	}); err != nil {
+		t.Fatalf("Publish healthy runs: %v", err)
+	}
+	fetcher.body = []byte(strings.Join([]string{
+		"# TYPE terraform_runs_completed_total counter",
+		`terraform_runs_completed_total{organization_id="org-example-01",status="applied"} 7`,
+	}, "\n") + "\n")
+
+	if _, err := collector.CollectOnce(context.Background()); err != nil {
+		t.Fatalf("CollectOnce #2 (runs healthy): %v", err)
+	}
+	// Previously emitted hcp.terraform.native.run.completed must be removed from ReadAt!
+	assertNoInstrument(t, store.ReadAt(clk.Now()), nativemetrics.MetricNativeRunCompleted)
+
+	// API runs fails again later; upstream native counter is now 9 -> only post-recovery increment (9 - 7 = 2) is emitted.
+	clk.Advance(30 * time.Second)
+	if err := store.RecordFailure(runsPartition, snapshot.CoverageUnavailable, 1*time.Minute, clk.Now(), "503"); err != nil {
+		t.Fatalf("RecordFailure runs again: %v", err)
+	}
+	fetcher.body = []byte(strings.Join([]string{
+		"# TYPE terraform_runs_completed_total counter",
+		`terraform_runs_completed_total{organization_id="org-example-01",status="applied"} 9`,
+	}, "\n") + "\n")
+
+	if _, err := collector.CollectOnce(context.Background()); err != nil {
+		t.Fatalf("CollectOnce #3 (runs unavailable again): %v", err)
+	}
+	assertHasCounter(t, store.ReadAt(clk.Now()), nativemetrics.MetricNativeRunCompleted, 2, telemetry.Attribute{Key: telemetry.AttrStatus, Value: "applied"})
+}
+
 func assertHasCollectionAge(t *testing.T, view *snapshot.ReadView, collector string, wantSeconds float64) {
 	t.Helper()
 	for _, g := range view.Gauges {

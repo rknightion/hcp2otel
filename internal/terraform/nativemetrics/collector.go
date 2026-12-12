@@ -3,6 +3,7 @@ package nativemetrics
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -84,9 +85,14 @@ type ScrapeResult struct {
 	Stats                         ParseStats
 }
 
+type counterRemover interface {
+	RemoveCounters(organizationID, instrument string) int
+}
+
 type counterBaseline struct {
-	prevValue float64
-	emitted   bool
+	instrument string
+	prevValue  float64
+	emitted    bool
 }
 
 // Collector scrapes /telemetry/hcpt/{organization_id}/metrics via a read-only
@@ -108,6 +114,7 @@ type Collector struct {
 	writer        snapshot.Writer
 	clock         func() time.Time
 
+	scrapeMu     sync.Mutex
 	mu           sync.Mutex
 	prevCounters map[string]counterBaseline
 }
@@ -239,6 +246,9 @@ func (c *Collector) CollectOnce(ctx context.Context) (*ScrapeResult, error) {
 }
 
 func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time) (*ScrapeResult, error) {
+	c.scrapeMu.Lock()
+	defer c.scrapeMu.Unlock()
+
 	if nowFn == nil {
 		nowFn = c.clock
 	}
@@ -271,7 +281,8 @@ func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time
 		return nil, err
 	}
 
-	gauges, counterDeltas, suppressed, err := c.materialize(parsed, decision)
+	staged := c.snapshotBaselines()
+	gauges, counterDeltas, suppressed, suppressedCounters, err := c.materialize(parsed, decision, staged)
 	if err != nil {
 		if c.writer != nil {
 			_ = c.writer.RecordFailure(c.partitionKey, snapshot.CoverageUnavailable, c.interval, now, err.Error())
@@ -301,7 +312,14 @@ func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time
 				return nil, err
 			}
 		}
+		if remover, ok := c.writer.(counterRemover); ok {
+			for _, instName := range suppressedCounters {
+				remover.RemoveCounters(c.orgID, instName)
+			}
+		}
 	}
+
+	c.commitBaselines(staged)
 
 	return &ScrapeResult{
 		Partition:                     c.partitionKey,
@@ -315,10 +333,23 @@ func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time
 	}, nil
 }
 
+func (c *Collector) snapshotBaselines() map[string]counterBaseline {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.prevCounters)
+}
+
+func (c *Collector) commitBaselines(staged map[string]counterBaseline) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prevCounters = staged
+}
+
 func (c *Collector) materialize(
 	parsed *ParseResult,
 	decision OverlapDecision,
-) (gauges []telemetry.Observation, counterDeltas []telemetry.Observation, suppressed int, err error) {
+	staged map[string]counterBaseline,
+) (gauges []telemetry.Observation, counterDeltas []telemetry.Observation, suppressed int, suppressedCounters []string, err error) {
 	byFamily := make(map[string][]ParsedSample)
 	wsIDs := make([]string, 0)
 	for _, s := range parsed.Samples {
@@ -330,7 +361,21 @@ func (c *Collector) materialize(
 
 	admission, err := c.admitter.Admit(c.orgID, wsIDs)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, 0, nil, err
+	}
+
+	suppressedSet := make(map[string]struct{})
+	for _, spec := range allowedFamilySpecs {
+		if spec.ExpectedType == dto.MetricType_COUNTER && !decision.ShouldEmit(spec) {
+			suppressedCounters = append(suppressedCounters, spec.InstrumentName)
+			suppressedSet[spec.InstrumentName] = struct{}{}
+		}
+	}
+	for k, st := range staged {
+		if _, isSuppressed := suppressedSet[st.instrument]; isSuppressed {
+			st.emitted = false
+			staged[k] = st
+		}
 	}
 
 	familyNames := make([]string, 0, len(byFamily))
@@ -338,9 +383,6 @@ func (c *Collector) materialize(
 		familyNames = append(familyNames, name)
 	}
 	slices.Sort(familyNames)
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	for _, famName := range familyNames {
 		samples := byFamily[famName]
@@ -352,7 +394,7 @@ func (c *Collector) materialize(
 			// fallback to native metrics never double-counts prior totals.
 			if spec.ExpectedType == dto.MetricType_COUNTER {
 				for _, s := range samples {
-					c.recordSuppressedCounterLocked(s.Observation)
+					recordSuppressedCounter(staged, s)
 				}
 			}
 			continue
@@ -362,14 +404,14 @@ func (c *Collector) materialize(
 		case dto.MetricType_GAUGE:
 			built, err := c.materializeGaugeFamily(spec, samples, admission)
 			if err != nil {
-				return nil, nil, 0, err
+				return nil, nil, 0, nil, err
 			}
 			gauges = append(gauges, built...)
 
 		case dto.MetricType_COUNTER:
-			built, err := c.materializeCounterFamilyLocked(spec, samples, admission)
+			built, err := c.materializeCounterFamily(spec, samples, admission, staged)
 			if err != nil {
-				return nil, nil, 0, err
+				return nil, nil, 0, nil, err
 			}
 			counterDeltas = append(counterDeltas, built...)
 		}
@@ -377,7 +419,7 @@ func (c *Collector) materialize(
 
 	slices.SortFunc(gauges, compareObservation)
 	slices.SortFunc(counterDeltas, compareObservation)
-	return gauges, counterDeltas, suppressed, nil
+	return gauges, counterDeltas, suppressed, suppressedCounters, nil
 }
 
 func (c *Collector) materializeGaugeFamily(
@@ -391,27 +433,28 @@ func (c *Collector) materializeGaugeFamily(
 	case "terraform_workspace_managed_resources":
 		return materializeWorkspaceRollups(spec, samples, admission, c.catalogue)
 	default:
-		out := make([]telemetry.Observation, 0, len(samples))
+		raw := make([]telemetry.Observation, 0, len(samples))
 		for _, s := range samples {
 			if err := c.catalogue.ValidateObservation(s.Observation); err != nil {
 				return nil, err
 			}
-			out = append(out, s.Observation)
+			raw = append(raw, s.Observation)
 		}
-		return out, nil
+		return aggregateObservationsByKey(raw), nil
 	}
 }
 
-func (c *Collector) materializeCounterFamilyLocked(
+func (c *Collector) materializeCounterFamily(
 	spec FamilySpec,
 	samples []ParsedSample,
 	admission telemetry.AdmissionResult,
+	staged map[string]counterBaseline,
 ) ([]telemetry.Observation, error) {
 	var workspaceDeltas []ParsedSample
 	var directDeltas []telemetry.Observation
 
 	for _, s := range samples {
-		delta, emit := c.computeCounterDeltaLocked(s.Observation)
+		delta, emit := computeCounterDelta(staged, s)
 		if !emit {
 			continue
 		}
@@ -429,6 +472,7 @@ func (c *Collector) materializeCounterFamilyLocked(
 		}
 	}
 
+	directDeltas = aggregateObservationsByKey(directDeltas)
 	if len(workspaceDeltas) > 0 {
 		rolled, err := materializeWorkspaceRollups(spec, workspaceDeltas, admission, c.catalogue)
 		if err != nil {
@@ -439,28 +483,36 @@ func (c *Collector) materializeCounterFamilyLocked(
 	return directDeltas, nil
 }
 
-func (c *Collector) recordSuppressedCounterLocked(obs telemetry.Observation) {
-	key := normalizedSampleKey(obs)
-	state := c.prevCounters[key]
-	state.prevValue = obs.Value
-	c.prevCounters[key] = state
+func recordSuppressedCounter(staged map[string]counterBaseline, s ParsedSample) {
+	staged[s.SourceKey] = counterBaseline{
+		instrument: s.Family.InstrumentName,
+		prevValue:  s.Observation.Value,
+		emitted:    false,
+	}
 }
 
-func (c *Collector) computeCounterDeltaLocked(obs telemetry.Observation) (delta float64, emit bool) {
-	key := normalizedSampleKey(obs)
-	prev, seen := c.prevCounters[key]
+func computeCounterDelta(staged map[string]counterBaseline, s ParsedSample) (delta float64, emit bool) {
+	prev, seen := staged[s.SourceKey]
 	if !seen {
-		c.prevCounters[key] = counterBaseline{prevValue: obs.Value, emitted: true}
-		return obs.Value, true
+		staged[s.SourceKey] = counterBaseline{
+			instrument: s.Family.InstrumentName,
+			prevValue:  s.Observation.Value,
+			emitted:    true,
+		}
+		return s.Observation.Value, true
 	}
 	var diff float64
-	if obs.Value < prev.prevValue {
+	if s.Observation.Value < prev.prevValue {
 		// Upstream counter reset: count the post-reset cumulative value.
-		diff = obs.Value
+		diff = s.Observation.Value
 	} else {
-		diff = obs.Value - prev.prevValue
+		diff = s.Observation.Value - prev.prevValue
 	}
-	c.prevCounters[key] = counterBaseline{prevValue: obs.Value, emitted: true}
+	staged[s.SourceKey] = counterBaseline{
+		instrument: s.Family.InstrumentName,
+		prevValue:  s.Observation.Value,
+		emitted:    true,
+	}
 	if !prev.emitted {
 		return diff, true
 	}
@@ -470,41 +522,74 @@ func (c *Collector) computeCounterDeltaLocked(obs telemetry.Observation) (delta 
 	return diff, true
 }
 
+func aggregateObservationsByKey(in []telemetry.Observation) []telemetry.Observation {
+	if len(in) <= 1 {
+		return in
+	}
+	byKey := make(map[string]telemetry.Observation, len(in))
+	keys := make([]string, 0, len(in))
+	for _, obs := range in {
+		k := normalizedSampleKey(obs)
+		prev, exists := byKey[k]
+		if !exists {
+			byKey[k] = obs.Clone()
+			keys = append(keys, k)
+			continue
+		}
+		prev.Value += obs.Value
+		if !obs.ObservedAt.IsZero() && (prev.ObservedAt.IsZero() || obs.ObservedAt.Before(prev.ObservedAt)) {
+			prev.ObservedAt = obs.ObservedAt
+		}
+		byKey[k] = prev
+	}
+	out := make([]telemetry.Observation, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, byKey[k])
+	}
+	return out
+}
+
 func materializeProjectRollups(samples []ParsedSample, cat *telemetry.Catalogue) ([]telemetry.Observation, error) {
 	type orgBucket struct {
 		obs        telemetry.Observation
 		oldestTime time.Time
 	}
 
-	out := make([]telemetry.Observation, 0, len(samples)*2)
-	explicitOrg := make(map[string]struct{})
-	orgAgg := make(map[string]*orgBucket)
-
+	raw := make([]telemetry.Observation, 0, len(samples))
 	for _, s := range samples {
 		if err := cat.ValidateObservation(s.Observation); err != nil {
 			return nil, err
 		}
-		out = append(out, s.Observation)
-		ak := attrKey(s.Observation.Attributes)
-		if s.Observation.Scope == telemetry.ScopeOrganization {
+		raw = append(raw, s.Observation)
+	}
+	deduped := aggregateObservationsByKey(raw)
+
+	out := make([]telemetry.Observation, 0, len(deduped)*2)
+	explicitOrg := make(map[string]struct{})
+	orgAgg := make(map[string]*orgBucket)
+
+	for _, obs := range deduped {
+		out = append(out, obs)
+		ak := attrKey(obs.Attributes)
+		if obs.Scope == telemetry.ScopeOrganization {
 			explicitOrg[ak] = struct{}{}
 			continue
 		}
-		if s.Observation.Scope == telemetry.ScopeProject {
+		if obs.Scope == telemetry.ScopeProject {
 			b, exists := orgAgg[ak]
 			if !exists {
 				aggObs := telemetry.NewGauge(
-					s.Observation.Instrument,
+					obs.Instrument,
 					telemetry.ScopeOrganization,
-					s.Observation.OrganizationID,
-					s.Observation.Value,
-					s.Observation.Attributes...,
-				).WithObservedAt(s.Observation.ObservedAt)
-				orgAgg[ak] = &orgBucket{obs: aggObs, oldestTime: s.Observation.ObservedAt}
+					obs.OrganizationID,
+					obs.Value,
+					obs.Attributes...,
+				).WithObservedAt(obs.ObservedAt)
+				orgAgg[ak] = &orgBucket{obs: aggObs, oldestTime: obs.ObservedAt}
 			} else {
-				b.obs.Value += s.Observation.Value
-				if s.Observation.ObservedAt.Before(b.oldestTime) {
-					b.oldestTime = s.Observation.ObservedAt
+				b.obs.Value += obs.Value
+				if obs.ObservedAt.Before(b.oldestTime) {
+					b.oldestTime = obs.ObservedAt
 					b.obs.ObservedAt = b.oldestTime
 				}
 			}
@@ -565,7 +650,7 @@ func materializeWorkspaceRollups(
 	}
 
 	if len(points) == 0 {
-		return direct, nil
+		return aggregateObservationsByKey(direct), nil
 	}
 
 	rolled, err := telemetry.BuildWorkspaceRollupsWithAdmission(
@@ -586,6 +671,7 @@ func materializeWorkspaceRollups(
 		}
 	}
 
+	direct = aggregateObservationsByKey(direct)
 	if len(direct) > 0 {
 		seen := make(map[string]struct{}, len(rolled))
 		for _, o := range rolled {
