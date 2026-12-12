@@ -49,11 +49,14 @@ const (
 
 // Extra instrument names exported by ExtraInstruments and ExtendCatalogue.
 const (
-	MetricPolicySetCount        = "hcp.terraform.policy_set.count"
-	MetricPolicyEvaluationCount = "hcp.terraform.policy_evaluation.count"
-	MetricPolicyOverrideCount   = "hcp.terraform.policy_override.count"
-	MetricTaskStageCount        = "hcp.terraform.task_stage.count"
-	MetricTaskResultCount       = "hcp.terraform.task_result.count"
+	MetricPolicySetCount         = "hcp.terraform.policy_set.count"
+	MetricPolicySetPostureCount  = "hcp.terraform.policy_set.posture.count"
+	MetricPolicyEvaluationCount  = "hcp.terraform.policy_evaluation.count"
+	MetricPolicySetOutcomeCount  = "hcp.terraform.policy_set_outcome.count"
+	MetricPolicyOverrideCount    = "hcp.terraform.policy_override.count"
+	MetricTaskStageCount         = "hcp.terraform.task_stage.count"
+	MetricTaskResultCount        = "hcp.terraform.task_result.count"
+	MetricTaskResultOutcomeCount = "hcp.terraform.task_result.outcome.count"
 )
 
 // Dimension attribute keys introduced by the policy collector's extra instruments.
@@ -62,6 +65,8 @@ const (
 	AttrPolicyScope = "policy_scope"
 	AttrPolicyKind  = "policy_kind"
 	AttrStage       = "stage"
+	AttrOverridable = "overridable"
+	AttrGlobal      = "global"
 )
 
 // Bounded enumeration values for extra instrument dimensions.
@@ -71,24 +76,29 @@ var (
 	TaskStageNames   = []string{"pre_plan", "post_plan", "pre_apply", "post_apply", telemetry.ValueUnknown}
 	TaskStatuses     = []string{"passed", "failed", "errored", "canceled", "unreachable", telemetry.ValueUnknown}
 	TaskEnforcements = []string{"advisory", "mandatory", telemetry.ValueUnknown}
+	BoolStrings      = []string{"true", "false", telemetry.ValueUnknown}
 )
 
 // PolicySetRecord is a metadata-only view of one organization policy set.
-// Policy bodies, tarballs, VCS repos, tag selectors, and descriptions are excluded.
+// Policy bodies, tarballs, VCS repos, tag selectors, names, policies-path,
+// parameters, and descriptions are excluded.
 type PolicySetRecord struct {
-	ID             string
-	OrganizationID string
-	Kind           string
-	PolicyScope    string
-	Overridable    bool
-	PolicyCount    int
-	WorkspaceCount int
-	ProjectCount   int
-	StackCount     int
-	Versioned      bool
-	AgentEnabled   bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID               string
+	OrganizationID   string
+	Kind             string
+	PolicyScope      string
+	Global           bool
+	GlobalState      string
+	Overridable      bool
+	OverridableState string
+	PolicyCount      int
+	WorkspaceCount   int
+	ProjectCount     int
+	StackCount       int
+	Versioned        bool
+	AgentEnabled     bool
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // PolicyCheckRecord is a metadata-only normalized view of either a legacy
@@ -116,8 +126,37 @@ type PolicyCheckRecord struct {
 	HardFailedCount      int       `json:"hard_failed_count,omitempty"`
 	MandatoryFailedCount int       `json:"mandatory_failed_count,omitempty"`
 	ErroredCount         int       `json:"errored_count,omitempty"`
+	ShouldFetchOutcomes  bool      `json:"should_fetch_outcomes,omitempty"`
 	SourceTime           time.Time `json:"source_time,omitempty"`
 	ObservedAt           time.Time `json:"observed_at,omitempty"`
+}
+
+// PolicySetOutcomeRecord is a metadata-only normalized view of one
+// policy-set-outcome or tf-policy-set-outcome entry. Policy set names,
+// descriptions, result URLs, parameter values, and console logs are excluded.
+type PolicySetOutcomeRecord struct {
+	ID                   string
+	EvaluationID         string
+	RunID                string
+	OrganizationID       string
+	WorkspaceID          string
+	ProjectID            string
+	Source               string
+	PolicyKind           string
+	Stage                string
+	Overridable          bool
+	OverridableState     string
+	Overridden           bool
+	Enforcement          string
+	Result               string
+	PassedCount          int
+	AdvisoryFailedCount  int
+	SoftFailedCount      int
+	HardFailedCount      int
+	MandatoryFailedCount int
+	ErroredCount         int
+	SourceTime           time.Time
+	ObservedAt           time.Time
 }
 
 // TaskStageRecord is a metadata-only normalized view of a run task stage.
@@ -147,9 +186,32 @@ func (r TaskStageRecord) Clone() TaskStageRecord {
 }
 
 // TaskResultRecord is a metadata-only normalized view of a run task result.
-// Task messages, callback URLs, task URLs, and body text are excluded.
+// Task messages, task names, callback URLs, task URLs, and body text are excluded.
 type TaskResultRecord struct {
+	ID                  string    `json:"id"`
+	TaskStageID         string    `json:"task_stage_id,omitempty"`
+	RunID               string    `json:"run_id,omitempty"`
+	OrganizationID      string    `json:"organization_id"`
+	WorkspaceID         string    `json:"workspace_id,omitempty"`
+	ProjectID           string    `json:"project_id,omitempty"`
+	Stage               string    `json:"stage"`
+	Enforcement         string    `json:"enforcement"`
+	Status              string    `json:"status"`
+	RawStatus           string    `json:"raw_status"`
+	Terminal            bool      `json:"terminal"`
+	IsSpeculative       bool      `json:"is_speculative,omitempty"`
+	OutcomesCount       int       `json:"outcomes_count,omitempty"`
+	ShouldFetchOutcomes bool      `json:"should_fetch_outcomes,omitempty"`
+	SourceTime          time.Time `json:"source_time,omitempty"`
+	ObservedAt          time.Time `json:"observed_at,omitempty"`
+}
+
+// TaskResultOutcomeRecord is a metadata-only normalized view of a run-task
+// result outcome summary. Outcome IDs, descriptions, tags, URLs, and body text
+// are excluded.
+type TaskResultOutcomeRecord struct {
 	ID             string
+	TaskResultID   string
 	TaskStageID    string
 	RunID          string
 	OrganizationID string
@@ -158,10 +220,6 @@ type TaskResultRecord struct {
 	Stage          string
 	Enforcement    string
 	Status         string
-	RawStatus      string
-	Terminal       bool
-	IsSpeculative  bool
-	OutcomesCount  int
 	SourceTime     time.Time
 	ObservedAt     time.Time
 }
@@ -174,8 +232,10 @@ type CollectResult struct {
 	Coverage             snapshot.Coverage
 	PolicySets           []PolicySetRecord
 	PolicyChecks         []PolicyCheckRecord
+	PolicySetOutcomes    []PolicySetOutcomeRecord
 	TaskStages           []TaskStageRecord
 	TaskResults          []TaskResultRecord
+	TaskResultOutcomes   []TaskResultOutcomeRecord
 	PendingRunsRemaining int
 	FetchesUsed          int
 	Capped               bool
@@ -227,6 +287,15 @@ type Config struct {
 	// DiscoverStagePolicyEvaluations probes /task-stages/{id}/policy-evaluations
 	// even when a task-stage resource omits the policy-evaluations relationship key.
 	DiscoverStagePolicyEvaluations bool
+	// CollectPolicySetOutcomes probes /policy-evaluations/{id}/policy-set-outcomes
+	// and /tf-policy-evaluations/{id}/tf-policy-set-outcomes even when the
+	// evaluation resource omits the outcome relationship key. When false,
+	// outcomes are still fetched whenever the evaluation advertises the relation.
+	CollectPolicySetOutcomes bool
+	// CollectTaskResultOutcomes probes /task-results/{id}/outcomes even when
+	// task-result-outcomes-count is 0 and the relationship key is omitted.
+	// When false, outcomes are still fetched whenever count > 0 or the relation is present.
+	CollectTaskResultOutcomes bool
 	// ClientProvider optionally supplies a *transport.Client for immediate
 	// change-driven fetches inside OnRunsChanged when FetchOnChange is true.
 	ClientProvider func(org config.OrganizationConfig) *transport.Client

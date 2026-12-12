@@ -18,9 +18,9 @@ import (
 
 type policySetAttributes struct {
 	Kind           string `json:"kind"`
-	Global         bool   `json:"global"`
+	Global         *bool  `json:"global"`
 	ScopingType    string `json:"scoping-type"`
-	Overridable    bool   `json:"overridable"`
+	Overridable    *bool  `json:"overridable"`
 	PolicyCount    int    `json:"policy-count"`
 	WorkspaceCount int    `json:"workspace-count"`
 	ProjectCount   int    `json:"project-count"`
@@ -87,6 +87,25 @@ type taskResultAttributes struct {
 	CreatedAt                string            `json:"created-at"`
 	UpdatedAt                string            `json:"updated-at"`
 	StatusTimestamps         map[string]string `json:"status-timestamps"`
+}
+
+// policySetOutcomeAttributes decodes only bounded outcome counts and override
+// posture. policy-set-name, policy-set-description, policy-set-result-url,
+// error, outcomes, warnings, parameter values, and console logs are omitted.
+type policySetOutcomeAttributes struct {
+	Overridable      *bool                        `json:"overridable"`
+	Overridden       *bool                        `json:"overridden"`
+	Status           string                       `json:"status"`
+	EnforcementLevel string                       `json:"enforcement-level"`
+	ResultCount      *policyEvaluationResultCount `json:"result-count"`
+	CreatedAt        string                       `json:"created-at"`
+	UpdatedAt        string                       `json:"updated-at"`
+}
+
+// taskResultOutcomeAttributes decodes only safe creation timestamp metadata.
+// outcome-id, description, tags, url, message, and body are intentionally omitted.
+type taskResultOutcomeAttributes struct {
+	CreatedAt string `json:"created-at"`
 }
 
 // NormalizePolicyKind maps an upstream policy kind to PolicyKinds.
@@ -229,12 +248,17 @@ func decodePolicySetResource(item transport.Resource, orgID string) (PolicySetRe
 	hasWSRel := len(item.RelationshipIDs("workspaces")) > 0
 	hasStackRel := len(item.RelationshipIDs("stacks")) > 0
 
+	globalVal := attrs.Global != nil && *attrs.Global
+	globalState := boolPtrState(attrs.Global)
+	overridableVal := attrs.Overridable != nil && *attrs.Overridable
+	overridableState := boolPtrState(attrs.Overridable)
+
 	return PolicySetRecord{
 		ID:             item.ID,
 		OrganizationID: orgID,
 		Kind:           NormalizePolicyKind(attrs.Kind),
 		PolicyScope: NormalizePolicySetScope(
-			attrs.Global,
+			globalVal,
 			attrs.ScopingType,
 			attrs.ProjectCount,
 			attrs.WorkspaceCount,
@@ -243,15 +267,18 @@ func decodePolicySetResource(item transport.Resource, orgID string) (PolicySetRe
 			hasWSRel,
 			hasStackRel,
 		),
-		Overridable:    attrs.Overridable,
-		PolicyCount:    attrs.PolicyCount,
-		WorkspaceCount: attrs.WorkspaceCount,
-		ProjectCount:   attrs.ProjectCount,
-		StackCount:     attrs.StackCount,
-		Versioned:      attrs.Versioned,
-		AgentEnabled:   attrs.AgentEnabled,
-		CreatedAt:      parseOptionalTime(attrs.CreatedAt),
-		UpdatedAt:      parseOptionalTime(attrs.UpdatedAt),
+		Global:           globalVal,
+		GlobalState:      globalState,
+		Overridable:      overridableVal,
+		OverridableState: overridableState,
+		PolicyCount:      attrs.PolicyCount,
+		WorkspaceCount:   attrs.WorkspaceCount,
+		ProjectCount:     attrs.ProjectCount,
+		StackCount:       attrs.StackCount,
+		Versioned:        attrs.Versioned,
+		AgentEnabled:     attrs.AgentEnabled,
+		CreatedAt:        parseOptionalTime(attrs.CreatedAt),
+		UpdatedAt:        parseOptionalTime(attrs.UpdatedAt),
 	}, nil
 }
 
@@ -573,6 +600,195 @@ func decodeTaskResultResource(
 		SourceTime:     bestTimestamp(attrs.StatusTimestamps, attrs.UpdatedAt, attrs.CreatedAt, rawStatus),
 		ObservedAt:     observedAt.UTC(),
 	}, nil
+}
+
+func decodePolicySetOutcomeResource(
+	item transport.Resource,
+	source string,
+	parent PolicyCheckRecord,
+	observedAt time.Time,
+) (PolicySetOutcomeRecord, error) {
+	var attrs policySetOutcomeAttributes
+	if err := item.DecodeAttributes(&attrs); err != nil {
+		return PolicySetOutcomeRecord{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("malformed policy-set-outcome attributes for %q", item.ID),
+		}
+	}
+
+	overridableVal := attrs.Overridable != nil && *attrs.Overridable
+	overridableState := boolPtrState(attrs.Overridable)
+	rawStatus := normalizeRawToken(attrs.Status)
+	explicitEnf := NormalizePolicyEnforcement(attrs.EnforcementLevel)
+
+	sourceTime := parseOptionalTime(attrs.UpdatedAt)
+	if sourceTime.IsZero() {
+		sourceTime = parseOptionalTime(attrs.CreatedAt)
+	}
+	if sourceTime.IsZero() {
+		sourceTime = parent.SourceTime
+	}
+
+	rec := PolicySetOutcomeRecord{
+		ID:               item.ID,
+		EvaluationID:     parent.ID,
+		RunID:            parent.RunID,
+		OrganizationID:   parent.OrganizationID,
+		WorkspaceID:      parent.WorkspaceID,
+		ProjectID:        parent.ProjectID,
+		Source:           source,
+		PolicyKind:       parent.PolicyKind,
+		Stage:            parent.Stage,
+		Overridable:      overridableVal,
+		OverridableState: overridableState,
+		SourceTime:       sourceTime,
+		ObservedAt:       observedAt.UTC(),
+	}
+
+	if rc := attrs.ResultCount; rc != nil {
+		rec.PassedCount = clampNonNegative(rc.Passed)
+		rec.AdvisoryFailedCount = clampNonNegative(rc.AdvisoryFailed)
+		rec.MandatoryFailedCount = clampNonNegative(rc.MandatoryFailed)
+		rec.SoftFailedCount = clampNonNegative(rc.SoftFailed)
+		rec.HardFailedCount = clampNonNegative(rc.HardFailed)
+		rec.ErroredCount = clampNonNegative(rc.Errored)
+	}
+
+	overriddenByAttr := attrs.Overridden != nil && *attrs.Overridden
+	hasSoftOrOverridableFailure := rec.SoftFailedCount > 0 || (rec.MandatoryFailedCount > 0 && overridableVal) || rawStatus == "soft_failed"
+	if overriddenByAttr || rawStatus == "overridden" || (parent.Overridden && (overridableVal || hasSoftOrOverridableFailure)) {
+		rec.Overridden = true
+		rec.Enforcement = "soft_mandatory"
+		rec.Result = "overridden"
+		return rec, nil
+	}
+
+	switch rawStatus {
+	case "soft_failed":
+		rec.Enforcement = "soft_mandatory"
+		rec.Result = "soft_failed"
+	case "hard_failed":
+		rec.Enforcement = "hard_mandatory"
+		rec.Result = "hard_failed"
+	case "errored", "unreachable":
+		rec.Enforcement = telemetry.ValueUnknown
+		rec.Result = "errored"
+	case "canceled", "cancelled":
+		rec.Enforcement = telemetry.ValueUnknown
+		rec.Result = "canceled"
+	case "failed":
+		evalAttrs := policyEvaluationAttributes{
+			Overridable: attrs.Overridable,
+			ResultCount: attrs.ResultCount,
+		}
+		rec.Enforcement, rec.Result, _ = classifyFailedPolicyEvaluation(evalAttrs, explicitEnf, true)
+	case "passed":
+		if rec.AdvisoryFailedCount > 0 {
+			rec.Enforcement = "advisory"
+			rec.Result = "soft_failed"
+		} else {
+			rec.Enforcement = explicitEnf
+			rec.Result = "passed"
+		}
+	case "":
+		rec.Enforcement, rec.Result = classifyPolicySetOutcomeFromCounts(attrs.ResultCount, overridableVal, explicitEnf)
+	default:
+		rec.Enforcement = explicitEnf
+		rec.Result = telemetry.ValueUnknown
+	}
+
+	return rec, nil
+}
+
+func classifyPolicySetOutcomeFromCounts(
+	rc *policyEvaluationResultCount,
+	overridable bool,
+	explicitEnf string,
+) (enforcement, result string) {
+	if rc == nil {
+		return explicitEnf, telemetry.ValueUnknown
+	}
+	switch {
+	case rc.HardFailed > 0:
+		return "hard_mandatory", "hard_failed"
+	case rc.SoftFailed > 0:
+		return "soft_mandatory", "soft_failed"
+	case rc.MandatoryFailed > 0:
+		if overridable || explicitEnf == "soft_mandatory" {
+			return "soft_mandatory", "soft_failed"
+		}
+		return "hard_mandatory", "hard_failed"
+	case rc.Errored > 0:
+		return telemetry.ValueUnknown, "errored"
+	case rc.AdvisoryFailed > 0:
+		return "advisory", "soft_failed"
+	case rc.Passed > 0:
+		return explicitEnf, "passed"
+	default:
+		return explicitEnf, "passed"
+	}
+}
+
+func decodeTaskResultOutcomeResource(
+	item transport.Resource,
+	parent TaskResultRecord,
+	observedAt time.Time,
+) (TaskResultOutcomeRecord, error) {
+	var attrs taskResultOutcomeAttributes
+	if err := item.DecodeAttributes(&attrs); err != nil {
+		return TaskResultOutcomeRecord{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("malformed task-result-outcome attributes for %q", item.ID),
+		}
+	}
+
+	sourceTime := parseOptionalTime(attrs.CreatedAt)
+	if sourceTime.IsZero() {
+		sourceTime = parent.SourceTime
+	}
+
+	return TaskResultOutcomeRecord{
+		ID:             item.ID,
+		TaskResultID:   parent.ID,
+		TaskStageID:    parent.TaskStageID,
+		RunID:          parent.RunID,
+		OrganizationID: parent.OrganizationID,
+		WorkspaceID:    parent.WorkspaceID,
+		ProjectID:      parent.ProjectID,
+		Stage:          parent.Stage,
+		Enforcement:    parent.Enforcement,
+		Status:         parent.Status,
+		SourceTime:     sourceTime,
+		ObservedAt:     observedAt.UTC(),
+	}, nil
+}
+
+func boolPtrState(v *bool) string {
+	if v == nil {
+		return telemetry.ValueUnknown
+	}
+	if *v {
+		return "true"
+	}
+	return "false"
+}
+
+func clampNonNegative(n int) int {
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+func hasRelatedCollection(item transport.Resource, relName string) bool {
+	rel, ok := item.Relationships[relName]
+	if !ok {
+		return false
+	}
+	if ids, manyOK := rel.Many(); manyOK && len(ids) == 0 {
+		return false
+	}
+	return true
 }
 
 func normalizeRawToken(raw string) string {

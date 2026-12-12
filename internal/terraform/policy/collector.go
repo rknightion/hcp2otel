@@ -29,10 +29,12 @@ const (
 	collectorName = "policy"
 	streamName    = "policy"
 
-	activePrefixCheck      = "check:"
-	activePrefixPending    = "pending:"
-	activePrefixStage      = "stage:"
-	activePrefixListCursor = "listpage:"
+	activePrefixCheck       = "check:"
+	activePrefixPending     = "pending:"
+	activePrefixStage       = "stage:"
+	activePrefixEvalOutcome = "evalout:"
+	activePrefixTaskResult  = "tresult:"
+	activePrefixListCursor  = "listpage:"
 )
 
 var (
@@ -92,11 +94,13 @@ type orgRuntimeState struct {
 	pendingRuns  map[string]pendingRunItem
 	pendingOrder []string
 
-	memDedup         *memoryDedup
-	memTrackedChecks map[string]PolicyCheckRecord
-	memPendingRuns   map[string]runs.RunRecord
-	memPendingStages map[string]TaskStageRecord
-	memListCursors   map[string]int
+	memDedup               *memoryDedup
+	memTrackedChecks       map[string]PolicyCheckRecord
+	memPendingRuns         map[string]runs.RunRecord
+	memPendingStages       map[string]TaskStageRecord
+	memPendingEvalOutcomes map[string]PolicyCheckRecord
+	memPendingTaskResults  map[string]TaskResultRecord
+	memListCursors         map[string]int
 }
 
 // Collector collects HCP Terraform legacy Sentinel policy checks, current OPA
@@ -120,26 +124,32 @@ type Collector struct {
 	jobClass                       scheduler.JobClass
 	emitDecisionLogs               bool
 	discoverStagePolicyEvaluations bool
+	collectPolicySetOutcomes       bool
+	collectTaskResultOutcomes      bool
 	clientProvider                 func(org config.OrganizationConfig) *transport.Client
 	fetchOnChange                  bool
 	onHint                         func(org config.OrganizationConfig)
 	clock                          func() time.Time
 
-	hasPolicySetMetric  bool
-	hasPolicyEvalMetric bool
-	hasOverrideMetric   bool
-	hasTaskStageMetric  bool
-	hasTaskResultMetric bool
-	enforcementSpec     telemetry.DimensionSpec
-	policyResultSpec    telemetry.DimensionSpec
-	policyKindSpec      telemetry.DimensionSpec
-	policySetScopeSpec  telemetry.DimensionSpec
-	taskStageSpec       telemetry.DimensionSpec
-	taskStatusSpec      telemetry.DimensionSpec
-	taskEnforcementSpec telemetry.DimensionSpec
-	mu                  sync.RWMutex
-	orgState            map[string]*orgRuntimeState
-	registeredClients   map[string]*transport.Client
+	hasPolicySetMetric         bool
+	hasPolicySetPostureMetric  bool
+	hasPolicyEvalMetric        bool
+	hasPolicySetOutcomeMetric  bool
+	hasOverrideMetric          bool
+	hasTaskStageMetric         bool
+	hasTaskResultMetric        bool
+	hasTaskResultOutcomeMetric bool
+	enforcementSpec            telemetry.DimensionSpec
+	policyResultSpec           telemetry.DimensionSpec
+	policyKindSpec             telemetry.DimensionSpec
+	policySetScopeSpec         telemetry.DimensionSpec
+	boolSpec                   telemetry.DimensionSpec
+	taskStageSpec              telemetry.DimensionSpec
+	taskStatusSpec             telemetry.DimensionSpec
+	taskEnforcementSpec        telemetry.DimensionSpec
+	mu                         sync.RWMutex
+	orgState                   map[string]*orgRuntimeState
+	registeredClients          map[string]*transport.Client
 }
 
 // NewCollector constructs a validated policy Collector.
@@ -227,10 +237,13 @@ func NewCollector(cfg Config) (*Collector, error) {
 	}
 
 	_, hasPolicySet := cat.Lookup(MetricPolicySetCount)
+	_, hasPolicySetPosture := cat.Lookup(MetricPolicySetPostureCount)
 	_, hasPolicyEval := cat.Lookup(MetricPolicyEvaluationCount)
+	_, hasPolicySetOutcome := cat.Lookup(MetricPolicySetOutcomeCount)
 	_, hasOverride := cat.Lookup(MetricPolicyOverrideCount)
 	_, hasTaskStage := cat.Lookup(MetricTaskStageCount)
 	_, hasTaskResult := cat.Lookup(MetricTaskResultCount)
+	_, hasTaskResultOutcome := cat.Lookup(MetricTaskResultOutcomeCount)
 
 	return &Collector{
 		writer:                         cfg.Writer,
@@ -249,19 +262,25 @@ func NewCollector(cfg Config) (*Collector, error) {
 		jobClass:                       jobClass,
 		emitDecisionLogs:               emitLogs,
 		discoverStagePolicyEvaluations: cfg.DiscoverStagePolicyEvaluations,
+		collectPolicySetOutcomes:       cfg.CollectPolicySetOutcomes,
+		collectTaskResultOutcomes:      cfg.CollectTaskResultOutcomes,
 		clientProvider:                 cfg.ClientProvider,
 		fetchOnChange:                  cfg.FetchOnChange,
 		onHint:                         cfg.OnHint,
 		clock:                          clk,
 		hasPolicySetMetric:             hasPolicySet,
+		hasPolicySetPostureMetric:      hasPolicySetPosture,
 		hasPolicyEvalMetric:            hasPolicyEval,
+		hasPolicySetOutcomeMetric:      hasPolicySetOutcome,
 		hasOverrideMetric:              hasOverride,
 		hasTaskStageMetric:             hasTaskStage,
 		hasTaskResultMetric:            hasTaskResult,
+		hasTaskResultOutcomeMetric:     hasTaskResultOutcome,
 		enforcementSpec:                enfSpec,
 		policyResultSpec:               resSpec,
 		policyKindSpec:                 enumSpec(PolicyKinds),
 		policySetScopeSpec:             enumSpec(PolicySetScopes),
+		boolSpec:                       enumSpec(BoolStrings),
 		taskStageSpec:                  enumSpec(TaskStageNames),
 		taskStatusSpec:                 enumSpec(TaskStatuses),
 		taskEnforcementSpec:            enumSpec(TaskEnforcements),
@@ -376,6 +395,160 @@ func (c *Collector) CollectAt(
 	interval time.Duration,
 ) (CollectResult, error) {
 	return c.collectWithOptions(ctx, org, client, collectedAt, interval, true)
+}
+
+// CollectPolicySets performs a bounded organization policy-sets scan for org
+// using the collector's configured clock and interval.
+func (c *Collector) CollectPolicySets(ctx context.Context, org config.OrganizationConfig, client *transport.Client) (CollectResult, error) {
+	return c.CollectPolicySetsAt(ctx, org, client, c.clock().UTC(), c.interval)
+}
+
+// CollectPolicySetsAt performs an organization-scoped policy-sets scan at
+// collectedAt without draining or fetching run-scoped policy/task details.
+func (c *Collector) CollectPolicySetsAt(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+	collectedAt time.Time,
+	interval time.Duration,
+) (CollectResult, error) {
+	if client == nil {
+		return CollectResult{}, fmt.Errorf("policy: transport client must not be nil")
+	}
+	if org.Name == "" {
+		return CollectResult{}, fmt.Errorf("policy: organization name must not be empty")
+	}
+	collectedAt = c.normalizeTime(collectedAt)
+	if interval <= 0 {
+		interval = c.interval
+	}
+
+	effectiveName := org.EffectiveName()
+	st := c.getOrgState(effectiveName)
+	st.opMu.Lock()
+	defer st.opMu.Unlock()
+
+	rc := c.resolveOrgContext(org, client, st)
+	streamKey := StreamKey(rc.host, rc.orgID)
+	partKey := c.partitionKey(rc.host, rc.orgID)
+
+	trackedChecks, _, _, _, _, _, err := c.loadPersistedState(st, streamKey)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return CollectResult{}, fmt.Errorf("policy: load state for %q: %w", effectiveName, err)
+	}
+
+	psOutcome := c.fetchPolicySets(ctx, org.Name, rc.orgID, st, client, collectedAt)
+	if psOutcome.available {
+		st.hasPolicySetsCache = true
+		st.cachedPolicySets = slices.Clone(psOutcome.sets)
+	} else if psOutcome.denied {
+		st.hasPolicySetsCache = false
+		st.cachedPolicySets = nil
+	}
+
+	if !psOutcome.available && len(trackedChecks) == 0 {
+		failErr := psOutcome.err
+		if failErr == nil {
+			failErr = &transport.Error{
+				Class:   transport.ClassDenied,
+				Message: "policy sets surface denied or unavailable",
+			}
+		}
+		c.recordFailure(ctx, partKey, interval, collectedAt, failErr)
+		return CollectResult{}, failErr
+	}
+
+	admission, err := c.resolveAdmission(rc, trackedChecks, workQueueOutcome{})
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return CollectResult{}, err
+	}
+
+	coverage := snapshot.CoverageHealthy
+	if psOutcome.denied || psOutcome.unavailable {
+		coverage = snapshot.CoveragePartial
+	}
+
+	gaugeObs, err := c.buildGaugeObservations(rc.orgID, admission, trackedChecks, psOutcome, false, collectedAt)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return CollectResult{}, err
+	}
+
+	if err := c.writer.Publish(snapshot.PartitionUpdate{
+		Key:          partKey,
+		Observations: gaugeObs,
+		Coverage:     coverage,
+		CollectedAt:  collectedAt,
+		Interval:     interval,
+		Complete:     true,
+	}); err != nil {
+		return CollectResult{}, fmt.Errorf("policy: publish policy_sets snapshot for %q: %w", effectiveName, err)
+	}
+
+	return CollectResult{
+		OrganizationName:     org.Name,
+		OrganizationID:       rc.orgID,
+		CollectedAt:          collectedAt,
+		Coverage:             coverage,
+		PolicySets:           psOutcome.sets,
+		PendingRunsRemaining: c.PendingRunCount(effectiveName),
+	}, nil
+}
+
+// PolicySetsJob returns an opt-in organization-scoped scheduler.Job (defaulting
+// to scheduler.ClassStandard) that polls /organizations/{org}/policy-sets.
+func (c *Collector) PolicySetsJob(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
+	jo := jobOptions{
+		interval:                  c.interval,
+		capabilityRecheckInterval: c.capabilityRecheckInterval,
+		class:                     scheduler.ClassStandard,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&jo)
+		}
+	}
+
+	orgID := org.ID
+	if orgID == "" {
+		if inv, ok := c.lookupInventory(org); ok && inv.OrganizationID != "" {
+			orgID = inv.OrganizationID
+		}
+	}
+	if orgID == "" {
+		orgID = org.EffectiveName()
+	}
+	origin := org.EffectiveAPIURL()
+	if client != nil {
+		origin = client.Origin()
+	}
+
+	return scheduler.Job{
+		Partition: snapshot.PartitionKey{
+			Product:        productName,
+			Host:           extractHost(origin, org.EffectiveAPIURL()),
+			OrganizationID: orgID,
+			Collector:      collectorName,
+			Scope:          telemetry.ScopeOrganization,
+		},
+		Organization:              org.EffectiveName(),
+		Principal:                 org.EffectivePrincipal(),
+		Class:                     jo.class,
+		Interval:                  jo.interval,
+		Timeout:                   jo.timeout,
+		MaxJitter:                 jo.maxJitter,
+		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
+		Run: func(ctx context.Context, rc scheduler.RunContext) error {
+			now := c.clock().UTC()
+			if rc.Clock != nil {
+				now = rc.Clock.Now().UTC()
+			}
+			_, err := c.CollectPolicySetsAt(ctx, org, client, now, jo.interval)
+			return err
+		},
+	}
 }
 
 // Job returns a ClassDetail (or ClassStandard when configured) scheduler.Job
@@ -512,7 +685,7 @@ func (c *Collector) collectWithOptions(
 	streamKey := StreamKey(rc.host, rc.orgID)
 	partKey := c.partitionKey(rc.host, rc.orgID)
 
-	trackedChecks, persistedPendingRuns, cachedStages, listCursors, err := c.loadPersistedState(st, streamKey)
+	trackedChecks, persistedPendingRuns, cachedStages, cachedEvalOutcomes, cachedTaskResults, listCursors, err := c.loadPersistedState(st, streamKey)
 	if err != nil {
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return CollectResult{}, fmt.Errorf("policy: load state for %q: %w", effectiveName, err)
@@ -520,6 +693,14 @@ func (c *Collector) collectWithOptions(
 	initialStageIDs := make(map[string]struct{}, len(cachedStages))
 	for id := range cachedStages {
 		initialStageIDs[id] = struct{}{}
+	}
+	initialEvalOutcomeKeys := make(map[string]struct{}, len(cachedEvalOutcomes))
+	for k := range cachedEvalOutcomes {
+		initialEvalOutcomeKeys[k] = struct{}{}
+	}
+	initialTaskResultIDs := make(map[string]struct{}, len(cachedTaskResults))
+	for id := range cachedTaskResults {
+		initialTaskResultIDs[id] = struct{}{}
 	}
 	initialCursorPaths := make(map[string]struct{}, len(listCursors))
 	for p := range listCursors {
@@ -558,7 +739,7 @@ func (c *Collector) collectWithOptions(
 		return CollectResult{}, ctx.Err()
 	}
 
-	detailOut, err := c.processWorkQueue(ctx, rc, client, dedup, workQueue, cachedStages, listCursors, collectedAt)
+	detailOut, err := c.processWorkQueue(ctx, rc, client, dedup, workQueue, cachedStages, cachedEvalOutcomes, cachedTaskResults, listCursors, collectedAt)
 	if err != nil {
 		c.requeueRuns(st, queuedRuns)
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
@@ -669,6 +850,44 @@ func (c *Collector) collectWithOptions(
 			}
 		}
 
+		for evalKey, chk := range detailOut.pendingEvalOutcomes {
+			rawEval, encErr := json.Marshal(chk)
+			if encErr != nil {
+				c.requeueRuns(st, queuedRuns)
+				return CollectResult{}, fmt.Errorf("policy: encode pending eval outcomes %q: %w", evalKey, encErr)
+			}
+			pageCommit.ActiveUpserts = append(pageCommit.ActiveUpserts, checkpoint.ActiveEntity{
+				ID:        activePrefixEvalOutcome + evalKey,
+				FirstSeen: collectedAt,
+				LastSeen:  collectedAt,
+				Metadata:  rawEval,
+			})
+		}
+		for evalKey := range initialEvalOutcomeKeys {
+			if _, still := detailOut.pendingEvalOutcomes[evalKey]; !still {
+				pageCommit.ActiveDeletes = append(pageCommit.ActiveDeletes, activePrefixEvalOutcome+evalKey)
+			}
+		}
+
+		for trID, tr := range detailOut.pendingTaskResults {
+			rawTR, encErr := json.Marshal(tr)
+			if encErr != nil {
+				c.requeueRuns(st, queuedRuns)
+				return CollectResult{}, fmt.Errorf("policy: encode pending task result %q: %w", trID, encErr)
+			}
+			pageCommit.ActiveUpserts = append(pageCommit.ActiveUpserts, checkpoint.ActiveEntity{
+				ID:        activePrefixTaskResult + trID,
+				FirstSeen: collectedAt,
+				LastSeen:  collectedAt,
+				Metadata:  rawTR,
+			})
+		}
+		for trID := range initialTaskResultIDs {
+			if _, still := detailOut.pendingTaskResults[trID]; !still {
+				pageCommit.ActiveDeletes = append(pageCommit.ActiveDeletes, activePrefixTaskResult+trID)
+			}
+		}
+
 		for path, pageNum := range detailOut.listCursors {
 			rawCursor, encErr := json.Marshal(pageNum)
 			if encErr != nil {
@@ -753,6 +972,16 @@ func (c *Collector) collectWithOptions(
 			nextStages[id] = stg.Clone()
 		}
 		st.memPendingStages = nextStages
+		nextEvalOutcomes := make(map[string]PolicyCheckRecord, len(detailOut.pendingEvalOutcomes))
+		for k, v := range detailOut.pendingEvalOutcomes {
+			nextEvalOutcomes[k] = v
+		}
+		st.memPendingEvalOutcomes = nextEvalOutcomes
+		nextTaskResults := make(map[string]TaskResultRecord, len(detailOut.pendingTaskResults))
+		for id, v := range detailOut.pendingTaskResults {
+			nextTaskResults[id] = v
+		}
+		st.memPendingTaskResults = nextTaskResults
 		st.memListCursors = maps.Clone(detailOut.listCursors)
 	}
 
@@ -785,8 +1014,10 @@ func (c *Collector) collectWithOptions(
 		Coverage:             coverage,
 		PolicySets:           psOutcome.sets,
 		PolicyChecks:         detailOut.checks,
+		PolicySetOutcomes:    detailOut.policySetOutcomes,
 		TaskStages:           detailOut.stages,
 		TaskResults:          detailOut.results,
+		TaskResultOutcomes:   detailOut.taskResultOutcomes,
 		PendingRunsRemaining: c.PendingRunCount(effectiveName),
 		FetchesUsed:          detailOut.fetchesUsed,
 		Capped:               detailOut.capped,
@@ -867,45 +1098,55 @@ func (c *Collector) fetchPolicySets(
 }
 
 type seenTick struct {
-	policyChecks map[string]struct{}
-	tfEvals      map[string]struct{}
-	policyEvals  map[string]struct{}
-	taskStages   map[string]struct{}
-	taskResults  map[string]struct{}
+	policyChecks       map[string]struct{}
+	tfEvals            map[string]struct{}
+	policyEvals        map[string]struct{}
+	taskStages         map[string]struct{}
+	taskResults        map[string]struct{}
+	evalOutcomes       map[string]struct{}
+	taskResultOutcomes map[string]struct{}
 }
 
 func newSeenTick() *seenTick {
 	return &seenTick{
-		policyChecks: make(map[string]struct{}),
-		tfEvals:      make(map[string]struct{}),
-		policyEvals:  make(map[string]struct{}),
-		taskStages:   make(map[string]struct{}),
-		taskResults:  make(map[string]struct{}),
+		policyChecks:       make(map[string]struct{}),
+		tfEvals:            make(map[string]struct{}),
+		policyEvals:        make(map[string]struct{}),
+		taskStages:         make(map[string]struct{}),
+		taskResults:        make(map[string]struct{}),
+		evalOutcomes:       make(map[string]struct{}),
+		taskResultOutcomes: make(map[string]struct{}),
 	}
 }
 
 type workQueueOutcome struct {
-	checks              []PolicyCheckRecord
-	stages              []TaskStageRecord
-	results             []TaskResultRecord
-	newPolicyEvals      []PolicyCheckRecord
-	newOverrides        []PolicyCheckRecord
-	newTerminalStages   []TaskStageRecord
-	newTerminalResults  []TaskResultRecord
-	events              []checkpoint.EventRecord
-	terminalDedupIDs    []string
-	stillPending        []runs.RunRecord
-	completedPendingIDs []string
-	requeue             []runs.RunRecord
-	pendingStages       map[string]TaskStageRecord
-	listCursors         map[string]int
-	fetchesUsed         int
-	succeededFetches    int
-	deniedCount         int
-	firstDeniedErr      error
-	transientErr        error
-	partial             bool
-	capped              bool
+	checks                []PolicyCheckRecord
+	policySetOutcomes     []PolicySetOutcomeRecord
+	stages                []TaskStageRecord
+	results               []TaskResultRecord
+	taskResultOutcomes    []TaskResultOutcomeRecord
+	newPolicyEvals        []PolicyCheckRecord
+	newPolicySetOutcomes  []PolicySetOutcomeRecord
+	newOverrides          []PolicyCheckRecord
+	newTerminalStages     []TaskStageRecord
+	newTerminalResults    []TaskResultRecord
+	newTaskResultOutcomes []TaskResultOutcomeRecord
+	events                []checkpoint.EventRecord
+	terminalDedupIDs      []string
+	stillPending          []runs.RunRecord
+	completedPendingIDs   []string
+	requeue               []runs.RunRecord
+	pendingStages         map[string]TaskStageRecord
+	pendingEvalOutcomes   map[string]PolicyCheckRecord
+	pendingTaskResults    map[string]TaskResultRecord
+	listCursors           map[string]int
+	fetchesUsed           int
+	succeededFetches      int
+	deniedCount           int
+	firstDeniedErr        error
+	transientErr          error
+	partial               bool
+	capped                bool
 }
 
 func (c *Collector) processWorkQueue(
@@ -915,6 +1156,8 @@ func (c *Collector) processWorkQueue(
 	dedup *tickDedupView,
 	queue []runs.RunRecord,
 	cachedStages map[string]TaskStageRecord,
+	cachedEvalOutcomes map[string]PolicyCheckRecord,
+	cachedTaskResults map[string]TaskResultRecord,
 	listCursors map[string]int,
 	now time.Time,
 ) (workQueueOutcome, error) {
@@ -922,12 +1165,18 @@ func (c *Collector) processWorkQueue(
 	for id, stg := range cachedStages {
 		pendingStagesCopy[id] = stg.Clone()
 	}
+	pendingEvalCopy := make(map[string]PolicyCheckRecord, len(cachedEvalOutcomes))
+	maps.Copy(pendingEvalCopy, cachedEvalOutcomes)
+	pendingTRCopy := make(map[string]TaskResultRecord, len(cachedTaskResults))
+	maps.Copy(pendingTRCopy, cachedTaskResults)
 	listCursorsCopy := make(map[string]int, len(listCursors))
 	maps.Copy(listCursorsCopy, listCursors)
 
 	out := workQueueOutcome{
-		pendingStages: pendingStagesCopy,
-		listCursors:   listCursorsCopy,
+		pendingStages:       pendingStagesCopy,
+		pendingEvalOutcomes: pendingEvalCopy,
+		pendingTaskResults:  pendingTRCopy,
+		listCursors:         listCursorsCopy,
 	}
 	seen := newSeenTick()
 	pendingNextMap := make(map[string]runs.RunRecord)
@@ -1148,6 +1397,7 @@ func (c *Collector) processRun(
 	// 2. Run-level tf-policy-evaluations.
 	if len(run.TFPolicyEvaluationIDs) > 0 {
 		var toFetch []string
+		var readyOutcomes []PolicyCheckRecord
 		for _, id := range run.TFPolicyEvaluationIDs {
 			if _, ok := seen.tfEvals[id]; ok {
 				continue
@@ -1160,14 +1410,20 @@ func (c *Collector) processRun(
 			if term {
 				continue
 			}
+			if cachedEval, ok := out.pendingEvalOutcomes[checkKey("tf_policy_evaluation", id)]; ok {
+				seen.tfEvals[id] = struct{}{}
+				readyOutcomes = append(readyOutcomes, cachedEval)
+				continue
+			}
 			toFetch = append(toFetch, id)
 		}
 
+		listHitCap := false
 		if len(toFetch) > 1 {
 			if out.fetchesUsed >= c.maxFetchesPerTick {
 				return runProcessOutcome{hitCap: true}, nil
 			}
-			items, listHitCap, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/tf-policy-evaluations", out)
+			items, hitCap, fetchErr := c.fetchRunChildList(ctx, client, "/api/v2/runs/", run.ID, "/tf-policy-evaluations", out)
 			if fetchErr != nil {
 				if handleDetailError(fetchErr, out) {
 					keepPending = true
@@ -1175,6 +1431,7 @@ func (c *Collector) processRun(
 			} else {
 				out.succeededFetches++
 			}
+			listHitCap = hitCap
 			for _, item := range items {
 				if _, ok := seen.tfEvals[item.ID]; ok {
 					continue
@@ -1190,15 +1447,18 @@ func (c *Collector) processRun(
 					out.partial = true
 					continue
 				}
+				chk.ShouldFetchOutcomes = chk.HasOutcome && (hasRelatedCollection(item, "tf-policy-set-outcomes") || c.collectPolicySetOutcomes)
 				if err := c.recordPolicyEvaluation(chk, dedup, out, now); err != nil {
 					return runProcessOutcome{}, err
 				}
-				if !chk.Terminal {
+				if chk.ShouldFetchOutcomes {
+					if chk.Terminal {
+						out.pendingEvalOutcomes[checkKey(chk.Source, chk.ID)] = chk
+					}
+					readyOutcomes = append(readyOutcomes, chk)
+				} else if !chk.Terminal {
 					keepPending = true
 				}
-			}
-			if listHitCap {
-				return runProcessOutcome{hitCap: true}, nil
 			}
 		} else {
 			listPath := runChildListPath("/api/v2/runs/", run.ID, "/tf-policy-evaluations")
@@ -1221,14 +1481,36 @@ func (c *Collector) processRun(
 					out.partial = true
 					continue
 				}
+				chk.ShouldFetchOutcomes = chk.HasOutcome && (hasRelatedCollection(doc.Data, "tf-policy-set-outcomes") || c.collectPolicySetOutcomes)
 				if err := c.recordPolicyEvaluation(chk, dedup, out, now); err != nil {
 					return runProcessOutcome{}, err
 				}
-				if !chk.Terminal {
+				if chk.ShouldFetchOutcomes {
+					if chk.Terminal {
+						out.pendingEvalOutcomes[checkKey(chk.Source, chk.ID)] = chk
+					}
+					readyOutcomes = append(readyOutcomes, chk)
+				} else if !chk.Terminal {
 					keepPending = true
 				}
 			}
 			delete(out.listCursors, listPath)
+		}
+
+		if listHitCap {
+			return runProcessOutcome{hitCap: true}, nil
+		}
+		for _, chk := range readyOutcomes {
+			res, err := c.processPolicyEvaluationOutcomes(ctx, client, dedup, seen, chk, out, now)
+			if err != nil {
+				return runProcessOutcome{}, err
+			}
+			if res.hitCap {
+				return runProcessOutcome{hitCap: true}, nil
+			}
+			if res.keepPending {
+				keepPending = true
+			}
 		}
 	}
 
@@ -1411,38 +1693,65 @@ func (c *Collector) processRunTaskStages(
 				continue
 			}
 
-			var trRes transport.Resource
-			if inc, ok := sw.includedTaskResults[trID]; ok {
-				trRes = inc
+			var trRec TaskResultRecord
+			if cachedTR, ok := out.pendingTaskResults[trID]; ok {
+				seen.taskResults[trID] = struct{}{}
+				trRec = cachedTR
 			} else {
-				if out.fetchesUsed >= c.maxFetchesPerTick {
-					return runProcessOutcome{hitCap: true}, nil
-				}
-				out.fetchesUsed++
-				doc, fetchErr := c.fetchSingleResource(ctx, client, "/api/v2/task-results/", trID)
-				if fetchErr != nil {
-					if handleDetailError(fetchErr, out) {
-						keepPending = true
-						stageChildrenIncomplete = true
+				var trRes transport.Resource
+				if inc, ok := sw.includedTaskResults[trID]; ok {
+					trRes = inc
+				} else {
+					if out.fetchesUsed >= c.maxFetchesPerTick {
+						return runProcessOutcome{hitCap: true}, nil
 					}
+					out.fetchesUsed++
+					doc, fetchErr := c.fetchSingleResource(ctx, client, "/api/v2/task-results/", trID)
+					if fetchErr != nil {
+						if handleDetailError(fetchErr, out) {
+							keepPending = true
+							stageChildrenIncomplete = true
+						}
+						continue
+					}
+					out.succeededFetches++
+					trRes = doc.Data
+				}
+				seen.taskResults[trID] = struct{}{}
+
+				var decErr error
+				trRec, decErr = decodeTaskResultResource(trRes, rc.orgID, run.ID, stage.ID, run.WorkspaceID, run.ProjectID, stage.Stage, now)
+				if decErr != nil {
+					out.partial = true
 					continue
 				}
-				out.succeededFetches++
-				trRes = doc.Data
+				trRec.ShouldFetchOutcomes = trRec.Terminal && (hasRelatedCollection(trRes, "task-result-outcomes") || trRec.OutcomesCount > 0 || c.collectTaskResultOutcomes)
+				if err := c.recordTaskResult(trRec, dedup, out, now); err != nil {
+					return runProcessOutcome{}, err
+				}
+				if trRec.ShouldFetchOutcomes {
+					out.pendingTaskResults[trRec.ID] = trRec
+				}
 			}
-			seen.taskResults[trID] = struct{}{}
 
-			trRec, decErr := decodeTaskResultResource(trRes, rc.orgID, run.ID, stage.ID, run.WorkspaceID, run.ProjectID, stage.Stage, now)
-			if decErr != nil {
-				out.partial = true
-				continue
-			}
-			if err := c.recordTaskResult(trRec, dedup, out, now); err != nil {
-				return runProcessOutcome{}, err
-			}
 			if !trRec.Terminal {
 				keepPending = true
 				stageChildrenIncomplete = true
+				continue
+			}
+
+			if trRec.ShouldFetchOutcomes {
+				troRes, err := c.processTaskResultOutcomes(ctx, client, dedup, seen, trRec, out, now)
+				if err != nil {
+					return runProcessOutcome{}, err
+				}
+				if troRes.hitCap {
+					return runProcessOutcome{hitCap: true}, nil
+				}
+				if troRes.keepPending {
+					keepPending = true
+					stageChildrenIncomplete = true
+				}
 			}
 		}
 
@@ -1492,6 +1801,7 @@ func (c *Collector) processStagePolicyEvaluations(
 	keepPending := false
 
 	var toFetch []string
+	var readyOutcomes []PolicyCheckRecord
 	for _, id := range stage.PolicyEvaluationIDs {
 		if _, ok := seen.policyEvals[id]; ok {
 			continue
@@ -1503,18 +1813,24 @@ func (c *Collector) processStagePolicyEvaluations(
 		if term {
 			continue
 		}
+		if cachedEval, ok := out.pendingEvalOutcomes[checkKey("policy_evaluation", id)]; ok {
+			seen.policyEvals[id] = struct{}{}
+			readyOutcomes = append(readyOutcomes, cachedEval)
+			continue
+		}
 		toFetch = append(toFetch, id)
 	}
 
-	if len(toFetch) == 0 && !discover {
+	if len(toFetch) == 0 && len(readyOutcomes) == 0 && !discover {
 		return runProcessOutcome{}, nil
 	}
 
-	if len(toFetch) > 1 || (len(toFetch) == 0 && discover) {
+	listHitCap := false
+	if len(toFetch) > 1 || (len(toFetch) == 0 && len(readyOutcomes) == 0 && discover) {
 		if out.fetchesUsed >= c.maxFetchesPerTick {
 			return runProcessOutcome{hitCap: true}, nil
 		}
-		items, listHitCap, fetchErr := c.fetchStagePolicyEvaluations(ctx, client, stage.ID, out)
+		items, hitCap, fetchErr := c.fetchStagePolicyEvaluations(ctx, client, stage.ID, out)
 		if fetchErr != nil {
 			if handleDetailError(fetchErr, out) {
 				keepPending = true
@@ -1522,6 +1838,7 @@ func (c *Collector) processStagePolicyEvaluations(
 		} else {
 			out.succeededFetches++
 		}
+		listHitCap = hitCap
 		for _, item := range items {
 			if _, ok := seen.policyEvals[item.ID]; ok {
 				continue
@@ -1537,55 +1854,215 @@ func (c *Collector) processStagePolicyEvaluations(
 				out.partial = true
 				continue
 			}
+			chk.ShouldFetchOutcomes = chk.HasOutcome && (hasRelatedCollection(item, "policy-set-outcomes") || c.collectPolicySetOutcomes)
 			if err := c.recordPolicyEvaluation(chk, dedup, out, now); err != nil {
 				return runProcessOutcome{}, err
 			}
-			if !chk.Terminal {
+			if chk.ShouldFetchOutcomes {
+				if chk.Terminal {
+					out.pendingEvalOutcomes[checkKey(chk.Source, chk.ID)] = chk
+				}
+				readyOutcomes = append(readyOutcomes, chk)
+			} else if !chk.Terminal {
 				keepPending = true
 			}
 		}
-		if listHitCap {
-			return runProcessOutcome{hitCap: true}, nil
-		}
-		return runProcessOutcome{keepPending: keepPending}, nil
-	}
-
-	stageEvalPath := stagePolicyEvaluationsPath(stage.ID)
-	for _, id := range toFetch {
-		var peRes transport.Resource
-		if inc, ok := included[id]; ok {
-			peRes = inc
-		} else {
-			if out.fetchesUsed >= c.maxFetchesPerTick {
-				return runProcessOutcome{hitCap: true}, nil
-			}
-			out.fetchesUsed++
-			doc, fetchErr := c.fetchSingleResource(ctx, client, "/api/v2/policy-evaluations/", id)
-			if fetchErr != nil {
-				if handleDetailError(fetchErr, out) {
-					keepPending = true
+	} else if len(toFetch) > 0 {
+		stageEvalPath := stagePolicyEvaluationsPath(stage.ID)
+		for _, id := range toFetch {
+			var peRes transport.Resource
+			if inc, ok := included[id]; ok {
+				peRes = inc
+			} else {
+				if out.fetchesUsed >= c.maxFetchesPerTick {
+					return runProcessOutcome{hitCap: true}, nil
 				}
+				out.fetchesUsed++
+				doc, fetchErr := c.fetchSingleResource(ctx, client, "/api/v2/policy-evaluations/", id)
+				if fetchErr != nil {
+					if handleDetailError(fetchErr, out) {
+						keepPending = true
+					}
+					continue
+				}
+				out.succeededFetches++
+				peRes = doc.Data
+			}
+			seen.policyEvals[id] = struct{}{}
+			chk, decErr := decodePolicyEvaluationResource(peRes, "policy_evaluation", rc.orgID, run.ID, run.WorkspaceID, run.ProjectID, stage.Stage, run.Terminal, now)
+			if decErr != nil {
+				out.partial = true
 				continue
 			}
-			out.succeededFetches++
-			peRes = doc.Data
+			chk.ShouldFetchOutcomes = chk.HasOutcome && (hasRelatedCollection(peRes, "policy-set-outcomes") || c.collectPolicySetOutcomes)
+			if err := c.recordPolicyEvaluation(chk, dedup, out, now); err != nil {
+				return runProcessOutcome{}, err
+			}
+			if chk.ShouldFetchOutcomes {
+				if chk.Terminal {
+					out.pendingEvalOutcomes[checkKey(chk.Source, chk.ID)] = chk
+				}
+				readyOutcomes = append(readyOutcomes, chk)
+			} else if !chk.Terminal {
+				keepPending = true
+			}
 		}
-		seen.policyEvals[id] = struct{}{}
-		chk, decErr := decodePolicyEvaluationResource(peRes, "policy_evaluation", rc.orgID, run.ID, run.WorkspaceID, run.ProjectID, stage.Stage, run.Terminal, now)
+		delete(out.listCursors, stageEvalPath)
+	}
+
+	if listHitCap {
+		return runProcessOutcome{hitCap: true}, nil
+	}
+
+	for _, chk := range readyOutcomes {
+		res, err := c.processPolicyEvaluationOutcomes(ctx, client, dedup, seen, chk, out, now)
+		if err != nil {
+			return runProcessOutcome{}, err
+		}
+		if res.hitCap {
+			return runProcessOutcome{hitCap: true}, nil
+		}
+		if res.keepPending {
+			keepPending = true
+		}
+	}
+
+	return runProcessOutcome{keepPending: keepPending}, nil
+}
+
+func (c *Collector) processPolicyEvaluationOutcomes(
+	ctx context.Context,
+	client *transport.Client,
+	dedup *tickDedupView,
+	seen *seenTick,
+	chk PolicyCheckRecord,
+	out *workQueueOutcome,
+	now time.Time,
+) (runProcessOutcome, error) {
+	if out.fetchesUsed >= c.maxFetchesPerTick {
+		return runProcessOutcome{hitCap: true}, nil
+	}
+
+	escapedID, err := transport.EscapePathSegment(chk.ID)
+	if err != nil {
+		out.partial = true
+		delete(out.pendingEvalOutcomes, checkKey(chk.Source, chk.ID))
+		return runProcessOutcome{}, nil
+	}
+
+	var path, outcomeSource string
+	if chk.Source == "tf_policy_evaluation" {
+		path = "/api/v2/tf-policy-evaluations/" + escapedID + "/tf-policy-set-outcomes"
+		outcomeSource = "tf_policy_set_outcome"
+	} else {
+		path = "/api/v2/policy-evaluations/" + escapedID + "/policy-set-outcomes"
+		outcomeSource = "policy_set_outcome"
+	}
+
+	items, listHitCap, fetchErr := c.collectBoundedPages(ctx, client, path, out)
+	if fetchErr == nil {
+		out.succeededFetches++
+	}
+	for _, item := range items {
+		seenKey := outcomeSource + ":" + chk.ID + ":" + item.ID
+		if _, ok := seen.evalOutcomes[seenKey]; ok {
+			continue
+		}
+		seen.evalOutcomes[seenKey] = struct{}{}
+		rec, decErr := decodePolicySetOutcomeResource(item, outcomeSource, chk, now)
 		if decErr != nil {
 			out.partial = true
 			continue
 		}
-		if err := c.recordPolicyEvaluation(chk, dedup, out, now); err != nil {
+		if err := c.recordPolicySetOutcome(rec, dedup, out); err != nil {
 			return runProcessOutcome{}, err
 		}
-		if !chk.Terminal {
-			keepPending = true
+	}
+
+	if listHitCap {
+		return runProcessOutcome{hitCap: true}, nil
+	}
+
+	if fetchErr != nil {
+		retryLater := handleDetailError(fetchErr, out)
+		if retryLater {
+			return runProcessOutcome{keepPending: true}, nil
+		}
+		// 403/404 or non-retryable failure: degrade cleanly without fabricating zeros
+		// and retire terminal evaluation so we do not re-probe forever.
+		delete(out.pendingEvalOutcomes, checkKey(chk.Source, chk.ID))
+		if chk.Terminal {
+			c.retireTerminalEval(chk, dedup, out)
+		}
+		return runProcessOutcome{keepPending: !chk.Terminal}, nil
+	}
+
+	delete(out.pendingEvalOutcomes, checkKey(chk.Source, chk.ID))
+	if chk.Terminal {
+		c.retireTerminalEval(chk, dedup, out)
+		return runProcessOutcome{}, nil
+	}
+	return runProcessOutcome{keepPending: true}, nil
+}
+
+func (c *Collector) processTaskResultOutcomes(
+	ctx context.Context,
+	client *transport.Client,
+	dedup *tickDedupView,
+	seen *seenTick,
+	tr TaskResultRecord,
+	out *workQueueOutcome,
+	now time.Time,
+) (runProcessOutcome, error) {
+	if out.fetchesUsed >= c.maxFetchesPerTick {
+		return runProcessOutcome{hitCap: true}, nil
+	}
+
+	escapedID, err := transport.EscapePathSegment(tr.ID)
+	if err != nil {
+		out.partial = true
+		delete(out.pendingTaskResults, tr.ID)
+		c.retireTerminalTaskResult(tr.ID, dedup, out)
+		return runProcessOutcome{}, nil
+	}
+
+	path := "/api/v2/task-results/" + escapedID + "/outcomes"
+	items, listHitCap, fetchErr := c.collectBoundedPages(ctx, client, path, out)
+	if fetchErr == nil {
+		out.succeededFetches++
+	}
+	for _, item := range items {
+		seenKey := tr.ID + ":" + item.ID
+		if _, ok := seen.taskResultOutcomes[seenKey]; ok {
+			continue
+		}
+		seen.taskResultOutcomes[seenKey] = struct{}{}
+		rec, decErr := decodeTaskResultOutcomeResource(item, tr, now)
+		if decErr != nil {
+			out.partial = true
+			continue
+		}
+		if err := c.recordTaskResultOutcome(rec, dedup, out); err != nil {
+			return runProcessOutcome{}, err
 		}
 	}
-	delete(out.listCursors, stageEvalPath)
 
-	return runProcessOutcome{keepPending: keepPending}, nil
+	if listHitCap {
+		return runProcessOutcome{hitCap: true}, nil
+	}
+
+	if fetchErr != nil {
+		if handleDetailError(fetchErr, out) {
+			return runProcessOutcome{keepPending: true}, nil
+		}
+		delete(out.pendingTaskResults, tr.ID)
+		c.retireTerminalTaskResult(tr.ID, dedup, out)
+		return runProcessOutcome{}, nil
+	}
+
+	delete(out.pendingTaskResults, tr.ID)
+	c.retireTerminalTaskResult(tr.ID, dedup, out)
+	return runProcessOutcome{}, nil
 }
 
 func (c *Collector) recordPolicyCheck(
@@ -1680,15 +2157,51 @@ func (c *Collector) recordPolicyEvaluation(
 		}
 	}
 
-	if chk.Terminal {
-		var termKey string
-		if chk.Source == "tf_policy_evaluation" {
-			termKey = terminalTFEvalKey(chk.ID)
-		} else {
-			termKey = terminalPolicyEvalKey(chk.ID)
-		}
-		dedup.stage(termKey)
-		out.terminalDedupIDs = append(out.terminalDedupIDs, termKey)
+	if chk.Terminal && !chk.ShouldFetchOutcomes {
+		c.retireTerminalEval(chk, dedup, out)
+	}
+	return nil
+}
+
+func (c *Collector) retireTerminalEval(chk PolicyCheckRecord, dedup *tickDedupView, out *workQueueOutcome) {
+	var termKey string
+	if chk.Source == "tf_policy_evaluation" {
+		termKey = terminalTFEvalKey(chk.ID)
+	} else {
+		termKey = terminalPolicyEvalKey(chk.ID)
+	}
+	dedup.stage(termKey)
+	out.terminalDedupIDs = append(out.terminalDedupIDs, termKey)
+}
+
+func (c *Collector) recordPolicySetOutcome(
+	rec PolicySetOutcomeRecord,
+	dedup *tickDedupView,
+	out *workQueueOutcome,
+) error {
+	out.policySetOutcomes = append(out.policySetOutcomes, rec)
+	prefix := "pso"
+	if rec.Source == "tf_policy_set_outcome" {
+		prefix = "tfpso"
+	}
+	outcomeKey := fmt.Sprintf("setoutcome:%s:%s:%s:%s", prefix, rec.EvaluationID, rec.ID, rec.Result)
+	seen, err := dedup.has(outcomeKey)
+	if err != nil {
+		return err
+	}
+	if !seen {
+		dedup.stage(outcomeKey)
+		out.newPolicySetOutcomes = append(out.newPolicySetOutcomes, rec)
+		out.events = append(out.events, checkpoint.EventRecord{
+			ID:         outcomeKey,
+			SourceTime: rec.SourceTime,
+			CounterDeltas: []checkpoint.CounterDelta{
+				{
+					Name:  fmt.Sprintf("%s:%s:%s:%s", MetricPolicySetOutcomeCount, rec.Enforcement, rec.Result, rec.OverridableState),
+					Delta: 1,
+				},
+			},
+		})
 	}
 	return nil
 }
@@ -1739,9 +2252,43 @@ func (c *Collector) recordTaskResult(
 		out.events = append(out.events, c.buildTaskResultEvent(resKey, res, now))
 	}
 
-	termKey := terminalTaskResultKey(res.ID)
+	if !res.ShouldFetchOutcomes {
+		c.retireTerminalTaskResult(res.ID, dedup, out)
+	}
+	return nil
+}
+
+func (c *Collector) retireTerminalTaskResult(id string, dedup *tickDedupView, out *workQueueOutcome) {
+	termKey := terminalTaskResultKey(id)
 	dedup.stage(termKey)
 	out.terminalDedupIDs = append(out.terminalDedupIDs, termKey)
+}
+
+func (c *Collector) recordTaskResultOutcome(
+	rec TaskResultOutcomeRecord,
+	dedup *tickDedupView,
+	out *workQueueOutcome,
+) error {
+	out.taskResultOutcomes = append(out.taskResultOutcomes, rec)
+	outcomeKey := fmt.Sprintf("tresultoutcome:%s:%s", rec.TaskResultID, rec.ID)
+	seen, err := dedup.has(outcomeKey)
+	if err != nil {
+		return err
+	}
+	if !seen {
+		dedup.stage(outcomeKey)
+		out.newTaskResultOutcomes = append(out.newTaskResultOutcomes, rec)
+		out.events = append(out.events, checkpoint.EventRecord{
+			ID:         outcomeKey,
+			SourceTime: rec.SourceTime,
+			CounterDeltas: []checkpoint.CounterDelta{
+				{
+					Name:  fmt.Sprintf("%s:%s:%s:%s", MetricTaskResultOutcomeCount, rec.Stage, rec.Enforcement, rec.Status),
+					Delta: 1,
+				},
+			},
+		})
+	}
 	return nil
 }
 
@@ -1999,6 +2546,53 @@ func (c *Collector) buildGaugeObservations(
 		}
 	}
 
+	if c.hasPolicySetPostureMetric && psOutcome.available {
+		if len(psOutcome.sets) == 0 {
+			obs := telemetry.NewGauge(
+				MetricPolicySetPostureCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				0,
+				telemetry.Attribute{Key: AttrKind, Value: telemetry.ValueUnknown},
+				telemetry.Attribute{Key: AttrOverridable, Value: telemetry.ValueUnknown},
+				telemetry.Attribute{Key: AttrGlobal, Value: telemetry.ValueUnknown},
+			).WithObservedAt(collectedAt)
+			if err := c.catalogue.ValidateObservation(obs); err != nil {
+				return nil, fmt.Errorf("policy: validate empty policy_set posture observation: %w", err)
+			}
+			out = append(out, obs)
+		} else {
+			counts := make(map[string]float64)
+			for _, ps := range psOutcome.sets {
+				kind := c.policyKindSpec.Normalize(ps.Kind)
+				overridable := c.boolSpec.Normalize(ps.OverridableState)
+				global := c.boolSpec.Normalize(ps.GlobalState)
+				counts[kind+"\x00"+overridable+"\x00"+global]++
+			}
+			tupleKeys := make([]string, 0, len(counts))
+			for k := range counts {
+				tupleKeys = append(tupleKeys, k)
+			}
+			slices.Sort(tupleKeys)
+			for _, k := range tupleKeys {
+				parts := strings.SplitN(k, "\x00", 3)
+				obs := telemetry.NewGauge(
+					MetricPolicySetPostureCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					counts[k],
+					telemetry.Attribute{Key: AttrKind, Value: parts[0]},
+					telemetry.Attribute{Key: AttrOverridable, Value: parts[1]},
+					telemetry.Attribute{Key: AttrGlobal, Value: parts[2]},
+				).WithObservedAt(collectedAt)
+				if err := c.catalogue.ValidateObservation(obs); err != nil {
+					return nil, fmt.Errorf("policy: validate policy_set posture observation: %w", err)
+				}
+				out = append(out, obs)
+			}
+		}
+	}
+
 	return out, nil
 }
 
@@ -2099,6 +2693,21 @@ func (c *Collector) buildCounterDeltas(
 		}
 	}
 
+	if c.hasPolicySetOutcomeMetric {
+		for _, rec := range detailOut.newPolicySetOutcomes {
+			if err := appendScopedCounter(
+				MetricPolicySetOutcomeCount,
+				rec.WorkspaceID,
+				rec.ProjectID,
+				telemetry.Attribute{Key: telemetry.AttrEnforcement, Value: c.enforcementSpec.Normalize(rec.Enforcement)},
+				telemetry.Attribute{Key: telemetry.AttrResult, Value: c.policyResultSpec.Normalize(rec.Result)},
+				telemetry.Attribute{Key: AttrOverridable, Value: c.boolSpec.Normalize(rec.OverridableState)},
+			); err != nil {
+				return nil, fmt.Errorf("policy: build policy_set_outcome counter delta: %w", err)
+			}
+		}
+	}
+
 	if c.hasOverrideMetric {
 		for _, chk := range detailOut.newOverrides {
 			if err := appendScopedCounter(
@@ -2141,6 +2750,21 @@ func (c *Collector) buildCounterDeltas(
 		}
 	}
 
+	if c.hasTaskResultOutcomeMetric {
+		for _, rec := range detailOut.newTaskResultOutcomes {
+			if err := appendScopedCounter(
+				MetricTaskResultOutcomeCount,
+				rec.WorkspaceID,
+				rec.ProjectID,
+				telemetry.Attribute{Key: AttrStage, Value: c.taskStageSpec.Normalize(rec.Stage)},
+				telemetry.Attribute{Key: telemetry.AttrEnforcement, Value: c.taskEnforcementSpec.Normalize(rec.Enforcement)},
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: c.taskStatusSpec.Normalize(rec.Status)},
+			); err != nil {
+				return nil, fmt.Errorf("policy: build task_result_outcome counter delta: %w", err)
+			}
+		}
+	}
+
 	return deltas, nil
 }
 
@@ -2168,6 +2792,16 @@ func (c *Collector) resolveAdmission(
 	for _, res := range detailOut.newTerminalResults {
 		if res.WorkspaceID != "" {
 			wsSet[res.WorkspaceID] = struct{}{}
+		}
+	}
+	for _, rec := range detailOut.newPolicySetOutcomes {
+		if rec.WorkspaceID != "" {
+			wsSet[rec.WorkspaceID] = struct{}{}
+		}
+	}
+	for _, rec := range detailOut.newTaskResultOutcomes {
+		if rec.WorkspaceID != "" {
+			wsSet[rec.WorkspaceID] = struct{}{}
 		}
 	}
 	wsIDs := make([]string, 0, len(wsSet))
@@ -2360,7 +2994,7 @@ func handleDetailError(err error, out *workQueueOutcome) (retryLater bool) {
 func (c *Collector) loadPersistedState(
 	st *orgRuntimeState,
 	streamKey checkpoint.StreamKey,
-) (map[string]PolicyCheckRecord, []runs.RunRecord, map[string]TaskStageRecord, map[string]int, error) {
+) (map[string]PolicyCheckRecord, []runs.RunRecord, map[string]TaskStageRecord, map[string]PolicyCheckRecord, map[string]TaskResultRecord, map[string]int, error) {
 	if c.checkpoints == nil {
 		tracked := maps.Clone(st.memTrackedChecks)
 		if tracked == nil {
@@ -2377,20 +3011,30 @@ func (c *Collector) loadPersistedState(
 		for id, stg := range st.memPendingStages {
 			stages[id] = stg.Clone()
 		}
+		evalOutcomes := maps.Clone(st.memPendingEvalOutcomes)
+		if evalOutcomes == nil {
+			evalOutcomes = make(map[string]PolicyCheckRecord)
+		}
+		taskResults := maps.Clone(st.memPendingTaskResults)
+		if taskResults == nil {
+			taskResults = make(map[string]TaskResultRecord)
+		}
 		cursors := maps.Clone(st.memListCursors)
 		if cursors == nil {
 			cursors = make(map[string]int)
 		}
-		return tracked, pending, stages, cursors, nil
+		return tracked, pending, stages, evalOutcomes, taskResults, cursors, nil
 	}
 
 	entities, err := c.checkpoints.ActiveEntities(streamKey)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	tracked := make(map[string]PolicyCheckRecord)
 	var pending []runs.RunRecord
 	stages := make(map[string]TaskStageRecord)
+	evalOutcomes := make(map[string]PolicyCheckRecord)
+	taskResults := make(map[string]TaskResultRecord)
 	cursors := make(map[string]int)
 	for _, ent := range entities {
 		switch {
@@ -2411,6 +3055,18 @@ func (c *Collector) loadPersistedState(
 			if len(ent.Metadata) > 0 && json.Unmarshal(ent.Metadata, &stg) == nil && stg.ID != "" {
 				stages[id] = stg
 			}
+		case strings.HasPrefix(ent.ID, activePrefixEvalOutcome):
+			key := strings.TrimPrefix(ent.ID, activePrefixEvalOutcome)
+			var chk PolicyCheckRecord
+			if len(ent.Metadata) > 0 && json.Unmarshal(ent.Metadata, &chk) == nil && chk.ID != "" {
+				evalOutcomes[key] = chk
+			}
+		case strings.HasPrefix(ent.ID, activePrefixTaskResult):
+			id := strings.TrimPrefix(ent.ID, activePrefixTaskResult)
+			var tr TaskResultRecord
+			if len(ent.Metadata) > 0 && json.Unmarshal(ent.Metadata, &tr) == nil && tr.ID != "" {
+				taskResults[id] = tr
+			}
 		case strings.HasPrefix(ent.ID, activePrefixListCursor):
 			path := strings.TrimPrefix(ent.ID, activePrefixListCursor)
 			var pageNum int
@@ -2422,7 +3078,7 @@ func (c *Collector) loadPersistedState(
 	slices.SortFunc(pending, func(a, b runs.RunRecord) int {
 		return cmp.Compare(a.ID, b.ID)
 	})
-	return tracked, pending, stages, cursors, nil
+	return tracked, pending, stages, evalOutcomes, taskResults, cursors, nil
 }
 
 func pruneTrackedChecks(
@@ -2697,12 +3353,14 @@ func (c *Collector) getOrgState(effectiveName string) *orgRuntimeState {
 	st := c.orgState[effectiveName]
 	if st == nil {
 		st = &orgRuntimeState{
-			pendingRuns:      make(map[string]pendingRunItem),
-			memDedup:         newMemoryDedup(DefaultMaxMemoryDedup),
-			memTrackedChecks: make(map[string]PolicyCheckRecord),
-			memPendingRuns:   make(map[string]runs.RunRecord),
-			memPendingStages: make(map[string]TaskStageRecord),
-			memListCursors:   make(map[string]int),
+			pendingRuns:            make(map[string]pendingRunItem),
+			memDedup:               newMemoryDedup(DefaultMaxMemoryDedup),
+			memTrackedChecks:       make(map[string]PolicyCheckRecord),
+			memPendingRuns:         make(map[string]runs.RunRecord),
+			memPendingStages:       make(map[string]TaskStageRecord),
+			memPendingEvalOutcomes: make(map[string]PolicyCheckRecord),
+			memPendingTaskResults:  make(map[string]TaskResultRecord),
+			memListCursors:         make(map[string]int),
 		}
 		c.orgState[effectiveName] = st
 	}

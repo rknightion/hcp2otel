@@ -89,10 +89,15 @@ type mockPolicyServer struct {
 	tfEvaluations         map[string]fixture.Resource
 	policyEvaluations     map[string]fixture.Resource
 	evalStatusCode        map[string]int
+	policySetOutcomes     map[string][]fixture.Resource
+	tfPolicySetOutcomes   map[string][]fixture.Resource
+	setOutcomeStatusCode  map[string]int
 	taskStages            map[string]fixture.Resource
 	taskStageStatusCode   map[string]int
 	taskResults           map[string]fixture.Resource
 	taskResultStatusCode  map[string]int
+	taskResultOutcomes    map[string][]fixture.Resource
+	trOutcomeStatusCode   map[string]int
 
 	requestCounts map[string]int
 }
@@ -105,10 +110,15 @@ func newMockPolicyServer() *mockPolicyServer {
 		tfEvaluations:         make(map[string]fixture.Resource),
 		policyEvaluations:     make(map[string]fixture.Resource),
 		evalStatusCode:        make(map[string]int),
+		policySetOutcomes:     make(map[string][]fixture.Resource),
+		tfPolicySetOutcomes:   make(map[string][]fixture.Resource),
+		setOutcomeStatusCode:  make(map[string]int),
 		taskStages:            make(map[string]fixture.Resource),
 		taskStageStatusCode:   make(map[string]int),
 		taskResults:           make(map[string]fixture.Resource),
 		taskResultStatusCode:  make(map[string]int),
+		taskResultOutcomes:    make(map[string][]fixture.Resource),
+		trOutcomeStatusCode:   make(map[string]int),
 		requestCounts:         make(map[string]int),
 	}
 }
@@ -193,6 +203,15 @@ func (m *mockPolicyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"data": items,
 			"meta": map[string]any{"pagination": map[string]any{"current-page": 1, "page-size": 20, "next-page": nil}},
 		})
+
+	// /api/v2/tf-policy-evaluations/{id}/tf-policy-set-outcomes
+	case len(segs) == 5 && segs[2] == "tf-policy-evaluations" && segs[4] == "tf-policy-set-outcomes":
+		id := segs[3]
+		if code := m.setOutcomeStatusCode["tfeval:"+id]; code != 0 && code != http.StatusOK {
+			writeErr(code, http.StatusText(code), "denied tf policy set outcomes")
+			return
+		}
+		writePaginated(w, r, m.tfPolicySetOutcomes[id])
 
 	// /api/v2/tf-policy-evaluations/{id}
 	case len(segs) == 4 && segs[2] == "tf-policy-evaluations":
@@ -301,6 +320,15 @@ func (m *mockPolicyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"links": links,
 		})
 
+	// /api/v2/policy-evaluations/{id}/policy-set-outcomes
+	case len(segs) == 5 && segs[2] == "policy-evaluations" && segs[4] == "policy-set-outcomes":
+		id := segs[3]
+		if code := m.setOutcomeStatusCode["peval:"+id]; code != 0 && code != http.StatusOK {
+			writeErr(code, http.StatusText(code), "denied policy set outcomes")
+			return
+		}
+		writePaginated(w, r, m.policySetOutcomes[id])
+
 	// /api/v2/policy-evaluations/{id}
 	case len(segs) == 4 && segs[2] == "policy-evaluations":
 		id := segs[3]
@@ -314,6 +342,15 @@ func (m *mockPolicyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeRes(http.StatusOK, map[string]any{"data": res})
+
+	// /api/v2/task-results/{id}/outcomes
+	case len(segs) == 5 && segs[2] == "task-results" && segs[4] == "outcomes":
+		id := segs[3]
+		if code := m.trOutcomeStatusCode[id]; code != 0 && code != http.StatusOK {
+			writeErr(code, http.StatusText(code), "denied task result outcomes")
+			return
+		}
+		writePaginated(w, r, m.taskResultOutcomes[id])
 
 	// /api/v2/task-results/{id}
 	case len(segs) == 4 && segs[2] == "task-results":
@@ -332,6 +369,46 @@ func (m *mockPolicyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(http.StatusNotFound, "Not Found", "unknown route")
 	}
+}
+
+func writePaginated(w http.ResponseWriter, r *http.Request, items []fixture.Resource) {
+	if items == nil {
+		items = []fixture.Resource{}
+	}
+	pageNum := 1
+	if raw := r.URL.Query().Get("page[number]"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			pageNum = n
+		}
+	}
+	pageSize := 20
+	if raw := r.URL.Query().Get("page[size]"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			pageSize = n
+		}
+	}
+	start := (pageNum - 1) * pageSize
+	if start > len(items) {
+		start = len(items)
+	}
+	end := start + pageSize
+	if end > len(items) {
+		end = len(items)
+	}
+	var nextPage any
+	links := map[string]any{}
+	if end < len(items) {
+		np := pageNum + 1
+		nextPage = np
+		links["next"] = fmt.Sprintf("http://%s%s?page[number]=%d&page[size]=%d", r.Host, r.URL.Path, np, pageSize)
+	}
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"data":  items[start:end],
+		"meta":  map[string]any{"pagination": map[string]any{"current-page": pageNum, "page-size": pageSize, "next-page": nextPage}},
+		"links": links,
+	})
 }
 
 func relSingleID(res fixture.Resource, name string) string {
@@ -2362,4 +2439,535 @@ func extractTestHost(rawURL string) string {
 		return rawURL
 	}
 	return rawURL[idx+3:]
+}
+
+func TestPolicySetsJobAndPostureMetrics(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	_, store := newExtendedStore(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	srv.policySets = []fixture.Resource{
+		{
+			ID:   "ps-sentinel-global-ovr",
+			Type: "policy-sets",
+			Attributes: map[string]any{
+				"kind":          "sentinel",
+				"global":        true,
+				"overridable":   true,
+				"name":          "CANARY_PS_NAME_01",
+				"policies-path": "CANARY_POLICIES_PATH_01",
+				"description":   "CANARY_PS_DESC_01",
+			},
+		},
+		{
+			ID:   "ps-opa-scoped-nonovr",
+			Type: "policy-sets",
+			Attributes: map[string]any{
+				"kind":            "opa",
+				"global":          false,
+				"overridable":     false,
+				"scoping-type":    "workspace",
+				"workspace-count": 2,
+			},
+		},
+		{
+			ID:   "ps-custom-unknown",
+			Type: "policy-sets",
+			Attributes: map[string]any{
+				"kind": "rego-v2",
+			},
+		},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	coll, err := policy.NewCollector(policy.Config{Writer: store, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	job := coll.PolicySetsJob(org, client, policy.WithJobInterval(10*time.Minute))
+	if job.Class != scheduler.ClassStandard || job.Interval != 10*time.Minute {
+		t.Fatalf("unexpected PolicySetsJob config: class=%q interval=%v", job.Class, job.Interval)
+	}
+	if err := job.Run(context.Background(), scheduler.RunContext{}); err != nil {
+		t.Fatalf("PolicySetsJob.Run: %v", err)
+	}
+
+	view := store.ReadAt(clk.Now())
+	if v, ok := findGaugeValue(t, view, policy.MetricPolicySetPostureCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrKind:        "sentinel",
+		policy.AttrOverridable: "true",
+		policy.AttrGlobal:      "true",
+	}); !ok || v != 1 {
+		t.Errorf("sentinel/true/true posture count = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findGaugeValue(t, view, policy.MetricPolicySetPostureCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrKind:        "opa",
+		policy.AttrOverridable: "false",
+		policy.AttrGlobal:      "false",
+	}); !ok || v != 1 {
+		t.Errorf("opa/false/false posture count = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findGaugeValue(t, view, policy.MetricPolicySetPostureCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrKind:        telemetry.ValueUnknown,
+		policy.AttrOverridable: telemetry.ValueUnknown,
+		policy.AttrGlobal:      telemetry.ValueUnknown,
+	}); !ok || v != 1 {
+		t.Errorf("unknown/unknown/unknown posture count = (%v, %v), want (1, true)", v, ok)
+	}
+
+	// Ensure forbidden policy-set fields never leaked.
+	blob := fmt.Sprintf("%#v", view)
+	for _, canary := range []string{"CANARY_PS_NAME_01", "CANARY_POLICIES_PATH_01", "CANARY_PS_DESC_01"} {
+		if strings.Contains(blob, canary) {
+			t.Fatalf("canary %q leaked into policy-sets snapshot: %s", canary, blob)
+		}
+	}
+
+	// Denied (403) /policy-sets via PolicySetsJob fails with ClassDenied and does NOT fabricate zeros.
+	_, deniedStore := newExtendedStore(t, clk.Now)
+	srvDenied := newMockPolicyServer()
+	srvDenied.policySetsStatus = http.StatusForbidden
+	tsDenied := httptest.NewServer(srvDenied)
+	defer tsDenied.Close()
+	deniedClient, _ := transport.NewClient(transport.ClientConfig{Origin: tsDenied.URL, Token: org.Token, Clock: clk})
+	deniedOrg := org
+	deniedOrg.APIURL = tsDenied.URL
+	deniedColl, _ := policy.NewCollector(policy.Config{Writer: deniedStore, Clock: clk.Now})
+	if err := deniedColl.PolicySetsJob(deniedOrg, deniedClient).Run(context.Background(), scheduler.RunContext{}); !transport.IsDenied(err) {
+		t.Fatalf("expected ClassDenied from PolicySetsJob on 403, got %v", err)
+	}
+	for _, g := range deniedStore.ReadAt(clk.Now()).Gauges {
+		if g.Instrument == policy.MetricPolicySetPostureCount || g.Instrument == policy.MetricPolicySetCount {
+			t.Fatalf("fabricated policy_set gauge on 403: %+v", g)
+		}
+	}
+}
+
+func TestPolicySetOutcomesAndTaskResultOutcomes(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	cat, store := newExtendedStore(t, clk.Now)
+	cp := openTestCheckpoints(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	srv.taskStages["ts-out"] = fixture.Resource{
+		ID:         "ts-out",
+		Type:       "task-stages",
+		Attributes: map[string]any{"stage": "post_plan", "status": "passed"},
+		Relationships: map[string]any{
+			"run":          map[string]any{"data": map[string]any{"id": "run-out-1", "type": "runs"}},
+			"task-results": map[string]any{"data": []any{map[string]any{"id": "tr-out-1", "type": "task-results"}}},
+			"policy-evaluations": map[string]any{"data": []any{
+				map[string]any{"id": "pe-out-1", "type": "policy-evaluations"},
+			}},
+		},
+	}
+	srv.taskResults["tr-out-1"] = fixture.Resource{
+		ID:   "tr-out-1",
+		Type: "task-results",
+		Attributes: map[string]any{
+			"stage":                            "post_plan",
+			"status":                           "passed",
+			"workspace-task-enforcement-level": "mandatory",
+			"task-result-outcomes-count":       3,
+			"task-name":                        "CANARY_TASK_NAME_01",
+			"message":                          "CANARY_TR_MESSAGE_01",
+			"url":                              "https://canary.example.invalid/tr",
+		},
+		Relationships: map[string]any{
+			"task-result-outcomes": map[string]any{"data": []any{
+				map[string]any{"id": "tro-1", "type": "task-result-outcomes"},
+				map[string]any{"id": "tro-2", "type": "task-result-outcomes"},
+				map[string]any{"id": "tro-3", "type": "task-result-outcomes"},
+			}},
+		},
+	}
+	srv.taskResultOutcomes["tr-out-1"] = []fixture.Resource{
+		{ID: "tro-1", Type: "task-result-outcomes", Attributes: map[string]any{"outcome-id": "CANARY_OUTCOME_ID_1", "description": "CANARY_TRO_DESC_1", "tags": map[string]any{"sev": []string{"high"}}, "url": "https://canary.example.invalid/tro1", "created-at": "2026-12-12T11:55:00Z"}},
+		{ID: "tro-2", Type: "task-result-outcomes", Attributes: map[string]any{"outcome-id": "CANARY_OUTCOME_ID_2", "created-at": "2026-12-12T11:55:01Z"}},
+		{ID: "tro-3", Type: "task-result-outcomes", Attributes: map[string]any{"outcome-id": "CANARY_OUTCOME_ID_3", "created-at": "2026-12-12T11:55:02Z"}},
+	}
+
+	// Unified OPA policy-evaluation with policy-set-outcomes relation (passed, soft_failed, hard_failed).
+	srv.policyEvaluations["pe-out-1"] = fixture.Resource{
+		ID:   "pe-out-1",
+		Type: "policy-evaluations",
+		Attributes: map[string]any{
+			"policy-kind": "opa",
+			"status":      "failed",
+			"overridable": true,
+			"result-count": map[string]any{
+				"passed":      1,
+				"soft-failed": 1,
+				"hard-failed": 1,
+			},
+			"updated-at": "2026-12-12T11:56:00Z",
+		},
+		Relationships: map[string]any{
+			"policy-set-outcomes": map[string]any{
+				"data": []any{
+					map[string]any{"id": "pso-pass", "type": "policy-set-outcomes"},
+					map[string]any{"id": "pso-soft", "type": "policy-set-outcomes"},
+					map[string]any{"id": "pso-hard", "type": "policy-set-outcomes"},
+				},
+			},
+		},
+	}
+	srv.policySetOutcomes["pe-out-1"] = []fixture.Resource{
+		{
+			ID:   "pso-pass",
+			Type: "policy-set-outcomes",
+			Attributes: map[string]any{
+				"overridable":     false,
+				"policy-set-name": "CANARY_POLICY_SET_NAME_PASS",
+				"result-count":    map[string]any{"passed": 2},
+			},
+		},
+		{
+			ID:   "pso-soft",
+			Type: "policy-set-outcomes",
+			Attributes: map[string]any{
+				"overridable":     true,
+				"policy-set-name": "CANARY_POLICY_SET_NAME_SOFT",
+				"result-count":    map[string]any{"soft-failed": 1},
+			},
+		},
+		{
+			ID:   "pso-hard",
+			Type: "policy-set-outcomes",
+			Attributes: map[string]any{
+				"overridable":     false,
+				"policy-set-name": "CANARY_POLICY_SET_NAME_HARD",
+				"result-count":    map[string]any{"mandatory-failed": 1},
+			},
+		},
+	}
+
+	// Run-level tf-policy-evaluation transitioning soft_failed -> overridden.
+	srv.tfEvaluations["tpe-out-1"] = fixture.Resource{
+		ID:   "tpe-out-1",
+		Type: "tf-policy-evaluations",
+		Attributes: map[string]any{
+			"status":       "failed",
+			"stage-type":   "post_plan",
+			"overridable":  true,
+			"result-count": map[string]any{"mandatory-failed": 1},
+			"updated-at":   "2026-12-12T11:56:10Z",
+		},
+		Relationships: map[string]any{
+			"run":                    map[string]any{"data": map[string]any{"id": "run-out-1", "type": "runs"}},
+			"tf-policy-set-outcomes": map[string]any{"data": []any{map[string]any{"id": "tfpso-soft", "type": "tf-policy-set-outcomes"}}},
+		},
+	}
+	srv.tfPolicySetOutcomes["tpe-out-1"] = []fixture.Resource{
+		{
+			ID:   "tfpso-soft",
+			Type: "tf-policy-set-outcomes",
+			Attributes: map[string]any{
+				"overridable":            true,
+				"policy-set-name":        "CANARY_TF_POLICY_SET_NAME",
+				"policy-set-description": "CANARY_TF_POLICY_SET_DESC",
+				"policy-set-result-url":  "https://canary.example.invalid/tfpso",
+				"result-count":           map[string]any{"mandatory-failed": 1},
+			},
+		},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	// Use PageSize=2 and MaxFetchesPerTick=3 to test multi-page outcome cursor persistence + checkpoint dedup!
+	coll, err := policy.NewCollector(policy.Config{
+		Writer:            store,
+		Checkpoints:       cp,
+		PageSize:          2,
+		MaxFetchesPerTick: 3,
+		Clock:             clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeTransition,
+			Run: runs.RunRecord{
+				ID:                    "run-out-1",
+				OrganizationID:        "org-ex-01",
+				WorkspaceID:           "ws-1",
+				ProjectID:             "prj-1",
+				Status:                "policy_override",
+				Terminal:              false,
+				TFPolicyEvaluationIDs: []string{"tpe-out-1"},
+				TaskStageIDs:          []string{"ts-out"},
+			},
+		},
+	})
+
+	// Drain across capped ticks until queue empties.
+	for step := range 8 {
+		res, collectErr := coll.Collect(context.Background(), org, client)
+		if collectErr != nil {
+			t.Fatalf("Collect step %d: %v", step, collectErr)
+		}
+		if !res.Capped {
+			break
+		}
+		clk.Advance(10 * time.Second)
+	}
+
+	view1 := store.ReadAt(clk.Now())
+	if v, ok := findCounterValue(t, view1, policy.MetricTaskResultOutcomeCount, telemetry.ScopeWorkspace, map[string]string{
+		telemetry.AttrWorkspaceID: "ws-1",
+		policy.AttrStage:          "post_plan",
+		telemetry.AttrEnforcement: "mandatory",
+		telemetry.AttrStatus:      "passed",
+	}); !ok || v != 3 {
+		t.Errorf("task_result.outcome count(ws-1) = (%v, %v), want (3, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view1, policy.MetricPolicySetOutcomeCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "unknown",
+		telemetry.AttrResult:      "passed",
+		policy.AttrOverridable:    "false",
+	}); !ok || v != 1 {
+		t.Errorf("policy_set_outcome(unknown, passed, false) = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view1, policy.MetricPolicySetOutcomeCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "hard_mandatory",
+		telemetry.AttrResult:      "hard_failed",
+		policy.AttrOverridable:    "false",
+	}); !ok || v != 1 {
+		t.Errorf("policy_set_outcome(hard_mandatory, hard_failed, false) = (%v, %v), want (1, true)", v, ok)
+	}
+	// soft_failed from both pe-out-1 (pso-soft) and tpe-out-1 (tfpso-soft) = 2!
+	if v, ok := findCounterValue(t, view1, policy.MetricPolicySetOutcomeCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "soft_mandatory",
+		telemetry.AttrResult:      "soft_failed",
+		policy.AttrOverridable:    "true",
+	}); !ok || v != 2 {
+		t.Errorf("policy_set_outcome(soft_mandatory, soft_failed, true) = (%v, %v), want (2, true)", v, ok)
+	}
+
+	// Ensure /task-results/tr-out-1/body was NEVER requested.
+	if got := srv.count("/api/v2/task-results/tr-out-1/body"); got != 0 {
+		t.Fatalf("must never fetch /task-results/{id}/body, got %d requests", got)
+	}
+
+	// Now tpe-out-1 transitions to overridden and run completes!
+	srv.mu.Lock()
+	tpe := srv.tfEvaluations["tpe-out-1"]
+	tpe.Attributes["status"] = "overridden"
+	tpe.Attributes["updated-at"] = "2026-12-12T12:05:00Z"
+	srv.tfEvaluations["tpe-out-1"] = tpe
+	srv.mu.Unlock()
+
+	clk.Advance(1 * time.Minute)
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:                    "run-out-1",
+				OrganizationID:        "org-ex-01",
+				WorkspaceID:           "ws-1",
+				ProjectID:             "prj-1",
+				Status:                "applied",
+				Terminal:              true,
+				TFPolicyEvaluationIDs: []string{"tpe-out-1"},
+				TaskStageIDs:          []string{"ts-out"},
+			},
+		},
+	})
+	for step := range 5 {
+		res, collectErr := coll.Collect(context.Background(), org, client)
+		if collectErr != nil {
+			t.Fatalf("Collect override step %d: %v", step, collectErr)
+		}
+		if !res.Capped {
+			break
+		}
+		clk.Advance(10 * time.Second)
+	}
+
+	view2 := store.ReadAt(clk.Now())
+	if v, ok := findCounterValue(t, view2, policy.MetricPolicySetOutcomeCount, telemetry.ScopeProject, map[string]string{
+		telemetry.AttrProjectID:   "prj-1",
+		telemetry.AttrEnforcement: "soft_mandatory",
+		telemetry.AttrResult:      "overridden",
+		policy.AttrOverridable:    "true",
+	}); !ok || v != 1 {
+		t.Errorf("policy_set_outcome(soft_mandatory, overridden, true) = (%v, %v), want (1, true)", v, ok)
+	}
+
+	// Verify zero policy-set-name or task-result canary leakage across all observations and labels.
+	for _, cpPoint := range view2.Counters {
+		if err := cat.ValidateObservation(cpPoint.Observation); err != nil {
+			t.Fatalf("counter failed catalogue validation: %v", err)
+		}
+		promLabels, err := cpPoint.Observation.PrometheusLabels()
+		if err != nil {
+			t.Fatalf("PrometheusLabels: %v", err)
+		}
+		for _, a := range promLabels {
+			if a.Key == "policy_set_name" || a.Key == "outcome_id" || telemetry.IsForbiddenAttributeKey(a.Key) {
+				t.Fatalf("forbidden label %q on %s", a.Key, cpPoint.Observation.Instrument)
+			}
+		}
+	}
+	outbox, _ := cp.PeekOutbox(policy.StreamKey(extractTestHost(ts.URL), "org-ex-01"), 100)
+	blob := fmt.Sprintf("%#v %#v", view2, outbox)
+	for _, canary := range []string{
+		"CANARY_TASK_NAME_01", "CANARY_TR_MESSAGE_01", "CANARY_OUTCOME_ID_1",
+		"CANARY_TRO_DESC_1", "CANARY_POLICY_SET_NAME_PASS", "CANARY_POLICY_SET_NAME_SOFT",
+		"CANARY_POLICY_SET_NAME_HARD", "CANARY_TF_POLICY_SET_NAME", "CANARY_TF_POLICY_SET_DESC",
+		"canary.example.invalid",
+	} {
+		if strings.Contains(blob, canary) {
+			t.Fatalf("canary %q leaked into telemetry/outbox: %s", canary, blob)
+		}
+	}
+}
+
+func TestPolicyOutcomeEndpoints403And404Degradation(t *testing.T) {
+	for _, statusCode := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(fmt.Sprintf("status_%d", statusCode), func(t *testing.T) {
+			clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+			_, store := newExtendedStore(t, clk.Now)
+			cp := openTestCheckpoints(t, clk.Now)
+
+			srv := newMockPolicyServer()
+			srv.taskStages["ts-deg"] = fixture.Resource{
+				ID:         "ts-deg",
+				Type:       "task-stages",
+				Attributes: map[string]any{"stage": "post_plan", "status": "passed"},
+				Relationships: map[string]any{
+					"run":                map[string]any{"data": map[string]any{"id": "run-deg", "type": "runs"}},
+					"task-results":       map[string]any{"data": []any{map[string]any{"id": "tr-deg", "type": "task-results"}}},
+					"policy-evaluations": map[string]any{"data": []any{map[string]any{"id": "pe-deg", "type": "policy-evaluations"}}},
+				},
+			}
+			srv.taskResults["tr-deg"] = fixture.Resource{
+				ID:   "tr-deg",
+				Type: "task-results",
+				Attributes: map[string]any{
+					"stage":                            "post_plan",
+					"status":                           "passed",
+					"workspace-task-enforcement-level": "mandatory",
+					"task-result-outcomes-count":       2,
+				},
+			}
+			srv.policyEvaluations["pe-deg"] = fixture.Resource{
+				ID:         "pe-deg",
+				Type:       "policy-evaluations",
+				Attributes: map[string]any{"policy-kind": "opa", "status": "passed", "result-count": map[string]any{"passed": 1}},
+				Relationships: map[string]any{
+					"policy-set-outcomes": map[string]any{"data": []any{map[string]any{"id": "pso-hidden", "type": "policy-set-outcomes"}}},
+				},
+			}
+			srv.tfEvaluations["tpe-deg"] = fixture.Resource{
+				ID:         "tpe-deg",
+				Type:       "tf-policy-evaluations",
+				Attributes: map[string]any{"stage-type": "post_plan", "status": "passed", "result-count": map[string]any{"passed": 1}},
+				Relationships: map[string]any{
+					"run":                    map[string]any{"data": map[string]any{"id": "run-deg", "type": "runs"}},
+					"tf-policy-set-outcomes": map[string]any{"data": []any{map[string]any{"id": "tfpso-hidden", "type": "tf-policy-set-outcomes"}}},
+				},
+			}
+			srv.setOutcomeStatusCode["peval:pe-deg"] = statusCode
+			srv.setOutcomeStatusCode["tfeval:tpe-deg"] = statusCode
+			srv.trOutcomeStatusCode["tr-deg"] = statusCode
+
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+
+			org := config.OrganizationConfig{
+				Name:   "example-org",
+				ID:     "org-ex-01",
+				APIURL: ts.URL,
+				Token:  config.NewSecret("synth-tok"),
+			}
+			client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+
+			coll, err := policy.NewCollector(policy.Config{
+				Writer:      store,
+				Checkpoints: cp,
+				Clock:       clk.Now,
+			})
+			if err != nil {
+				t.Fatalf("NewCollector: %v", err)
+			}
+
+			coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+				{
+					Kind: runs.ChangeCompleted,
+					Run: runs.RunRecord{
+						ID:                    "run-deg",
+						OrganizationID:        "org-ex-01",
+						WorkspaceID:           "ws-1",
+						Status:                "applied",
+						Terminal:              true,
+						TFPolicyEvaluationIDs: []string{"tpe-deg"},
+						TaskStageIDs:          []string{"ts-deg"},
+					},
+				},
+			})
+
+			res, err := coll.Collect(context.Background(), org, client)
+			if err != nil {
+				t.Fatalf("Collect should degrade cleanly on %d outcomes, got err: %v", statusCode, err)
+			}
+			if res.Coverage != snapshot.CoveragePartial {
+				t.Fatalf("Coverage = %q, want partial", res.Coverage)
+			}
+			if res.PendingRunsRemaining != 0 {
+				t.Fatalf("PendingRunsRemaining = %d, want 0 (403/404 child outcomes must not loop)", res.PendingRunsRemaining)
+			}
+
+			view := store.ReadAt(clk.Now())
+			// Parent evaluation & task result counters must still be emitted!
+			if v, ok := findCounterValue(t, view, policy.MetricPolicyEvaluationCount, telemetry.ScopeOrganization, map[string]string{
+				policy.AttrPolicyKind: "opa", policy.AttrStage: "post_plan", telemetry.AttrResult: "passed",
+			}); !ok || v != 1 {
+				t.Errorf("parent policy_evaluation count = (%v, %v), want (1, true)", v, ok)
+			}
+			if v, ok := findCounterValue(t, view, policy.MetricTaskResultCount, telemetry.ScopeOrganization, map[string]string{
+				policy.AttrStage: "post_plan", telemetry.AttrEnforcement: "mandatory", telemetry.AttrStatus: "passed",
+			}); !ok || v != 1 {
+				t.Errorf("parent task_result count = (%v, %v), want (1, true)", v, ok)
+			}
+			// Must NOT fabricate zero counters for denied/hidden outcome instruments!
+			for _, cpPoint := range view.Counters {
+				if cpPoint.Observation.Instrument == policy.MetricPolicySetOutcomeCount ||
+					cpPoint.Observation.Instrument == policy.MetricTaskResultOutcomeCount {
+					t.Fatalf("fabricated outcome counter on %d: %+v", statusCode, cpPoint.Observation)
+				}
+			}
+		})
+	}
 }

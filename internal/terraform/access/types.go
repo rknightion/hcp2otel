@@ -12,10 +12,13 @@ import (
 // Extra OTLP metric names exported by ExtraInstruments() beyond the built-in
 // telemetry.MetricTokenCount instrument.
 const (
-	MetricTeamCount         = "hcp.terraform.team.count"
-	MetricMembershipCount   = "hcp.terraform.membership.count"
-	MetricGrantCount        = "hcp.terraform.grant.count"
-	MetricRevokedTokenCount = "hcp.terraform.token.revoked.count" //nolint:gosec // metric instrument name, not a credential
+	MetricTeamCount           = "hcp.terraform.team.count"
+	MetricMembershipCount     = "hcp.terraform.membership.count"
+	MetricGrantCount          = "hcp.terraform.grant.count"
+	MetricRevokedTokenCount   = "hcp.terraform.token.revoked.count"    //nolint:gosec // metric instrument name, not a credential
+	MetricTypedTokenCount     = "hcp.terraform.typed_token.count"      //nolint:gosec // metric instrument name, not a credential
+	MetricTokenTTLPolicyCount = "hcp.terraform.token_ttl_policy.count" //nolint:gosec // metric instrument name, not a credential
+	MetricTokenTTLMaxSeconds  = "hcp.terraform.token_ttl.max"          //nolint:gosec // metric instrument name, not a credential
 )
 
 // Bounded dimension keys for access collector extra instruments.
@@ -24,6 +27,7 @@ const (
 	AttrTokenAccess = "token_access" //nolint:gosec // metric attribute key, not a credential
 	AttrMemberType  = "member_type"
 	AttrGrantType   = "grant_type"
+	AttrTokenType   = "token_type" //nolint:gosec // metric attribute key, not a credential
 )
 
 // Bounded enumeration values for access collector extra instruments.
@@ -32,6 +36,7 @@ var (
 	TokenAccessStates = []string{"accessible", "denied", telemetry.ValueUnknown}
 	MemberTypes       = []string{"user", "service_account", telemetry.ValueUnknown}
 	GrantTypes        = []string{"organization_access", "token_management", telemetry.ValueUnknown}
+	TokenTypes        = []string{"organization", "team", "user", "agent", "audit", telemetry.ValueUnknown}
 )
 
 // ExtraInstruments returns the validated team, membership, grant, and revoked
@@ -118,6 +123,73 @@ func ExtraInstruments() []telemetry.Instrument {
 			Availability:  "Organization token or explicit team token read grant.",
 			Sensitivity:   telemetry.SensitivityMedium,
 		},
+		{
+			Name:          MetricTypedTokenCount,
+			Description:   "Number of visible organization and agent authentication tokens grouped by token type and UTC expiry band without token identifiers.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{token}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           AttrTokenType,
+					Description:   "Authentication token category.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: TokenTypes,
+					Required:      true,
+				},
+				{
+					Key:           telemetry.AttrExpiryBand,
+					Description:   "UTC expiry horizon band.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: telemetry.TokenExpiryBands,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      telemetry.DefaultOptIn,
+			Availability: "Organization owner/admin for organization token; team/access admin and Standard+ for agent pool tokens.",
+			Sensitivity:  telemetry.SensitivityMedium,
+		},
+		{
+			Name:          MetricTokenTTLPolicyCount,
+			Description:   "Number of configured organization maximum token TTL policies by bounded token type.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{policy}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           AttrTokenType,
+					Description:   "Token category governed by the TTL policy.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: TokenTypes,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      telemetry.DefaultOptIn,
+			Availability: "Plus or Enterprise (organization read permission).",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricTokenTTLMaxSeconds,
+			Description:   "Configured maximum token time-to-live in seconds by bounded token type.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "s",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           AttrTokenType,
+					Description:   "Token category governed by the TTL policy.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: TokenTypes,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      telemetry.DefaultOptIn,
+			Availability: "Plus or Enterprise (organization read permission).",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
 	}
 
 	out := make([]telemetry.Instrument, len(defs))
@@ -132,24 +204,36 @@ func ExtraInstruments() []telemetry.Instrument {
 // token values, token IDs, descriptions, team names, user IDs, usernames, or
 // email addresses.
 type OrgAccessSummary struct {
-	OrganizationName       string
-	OrganizationID         string
-	Host                   string
-	CollectedAt            time.Time
-	Coverage               snapshot.Coverage
-	TeamsDenied            bool
-	TokensDenied           bool
-	VisibleTeams           int
-	AccessibleTokenTeams   int
-	InaccessibleTokenTeams int
-	TeamsByVisibility      map[string]int
-	KnownMemberships       int
-	UnknownMembershipTeams int
-	MembershipsByType      map[string]int
-	GrantsByType           map[string]int
-	UnknownGrantTeams      int
-	ActiveTokensByBand     map[string]int
-	RevokedTokens          int
+	OrganizationName            string
+	OrganizationID              string
+	Host                        string
+	CollectedAt                 time.Time
+	Coverage                    snapshot.Coverage
+	TeamsDenied                 bool
+	TokensDenied                bool
+	VisibleTeams                int
+	AccessibleTokenTeams        int
+	InaccessibleTokenTeams      int
+	TeamsByVisibility           map[string]int
+	KnownMemberships            int
+	UnknownMembershipTeams      int
+	MembershipsByType           map[string]int
+	GrantsByType                map[string]int
+	UnknownGrantTeams           int
+	ActiveTokensByBand          map[string]int
+	RevokedTokens               int
+	TokenTTLPoliciesDenied      bool
+	OrgTokenDenied              bool
+	AgentTokensDenied           bool
+	TokenTTLPoliciesByType      map[string]int
+	TokenTTLMaxSecondsByType    map[string]float64
+	OrgTokensByBand             map[string]int
+	RevokedOrgTokens            int
+	AgentPoolsScanned           int
+	AccessibleAgentTokenPools   int
+	InaccessibleAgentTokenPools int
+	AgentTokensByBand           map[string]int
+	RevokedAgentTokens          int
 }
 
 // Clone returns a deep copy of s so callers cannot mutate shared state.
@@ -166,6 +250,18 @@ func (s OrgAccessSummary) Clone() OrgAccessSummary {
 	}
 	if s.ActiveTokensByBand != nil {
 		out.ActiveTokensByBand = maps.Clone(s.ActiveTokensByBand)
+	}
+	if s.TokenTTLPoliciesByType != nil {
+		out.TokenTTLPoliciesByType = maps.Clone(s.TokenTTLPoliciesByType)
+	}
+	if s.TokenTTLMaxSecondsByType != nil {
+		out.TokenTTLMaxSecondsByType = maps.Clone(s.TokenTTLMaxSecondsByType)
+	}
+	if s.OrgTokensByBand != nil {
+		out.OrgTokensByBand = maps.Clone(s.OrgTokensByBand)
+	}
+	if s.AgentTokensByBand != nil {
+		out.AgentTokensByBand = maps.Clone(s.AgentTokensByBand)
 	}
 	return out
 }
@@ -190,6 +286,12 @@ type Config struct {
 	PageSize int
 	// Clock supplies current UTC time when Collect is called directly (defaults to time.Now).
 	Clock func() time.Time
+	// CollectTokenTTLPolicies enables GET /api/v2/organizations/{org}/token-ttl-policies.
+	CollectTokenTTLPolicies bool
+	// CollectOrganizationToken enables GET /api/v2/organizations/{org}/authentication-token.
+	CollectOrganizationToken bool
+	// CollectAgentTokens enables enumerating org agent pools and GET /api/v2/agent-pools/{id}/authentication-tokens.
+	CollectAgentTokens bool
 }
 
 // JobOption customizes the scheduler.Job returned by Collector.Job.
