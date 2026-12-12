@@ -1291,3 +1291,116 @@ func TestStaleInventoryOmitsTerraformVersionsAndDegradesCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestNonRegistrySourceCaseSensitivityAndDeduplication(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	store, cat := newExtendedStore(t, clk)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		switch r.URL.Path {
+		case "/api/v2/organizations/example-org":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"id":         "example-org",
+					"type":       "organizations",
+					"attributes": map[string]any{"external-id": "org-example-01"},
+				},
+			})
+		case "/api/v2/organizations/example-org/registry-modules",
+			"/api/v2/organizations/example-org/registry-providers":
+			writeJSONAPIPage(w, []map[string]any{}, nil, 1, 20, nil)
+		case "/api/v2/organizations/example-org/explorer":
+			if r.URL.Query().Get("type") == "modules" {
+				writeJSONAPIPage(w, []map[string]any{
+					// Path case differs (Foo vs foo) -> MUST count as 2 separate adoptions.
+					{
+						"id":   "exp-git-upper",
+						"type": "explorer-results",
+						"attributes": map[string]any{
+							"name":       "mod-a",
+							"source":     "git::https://example.com/repo.git//modules/Foo",
+							"version":    "",
+							"workspaces": "ws-1",
+						},
+					},
+					{
+						"id":   "exp-git-lower",
+						"type": "explorer-results",
+						"attributes": map[string]any{
+							"name":       "mod-b",
+							"source":     "git::https://example.com/repo.git//modules/foo",
+							"version":    "",
+							"workspaces": "ws-1",
+						},
+					},
+					// Scheme/host case differs only -> MUST deduplicate to 1 adoption.
+					{
+						"id":   "exp-https-upper",
+						"type": "explorer-results",
+						"attributes": map[string]any{
+							"name":       "mod-c",
+							"source":     "HTTPS://EXAMPLE.COM/repo.git//modules/Foo",
+							"version":    "",
+							"workspaces": "ws-1",
+						},
+					},
+					{
+						"id":   "exp-https-lower",
+						"type": "explorer-results",
+						"attributes": map[string]any{
+							"name":       "mod-c-dup",
+							"source":     "https://example.com/repo.git//modules/Foo",
+							"version":    "",
+							"workspaces": "ws-1",
+						},
+					},
+				}, nil, 1, 20, nil)
+				return
+			}
+			writeJSONAPIPage(w, []map[string]any{}, nil, 1, 20, nil)
+		}
+	}))
+	defer ts.Close()
+
+	coll, err := registry.NewCollector(registry.Config{
+		Writer:    store,
+		Catalogue: cat,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	snap, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	// 2 distinct git:: modules (Foo vs foo) + 1 deduplicated https module = 3 unknown/unavailable adoptions.
+	wantBucket := registry.DependencyBucket{SourceType: registry.SourceUnknown, VersionStatus: registry.StatusUnavailable}
+	if got := snap.ModuleAdoption[wantBucket]; got != 3 {
+		t.Fatalf("ModuleAdoption[%+v] = %d, want 3 (2 distinct case-sensitive paths + 1 deduplicated scheme/host pair); full=%+v", wantBucket, got, snap.ModuleAdoption)
+	}
+
+	rv := store.ReadAt(clk.Now())
+	for _, obs := range rv.Gauges {
+		for _, a := range obs.AllAttributes() {
+			if strings.Contains(strings.ToLower(a.Value), "example.com") || strings.Contains(strings.ToLower(a.Value), "modules/foo") {
+				t.Fatalf("non-registry source path leaked into OTLP attribute %s=%q", a.Key, a.Value)
+			}
+		}
+		promLabels, err := obs.PrometheusLabels()
+		if err != nil {
+			t.Fatalf("PrometheusLabels: %v", err)
+		}
+		for _, a := range promLabels {
+			if strings.Contains(strings.ToLower(a.Value), "example.com") || strings.Contains(strings.ToLower(a.Value), "modules/foo") {
+				t.Fatalf("non-registry source path leaked into Prometheus label %s=%q", a.Key, a.Value)
+			}
+		}
+	}
+}

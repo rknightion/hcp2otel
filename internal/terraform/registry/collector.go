@@ -1025,9 +1025,9 @@ func hashDependencyIdentity(kind, srcType, canonicalHost, coord, rawSource, name
 	if coord != "" {
 		writePart("coord:" + coord)
 	} else if rawSource != "" {
-		writePart("src:" + strings.ToLower(strings.TrimSpace(rawSource)))
+		writePart("src:" + normalizeNonRegistrySource(rawSource))
 	} else if name != "" {
-		writePart("name:" + strings.ToLower(strings.TrimSpace(name)))
+		writePart("name:" + strings.TrimSpace(name))
 	} else {
 		writePart("id:" + rowID)
 	}
@@ -1037,6 +1037,71 @@ func hashDependencyIdentity(kind, srcType, canonicalHost, coord, rawSource, name
 	}
 	writePart(verKey)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func normalizeNonRegistrySource(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+
+	prefix := ""
+	rest := s
+	if idx := strings.Index(s, "::"); idx > 0 {
+		cand := s[:idx]
+		if isGoGetterPrefix(cand) {
+			prefix = strings.ToLower(cand) + "::"
+			rest = s[idx+2:]
+		}
+	}
+
+	if strings.Contains(rest, "://") {
+		if u, err := url.Parse(rest); err == nil && u.Scheme != "" {
+			u.Scheme = strings.ToLower(u.Scheme)
+			u.Host = strings.ToLower(u.Host)
+			return prefix + u.String()
+		}
+		return prefix + rest
+	}
+
+	if strings.HasPrefix(rest, "./") || strings.HasPrefix(rest, "../") || strings.HasPrefix(rest, "/") {
+		return prefix + rest
+	}
+
+	// SCP-like VCS URL without scheme, e.g. git@EXAMPLE.COM:Org/Repo.git//modules/Foo.
+	if colonIdx := strings.IndexByte(rest, ':'); colonIdx > 0 {
+		slashIdx := strings.IndexByte(rest, '/')
+		if slashIdx < 0 || colonIdx < slashIdx {
+			authority := rest[:colonIdx]
+			if atIdx := strings.LastIndexByte(authority, '@'); atIdx >= 0 {
+				user := authority[:atIdx+1]
+				host := strings.ToLower(authority[atIdx+1:])
+				return prefix + user + host + rest[colonIdx:]
+			}
+			return prefix + strings.ToLower(authority) + rest[colonIdx:]
+		}
+	}
+
+	// Host-prefixed VCS shorthand without scheme, e.g. GitHub.com/Org/Repo//modules/Foo.
+	if slashIdx := strings.IndexByte(rest, '/'); slashIdx > 0 {
+		firstSeg := rest[:slashIdx]
+		if strings.Contains(firstSeg, ".") {
+			return prefix + strings.ToLower(firstSeg) + rest[slashIdx:]
+		}
+	}
+
+	return prefix + rest
+}
+
+func isGoGetterPrefix(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '+' && c != '.' {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 func classifyDependencySource(
