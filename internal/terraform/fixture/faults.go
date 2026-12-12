@@ -95,6 +95,9 @@ func (f *faultRegistry) match(route, path string, page int) (shortCircuit *Fault
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	var shortCircuitEntry *activeFault
+	var shapingEntries []*activeFault
+
 	for _, entry := range f.rules {
 		r := &entry.rule
 		if r.Route != "" && r.Route != route && r.Route != path {
@@ -110,18 +113,27 @@ func (f *faultRegistry) match(route, path string, page int) (shortCircuit *Fault
 		if entry.seen <= r.After {
 			continue
 		}
-		entry.fired++
 		copied := *r
 		switch r.Kind {
 		case FaultRepeatPage, FaultOverlapPage, FaultMissingOptionalFields:
+			shapingEntries = append(shapingEntries, entry)
 			shaping = append(shaping, copied)
 		default:
 			if shortCircuit == nil {
+				shortCircuitEntry = entry
 				shortCircuit = &copied
 			}
 		}
 	}
-	return shortCircuit, shaping
+
+	if shortCircuitEntry != nil {
+		shortCircuitEntry.fired++
+		return shortCircuit, nil
+	}
+	for _, entry := range shapingEntries {
+		entry.fired++
+	}
+	return nil, shaping
 }
 
 func applyShortCircuitFault(w http.ResponseWriter, now time.Time, rule FaultRule) int {

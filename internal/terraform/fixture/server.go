@@ -18,6 +18,9 @@ const (
 	mediaTypeJSONAPI = "application/vnd.api+json"
 	mediaTypeJSON    = "application/json"
 	mediaTypeMetrics = "text/plain; version=0.0.4; charset=utf-8"
+
+	maxJSONAPIPageSize = 100
+	maxAuditPageSize   = 1000
 )
 
 // Options configures a deterministic offline Terraform fixture Server.
@@ -864,7 +867,7 @@ func (s *Server) serveSingleResource(w http.ResponseWriter, r *http.Request, ite
 }
 
 func (s *Server) serveList(w http.ResponseWriter, r *http.Request, items []Resource, includeTotals bool, shaping []FaultRule) int {
-	page, size, ok := s.parsePageParams(w, r)
+	page, size, ok := s.parsePageParams(w, r, maxJSONAPIPageSize)
 	if !ok {
 		return http.StatusBadRequest
 	}
@@ -908,7 +911,7 @@ func (s *Server) serveList(w http.ResponseWriter, r *http.Request, items []Resou
 }
 
 func (s *Server) serveAuditTrail(w http.ResponseWriter, r *http.Request, shaping []FaultRule) int {
-	page, size, ok := s.parsePageParams(w, r)
+	page, size, ok := s.parsePageParams(w, r, maxAuditPageSize)
 	if !ok {
 		return http.StatusBadRequest
 	}
@@ -950,7 +953,7 @@ func (s *Server) serveAuditTrail(w http.ResponseWriter, r *http.Request, shaping
 	return http.StatusOK
 }
 
-func (s *Server) parsePageParams(w http.ResponseWriter, r *http.Request) (page, size int, ok bool) {
+func (s *Server) parsePageParams(w http.ResponseWriter, r *http.Request, maxSize int) (page, size int, ok bool) {
 	s.mu.RLock()
 	size = s.defaultPageSize
 	s.mu.RUnlock()
@@ -966,7 +969,7 @@ func (s *Server) parsePageParams(w http.ResponseWriter, r *http.Request) (page, 
 	}
 	if raw := r.URL.Query().Get("page[size]"); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 100 {
+		if err != nil || n < 1 || n > maxSize {
 			writeJSONAPIError(w, http.StatusBadRequest, "Bad Request", fmt.Sprintf("Invalid page[size] %q", raw))
 			return 0, 0, false
 		}

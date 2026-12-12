@@ -699,3 +699,141 @@ func TestCustomAllowedHostsInvalidPaginationAnd500s(t *testing.T) {
 		t.Fatalf("expected Accounting().Total() == 0 after Reset")
 	}
 }
+
+func TestAuditPageSizeAllowsUpTo1000(t *testing.T) {
+	_, ts, err := fixture.StartTestServer(fixture.Options{})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	defer ts.Close()
+	client := newLoopbackOnlyClient()
+
+	// Audit trail accepts page[size]=1000 per docs/events.md.
+	resp, err := client.Get(ts.URL + "/api/v2/organization/audit-trail?page[size]=1000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Data       []fixture.AuditEvent `json:"data"`
+		Pagination map[string]any       `json:"pagination"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("audit page[size]=1000 status = %d, want 200", resp.StatusCode)
+	}
+	if doc.Pagination["page_size"] != float64(1000) || len(doc.Data) != 5 {
+		t.Fatalf("audit page[size]=1000 pagination=%+v count=%d", doc.Pagination, len(doc.Data))
+	}
+
+	// Audit trail rejects page[size]=1001.
+	overAudit, err := client.Get(ts.URL + "/api/v2/organization/audit-trail?page[size]=1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overAudit.Body.Close()
+	if overAudit.StatusCode != http.StatusBadRequest {
+		t.Fatalf("audit page[size]=1001 status = %d, want 400", overAudit.StatusCode)
+	}
+
+	// Standard JSON:API lists still reject page[size]=101.
+	overList, err := client.Get(ts.URL + "/api/v2/organizations/example-org/workspaces?page[size]=101")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overList.Body.Close()
+	if overList.StatusCode != http.StatusBadRequest {
+		t.Fatalf("workspaces page[size]=101 status = %d, want 400", overList.StatusCode)
+	}
+}
+
+func TestQueuedShortCircuitFaultsPreserveAllowance(t *testing.T) {
+	srv, ts, err := fixture.StartTestServer(fixture.Options{})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	defer ts.Close()
+	client := newLoopbackOnlyClient()
+
+	// Register two consecutive one-shot short-circuit faults without After;
+	// the second must not consume its Remaining budget while the first is selected.
+	srv.AddFault(fixture.FaultRule{
+		Route:      "/api/v2/plans/{id}",
+		Remaining:  1,
+		Kind:       fixture.FaultTooManyRequests,
+		RetryAfter: 2 * time.Second,
+	})
+	srv.AddFault(fixture.FaultRule{
+		Route:     "/api/v2/plans/{id}",
+		Remaining: 1,
+		Kind:      fixture.FaultServiceUnavailable,
+	})
+
+	for i, want := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusOK} {
+		resp, err := client.Get(ts.URL + "/api/v2/plans/plan-ex-01")
+		if err != nil {
+			t.Fatalf("request %d: %v", i+1, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("request %d status = %d, want %d", i+1, resp.StatusCode, want)
+		}
+	}
+
+	// Register a one-shot shaping rule alongside a one-shot 429;
+	// the 429 must not consume the shaping rule's Remaining budget.
+	srv.AddFault(fixture.FaultRule{
+		Route:     "/api/v2/workspaces/{workspace_id}",
+		Remaining: 1,
+		Kind:      fixture.FaultTooManyRequests,
+	})
+	srv.AddFault(fixture.FaultRule{
+		Route:     "/api/v2/workspaces/{workspace_id}",
+		Remaining: 1,
+		Kind:      fixture.FaultMissingOptionalFields,
+	})
+
+	r1, err := client.Get(ts.URL + "/api/v2/workspaces/ws-ex-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("ws r1 status = %d, want 429", r1.StatusCode)
+	}
+
+	r2, err := client.Get(ts.URL + "/api/v2/workspaces/ws-ex-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc2 struct {
+		Data fixture.Resource `json:"data"`
+	}
+	_ = json.NewDecoder(r2.Body).Decode(&doc2)
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusOK {
+		t.Fatalf("ws r2 status = %d, want 200", r2.StatusCode)
+	}
+	if _, ok := doc2.Data.Attributes["resource-count"]; ok {
+		t.Fatalf("expected shaping rule to strip resource-count on r2")
+	}
+
+	r3, err := client.Get(ts.URL + "/api/v2/workspaces/ws-ex-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc3 struct {
+		Data fixture.Resource `json:"data"`
+	}
+	_ = json.NewDecoder(r3.Body).Decode(&doc3)
+	r3.Body.Close()
+	if r3.StatusCode != http.StatusOK {
+		t.Fatalf("ws r3 status = %d, want 200", r3.StatusCode)
+	}
+	if _, ok := doc3.Data.Attributes["resource-count"]; !ok {
+		t.Fatalf("expected resource-count restored on r3 after one-shot shaping rule completed")
+	}
+}
