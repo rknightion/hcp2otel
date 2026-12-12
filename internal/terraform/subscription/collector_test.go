@@ -3,6 +3,7 @@ package subscription_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1053,6 +1054,72 @@ func TestOrgFallbackWithInventoryProviderAndSummaryClone(t *testing.T) {
 	}
 	if !summary.Features[subscription.FeatureSSO] {
 		t.Error("Clone shared Features map")
+	}
+}
+
+func TestContextCancellationPreservesSentinelAndHealthyPartition(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	store, cat := newTestStore(t, clk)
+
+	srv := newMockSubscriptionServer("synth-org", "org-synth-cancel", "sub-cancel-1")
+	srv.featureSets = []map[string]any{makeFeatureSet("fs-1", fullCurrentFeatureSetAttrs())}
+	srv.subscription = fullSubscriptionAttrs(now.Add(24 * time.Hour).Format(time.RFC3339))
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	col, err := subscription.NewCollector(subscription.Config{
+		Writer:    store,
+		Catalogue: cat,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	client := newTestClient(t, ts.URL, "synth-org", clk)
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-cancel"}
+
+	// Initial healthy collection populates the partition.
+	summary, err := col.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("initial Collect: %v", err)
+	}
+	if summary.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("initial Coverage = %q, want healthy", summary.Coverage)
+	}
+
+	// Cancel context before a subsequent collection; transport returns *transport.Error
+	// wrapping context.Canceled. Sanitization must preserve context.Canceled so
+	// callers recognize cancellation and the existing healthy partition stays healthy.
+	clk.Advance(5 * time.Minute)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = col.Collect(canceledCtx, org, client)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Collect err = %v, want errors.Is(err, context.Canceled)", err)
+	}
+
+	view := store.Read()
+	if len(view.Partitions) != 1 {
+		t.Fatalf("partitions = %d, want 1", len(view.Partitions))
+	}
+	if view.Partitions[0].Coverage != snapshot.CoverageHealthy {
+		t.Errorf("partition Coverage = %q, want healthy (cancellation must not degrade partition)", view.Partitions[0].Coverage)
+	}
+	if view.Partitions[0].LastError != "" {
+		t.Errorf("partition LastError = %q, want empty on cancellation", view.Partitions[0].LastError)
+	}
+
+	// DeadlineExceeded wrapped in *transport.Error must also remain recognizable.
+	deadlineCtx, deadlineCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer deadlineCancel()
+
+	_, err = col.Collect(deadlineCtx, org, client)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline Collect err = %v, want errors.Is(err, context.DeadlineExceeded)", err)
 	}
 }
 

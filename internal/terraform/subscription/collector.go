@@ -923,10 +923,18 @@ func (c *Collector) rememberOrgID(effectiveName, orgID string) {
 }
 
 // sanitizeUpstreamError strips unvetted upstream error body details, billing
-// fields, PII, and secret values while preserving *transport.Error class info.
+// fields, PII, and secret values while preserving *transport.Error class info
+// and safe context cancellation/deadline sentinels.
 func sanitizeUpstreamError(err error) error {
 	if err == nil {
 		return nil
+	}
+	var safeCause error
+	switch {
+	case errors.Is(err, context.Canceled):
+		safeCause = context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		safeCause = context.DeadlineExceeded
 	}
 	var te *transport.Error
 	if errors.As(err, &te) {
@@ -941,13 +949,11 @@ func sanitizeUpstreamError(err error) error {
 			MayBeHidden:    te.MayBeHidden,
 			Attempts:       te.Attempts,
 			Message:        safeClassSummary(te.Class, te.StatusCode),
+			Cause:          safeCause,
 		}
 	}
-	if errors.Is(err, context.Canceled) {
-		return context.Canceled
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return context.DeadlineExceeded
+	if safeCause != nil {
+		return safeCause
 	}
 	if cls := transport.ErrorClassOf(err); cls != "" {
 		return fmt.Errorf("subscription collection failed (%s)", cls)
