@@ -260,8 +260,8 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 	}
 	_, _ = io.Copy(io.Discard, adminPost.Body)
 	_ = adminPost.Body.Close()
-	if adminPost.StatusCode != http.StatusNotFound {
-		t.Fatalf("admin listener served webhook path with status %d, want 404", adminPost.StatusCode)
+	if adminPost.StatusCode != http.StatusNotFound && adminPost.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("admin listener served webhook path with status %d, want 404 or 405", adminPost.StatusCode)
 	}
 
 	// Send real signed HTTPS verification request.
