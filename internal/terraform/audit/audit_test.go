@@ -1797,6 +1797,312 @@ func TestAuditStream_SchedulerJobDeniedSuspensionAndValidation(t *testing.T) {
 	}
 }
 
+func TestAuditStream_OversizedIntervalDrainsInBoundedChunks(t *testing.T) {
+	t.Run("healthy_sink_oversized_backfill", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(now)
+
+		// 8 unseen events (~3760 bytes total) against a 1200-byte outbox cap
+		// (holds at most 2 records at once) across 2 pages.
+		var rawEvents []map[string]any
+		var wantIDs []string
+		for i := 8; i >= 1; i-- {
+			ts := now.Add(-time.Duration(9-i) * time.Minute)
+			id := fmt.Sprintf("aud-big-%d", i)
+			rawEvents = append(rawEvents, makeAuditEvent(id, ts, "run", fmt.Sprintf("run-big-%d", i), "apply", "user-1"))
+		}
+		for i := 1; i <= 8; i++ {
+			wantIDs = append(wantIDs, fmt.Sprintf("aud-big-%d", i))
+		}
+		wantHWM := now.Add(-1 * time.Minute)
+
+		srv := newProgrammableAuditServer(t, rawEvents)
+		cpStore, err := checkpoint.Open(t.TempDir(), &checkpoint.Options{
+			Clock:          clk.Now,
+			MaxOutboxBytes: 1200,
+		})
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+		defer func() { _ = cpStore.Close() }()
+
+		snap, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+		otlpRecv := newLocalLogReceiver(t)
+		logExp := newTestLogExporter(t, otlpRecv.URL(), snap, clk.Now)
+		client := newTestAuditClient(t, srv.URL(), "audit-tok", clk)
+
+		col, err := audit.NewCollector(audit.Config{
+			OrganizationID: "org-oversized",
+			Client:         client,
+			Checkpoints:    cpStore,
+			Logs:           logExp,
+			Snapshot:       snap,
+			Clock:          clk.Now,
+			PageSize:       4,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		res, err := col.Collect(context.Background())
+		if err != nil {
+			t.Fatalf("Collect oversized interval with healthy sink failed: %v", err)
+		}
+		if res.PagesFetched != 2 || res.EventsFetched != 8 || res.EventsApplied != 8 {
+			t.Fatalf("unexpected counts: %+v", res)
+		}
+		if res.Delivery.AckedRecords != 8 || res.Delivery.Remaining != 0 || res.OutboxPaused {
+			t.Fatalf("unexpected delivery state: %+v", res)
+		}
+		cur, ok, err := cpStore.Cursor(col.StreamKey())
+		if err != nil || !ok || !cur.HighWaterMark.Equal(wantHWM) {
+			t.Fatalf("cursor = (%+v, %v, %v), want HWM=%v", cur, ok, err, wantHWM)
+		}
+		if st := partitionStatus(t, snap, col.PartitionKey()); st.Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("coverage = %q, want healthy", st.Coverage)
+		}
+
+		var gotIDs []string
+		for _, rec := range otlpRecv.AllRecords() {
+			gotIDs = append(gotIDs, logRecordAttrs(rec)["event.id"])
+		}
+		if !slices.Equal(gotIDs, wantIDs) {
+			t.Fatalf("delivered IDs = %v, want ordered %v", gotIDs, wantIDs)
+		}
+	})
+
+	t.Run("mid_interval_sink_stall_withholds_cursor_and_recovers", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(now)
+
+		var rawEvents []map[string]any
+		var wantIDs []string
+		for i := 6; i >= 1; i-- {
+			ts := now.Add(-time.Duration(7-i) * time.Minute)
+			rawEvents = append(rawEvents, makeAuditEvent(fmt.Sprintf("aud-mid-%d", i), ts, "run", fmt.Sprintf("run-mid-%d", i), "apply", "user-1"))
+		}
+		for i := 1; i <= 6; i++ {
+			wantIDs = append(wantIDs, fmt.Sprintf("aud-mid-%d", i))
+		}
+		wantHWM := now.Add(-1 * time.Minute)
+
+		srv := newProgrammableAuditServer(t, rawEvents)
+		cpStore, err := checkpoint.Open(t.TempDir(), &checkpoint.Options{
+			Clock:          clk.Now,
+			MaxOutboxBytes: 1200,
+		})
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+		defer func() { _ = cpStore.Close() }()
+
+		snap, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+		otlpRecv := newLocalLogReceiver(t)
+		failAfterFirst := true
+		otlpRecv.SetBehavior(func(call int, _ *collectorlogspb.ExportLogsServiceRequest) logReceiverBehavior {
+			if failAfterFirst && call >= 2 {
+				return logReceiverBehavior{httpStatus: http.StatusServiceUnavailable, httpBody: "mid-interval stall"}
+			}
+			return logReceiverBehavior{}
+		})
+		logExp := newTestLogExporter(t, otlpRecv.URL(), snap, clk.Now)
+		client := newTestAuditClient(t, srv.URL(), "audit-tok", clk)
+
+		col, err := audit.NewCollector(audit.Config{
+			OrganizationID: "org-mid-stall",
+			Client:         client,
+			Checkpoints:    cpStore,
+			Logs:           logExp,
+			Snapshot:       snap,
+			Clock:          clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		// Tick 1: chunk 1 delivers, chunk 2 stalls -> cursor MUST NOT advance!
+		if _, err := col.Collect(context.Background()); err == nil {
+			t.Fatal("expected mid-interval sink stall to return error")
+		}
+		if _, ok, err := cpStore.Cursor(col.StreamKey()); err != nil || ok {
+			t.Fatalf("cursor must remain withheld while interval is incomplete: ok=%v err=%v", ok, err)
+		}
+		if st := partitionStatus(t, snap, col.PartitionKey()); st.Coverage != snapshot.CoverageUnavailable {
+			t.Fatalf("coverage during mid-interval stall = %q, want unavailable", st.Coverage)
+		}
+		if len(otlpRecv.AllRecords()) == 0 {
+			t.Fatal("expected first chunk to have delivered before mid-interval stall")
+		}
+
+		// Tick 2: sink recovers -> pending chunk drains, remaining chunks persist and
+		// drain, cursor advances cleanly to wantHWM, zero duplicates!
+		failAfterFirst = false
+		clk.Advance(time.Minute)
+		res2, err := col.Collect(context.Background())
+		if err != nil {
+			t.Fatalf("Collect #2 after recovery: %v", err)
+		}
+		if res2.Delivery.Remaining != 0 || res2.OutboxPaused {
+			t.Fatalf("unexpected state after recovery: %+v", res2)
+		}
+		cur, ok, err := cpStore.Cursor(col.StreamKey())
+		if err != nil || !ok || !cur.HighWaterMark.Equal(wantHWM) {
+			t.Fatalf("cursor after recovery = (%+v, %v, %v), want HWM=%v", cur, ok, err, wantHWM)
+		}
+		if st := partitionStatus(t, snap, col.PartitionKey()); st.Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("coverage after recovery = %q, want healthy", st.Coverage)
+		}
+
+		var gotIDs []string
+		for _, rec := range otlpRecv.AllRecords() {
+			gotIDs = append(gotIDs, logRecordAttrs(rec)["event.id"])
+		}
+		if !slices.Equal(gotIDs, wantIDs) {
+			t.Fatalf("delivered IDs across mid-interval stall = %v, want exact deduplicated %v", gotIDs, wantIDs)
+		}
+	})
+
+	t.Run("post_outage_oversized_recovery", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(now)
+
+		t1 := now.Add(-8 * time.Minute)
+		t2 := now.Add(-7 * time.Minute)
+		srv := newProgrammableAuditServer(t, []map[string]any{
+			makeAuditEvent("aud-po-2", t2, "run", "run-po2", "apply", "user-1"),
+			makeAuditEvent("aud-po-1", t1, "run", "run-po1", "create", "user-1"),
+		})
+
+		// 1200 bytes fits 2 events (~940 B), but NOT 6 events (~2820 B).
+		cpStore, err := checkpoint.Open(t.TempDir(), &checkpoint.Options{
+			Clock:          clk.Now,
+			MaxOutboxBytes: 1200,
+		})
+		if err != nil {
+			t.Fatalf("checkpoint.Open: %v", err)
+		}
+		defer func() { _ = cpStore.Close() }()
+
+		snap, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+		otlpRecv := newLocalLogReceiver(t)
+		stalled := true
+		otlpRecv.SetBehavior(func(_ int, _ *collectorlogspb.ExportLogsServiceRequest) logReceiverBehavior {
+			if stalled {
+				return logReceiverBehavior{httpStatus: http.StatusServiceUnavailable}
+			}
+			return logReceiverBehavior{}
+		})
+		logExp := newTestLogExporter(t, otlpRecv.URL(), snap, clk.Now)
+		client := newTestAuditClient(t, srv.URL(), "audit-tok", clk)
+
+		col, err := audit.NewCollector(audit.Config{
+			OrganizationID: "org-post-outage",
+			Client:         client,
+			Checkpoints:    cpStore,
+			Logs:           logExp,
+			Snapshot:       snap,
+			Clock:          clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		// Tick 1: sink down -> buffers aud-po-1..2, cursor advances to t2.
+		if _, err := col.Collect(context.Background()); err == nil {
+			t.Fatal("expected delivery failure while sink stalled")
+		}
+
+		// 6 more events accumulate during prolonged sink outage (> MaxOutboxBytes even alone!).
+		for i := 3; i <= 8; i++ {
+			ts := now.Add(-time.Duration(9-i) * time.Minute)
+			srv.AddEvents(makeAuditEvent(fmt.Sprintf("aud-po-%d", i), ts, "run", fmt.Sprintf("run-po%d", i), "apply", "user-1"))
+		}
+		clk.Advance(time.Minute)
+		if _, err := col.Collect(context.Background()); !errors.Is(err, checkpoint.ErrOutboxFull) {
+			t.Fatalf("expected ErrOutboxFull while sink stalled, got %v", err)
+		}
+
+		// Sink recovers: pending 2 drain, then oversized 6-event catch-up drains in chunks!
+		stalled = false
+		clk.Advance(time.Minute)
+		res, err := col.Collect(context.Background())
+		if err != nil {
+			t.Fatalf("post-outage oversized recovery failed: %v", err)
+		}
+		if res.OutboxPaused || col.OutboxPaused() || res.Delivery.Remaining != 0 {
+			t.Fatalf("expected clean recovery, got %+v", res)
+		}
+		wantHWM := now.Add(-1 * time.Minute)
+		cur, ok, err := cpStore.Cursor(col.StreamKey())
+		if err != nil || !ok || !cur.HighWaterMark.Equal(wantHWM) {
+			t.Fatalf("cursor = (%+v, %v, %v), want HWM=%v", cur, ok, err, wantHWM)
+		}
+		var gotIDs []string
+		for _, rec := range otlpRecv.AllRecords() {
+			gotIDs = append(gotIDs, logRecordAttrs(rec)["event.id"])
+		}
+		wantIDs := []string{"aud-po-1", "aud-po-2", "aud-po-3", "aud-po-4", "aud-po-5", "aud-po-6", "aud-po-7", "aud-po-8"}
+		if !slices.Equal(gotIDs, wantIDs) {
+			t.Fatalf("delivered IDs = %v, want %v", gotIDs, wantIDs)
+		}
+	})
+}
+
+func TestAuditStream_MalformedTimestampRedactsRawValue(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	// Arbitrary sensitive text that does NOT match email/IP/token regex patterns
+	// so SanitizeErrorMessage alone would not remove it if time.Parse's error were wrapped.
+	canaryRawTimestamp := "CANARY_OPAQUE_SECRET_IN_TIMESTAMP_FIELD_42"
+
+	srv := newProgrammableAuditServer(t, []map[string]any{
+		{
+			"id":        "aud-bad-ts-canary",
+			"version":   "0",
+			"type":      "organization",
+			"timestamp": canaryRawTimestamp,
+		},
+	})
+	cpStore, err := checkpoint.Open(t.TempDir(), &checkpoint.Options{Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("checkpoint.Open: %v", err)
+	}
+	defer func() { _ = cpStore.Close() }()
+
+	snap, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	otlpRecv := newLocalLogReceiver(t)
+	logExp := newTestLogExporter(t, otlpRecv.URL(), snap, clk.Now)
+	client := newTestAuditClient(t, srv.URL(), "audit-tok", clk)
+
+	col, err := audit.NewCollector(audit.Config{
+		OrganizationID: "org-ts-redact",
+		Client:         client,
+		Checkpoints:    cpStore,
+		Logs:           logExp,
+		Snapshot:       snap,
+		Clock:          clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	_, collectErr := col.Collect(context.Background())
+	if !errors.Is(collectErr, audit.ErrMalformedEvent) {
+		t.Fatalf("expected ErrMalformedEvent, got %v", collectErr)
+	}
+	if strings.Contains(collectErr.Error(), canaryRawTimestamp) {
+		t.Fatalf("raw malformed timestamp leaked into returned error: %q", collectErr.Error())
+	}
+	st := partitionStatus(t, snap, col.PartitionKey())
+	if strings.Contains(st.LastError, canaryRawTimestamp) {
+		t.Fatalf("raw malformed timestamp leaked into snapshot LastError: %q", st.LastError)
+	}
+	if _, ok, _ := cpStore.Cursor(col.StreamKey()); ok {
+		t.Fatal("cursor must not advance on malformed timestamp event")
+	}
+}
+
 func waitForCondition(t *testing.T, ctx context.Context, pred func() bool, desc string) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

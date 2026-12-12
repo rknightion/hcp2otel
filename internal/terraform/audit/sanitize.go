@@ -73,7 +73,7 @@ func sanitizeEvent(
 
 	sourceTime, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(ev.Timestamp))
 	if err != nil {
-		return sanitizedEvent{}, fmt.Errorf("%w: invalid timestamp: %w", ErrMalformedEvent, err)
+		return sanitizedEvent{}, fmt.Errorf("%w: invalid timestamp", ErrMalformedEvent)
 	}
 	sourceTime = sourceTime.UTC()
 

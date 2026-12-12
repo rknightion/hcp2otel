@@ -313,7 +313,6 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 	})
 
 	newHWM := c.computeNextHighWaterMark(now, prevCursor, hasPrevCursor, maxEventTime)
-	result.HighWaterMark = newHWM
 
 	eventRecords := make([]checkpoint.EventRecord, len(collected))
 	for i, ev := range collected {
@@ -328,11 +327,16 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 	}
 
 	// Phase 4: Atomically commit cursor, dedup IDs, and allowlisted outbox entries.
-	commitRes, commitErr := c.checkpoints.CommitPage(c.streamKey, checkpoint.PageCommit{
-		Cursor:    &nextCursor,
-		Events:    eventRecords,
-		Retention: c.dedupRetention,
-	})
+	// If an oversized interval exceeds the outbox byte cap while the sink is
+	// healthy, persist and drain bounded durable chunks while withholding final
+	// cursor advancement until the entire interval is durable.
+	cursorCommitted, deliverErr, commitErr := c.commitIntervalLocked(ctx, eventRecords, nextCursor, deliverErr, &result)
+	if cursorCommitted {
+		result.HighWaterMark = newHWM
+	} else if hasPrevCursor {
+		result.HighWaterMark = prevCursor.HighWaterMark
+	}
+
 	if commitErr != nil {
 		if errors.Is(commitErr, checkpoint.ErrOutboxFull) {
 			if snap, snapErr := c.checkpoints.StreamSnapshot(c.streamKey); snapErr == nil {
@@ -342,11 +346,6 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 				}
 			}
 			result.OutboxPaused = true
-			if hasPrevCursor {
-				result.HighWaterMark = prevCursor.HighWaterMark
-			} else {
-				result.HighWaterMark = time.Time{}
-			}
 			c.recordFailure(snapshot.CoverageUnavailable, now, "audit stream paused: outbox full")
 			return result, scheduler.AsTransient(commitErr)
 		}
@@ -354,17 +353,11 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 		return result, commitErr
 	}
 
-	result.EventsApplied = commitRes.AppliedEvents
-	result.EventsDuplicate = commitRes.DuplicateEvents
-
-	// Phase 5: Deliver newly persisted outbox records unless Phase 1 already
+	// Phase 5: Deliver newly persisted outbox records unless delivery already
 	// observed a stalled sink on this tick.
-	if deliverErr == nil && (commitRes.AppliedEvents > 0 || result.Delivery.Remaining > 0) {
+	if deliverErr == nil && (result.EventsApplied > 0 || result.Delivery.Remaining > 0) {
 		d2, err2 := c.deliverLocked(ctx)
-		result.Delivery.AckedRecords += d2.AckedRecords
-		result.Delivery.ParkedBatches += d2.ParkedBatches
-		result.Delivery.ParkedRecords += d2.ParkedRecords
-		result.Delivery.Remaining = d2.Remaining
+		mergeDeliverResult(&result.Delivery, d2)
 		if err2 != nil {
 			deliverErr = err2
 		}
@@ -390,6 +383,116 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 
 	c.publishStatus(snapshot.CoverageHealthy, now, "")
 	return result, nil
+}
+
+// commitIntervalLocked persists eventRecords and nextCursor into checkpoint.Store.
+//
+// In the common case, the entire interval commits in a single atomic transaction.
+// When unseen events exceed the configured outbox byte bound while the sink is
+// healthy, it persists and drains bounded durable chunks while withholding final
+// cursor advancement until the entire interval is durable.
+func (c *Collector) commitIntervalLocked(
+	ctx context.Context,
+	eventRecords []checkpoint.EventRecord,
+	nextCursor checkpoint.Cursor,
+	priorDeliverErr error,
+	result *CollectResult,
+) (cursorCommitted bool, deliverErr error, commitErr error) {
+	deliverErr = priorDeliverErr
+
+	// Fast path: commit the entire interval atomically.
+	commitRes, err := c.checkpoints.CommitPage(c.streamKey, checkpoint.PageCommit{
+		Cursor:    &nextCursor,
+		Events:    eventRecords,
+		Retention: c.dedupRetention,
+	})
+	if err == nil {
+		result.EventsApplied += commitRes.AppliedEvents
+		result.EventsDuplicate += commitRes.DuplicateEvents
+		return true, deliverErr, nil
+	}
+	if !errors.Is(err, checkpoint.ErrOutboxFull) || deliverErr != nil || len(eventRecords) == 0 {
+		return false, deliverErr, err
+	}
+
+	remaining := eventRecords
+	chunkLimit := min(len(remaining), c.deliveryBatchSize)
+	if chunkLimit == len(remaining) && chunkLimit > 1 {
+		chunkLimit = max(1, chunkLimit/2)
+	}
+
+	for len(remaining) > 0 {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, ctxErr, nil
+		}
+
+		n := min(len(remaining), chunkLimit)
+		isFinal := n == len(remaining)
+		var cursorPtr *checkpoint.Cursor
+		if isFinal {
+			cursorPtr = &nextCursor
+		}
+
+		res, chunkErr := c.checkpoints.CommitPage(c.streamKey, checkpoint.PageCommit{
+			Cursor:    cursorPtr,
+			Events:    remaining[:n],
+			Retention: c.dedupRetention,
+		})
+		if chunkErr != nil {
+			if !errors.Is(chunkErr, checkpoint.ErrOutboxFull) {
+				return false, deliverErr, chunkErr
+			}
+			if n > 1 {
+				chunkLimit = max(1, n/2)
+				continue
+			}
+			// A single record exceeded remaining outbox space. Drain any occupied
+			// outbox entries once; if already empty, the cap cannot hold even one record.
+			if c.pendingOutboxCount() == 0 {
+				return false, deliverErr, chunkErr
+			}
+			d, dErr := c.deliverLocked(ctx)
+			mergeDeliverResult(&result.Delivery, d)
+			if dErr != nil {
+				return false, dErr, nil
+			}
+			res, chunkErr = c.checkpoints.CommitPage(c.streamKey, checkpoint.PageCommit{
+				Cursor:    cursorPtr,
+				Events:    remaining[:1],
+				Retention: c.dedupRetention,
+			})
+			if chunkErr != nil {
+				return false, deliverErr, chunkErr
+			}
+		}
+
+		result.EventsApplied += res.AppliedEvents
+		result.EventsDuplicate += res.DuplicateEvents
+		remaining = remaining[n:]
+
+		if res.AppliedEvents == 0 && len(remaining) > 0 && chunkLimit < c.deliveryBatchSize {
+			chunkLimit = min(c.deliveryBatchSize, chunkLimit*2)
+		}
+
+		if len(remaining) > 0 && res.AppliedEvents > 0 {
+			d, dErr := c.deliverLocked(ctx)
+			mergeDeliverResult(&result.Delivery, d)
+			if dErr != nil {
+				// Sink stalled mid-interval: cursor remains withheld while already
+				// committed chunks stay durable in dedup/outbox for forward progress.
+				return false, dErr, nil
+			}
+		}
+	}
+
+	return true, deliverErr, nil
+}
+
+func mergeDeliverResult(dst *DeliverResult, src DeliverResult) {
+	dst.AckedRecords += src.AckedRecords
+	dst.ParkedBatches += src.ParkedBatches
+	dst.ParkedRecords += src.ParkedRecords
+	dst.Remaining = src.Remaining
 }
 
 func (c *Collector) computeSince(
