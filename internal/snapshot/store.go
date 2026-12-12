@@ -289,6 +289,36 @@ func (s *Store) RemovePartition(key PartitionKey) bool {
 	return true
 }
 
+// RemoveCounters deletes all cumulative counter series matching organizationID
+// and instrument from the store and returns the number of removed series.
+func (s *Store) RemoveCounters(organizationID, instrument string) int {
+	return s.RetainCounters(organizationID, instrument, nil)
+}
+
+// RetainCounters evaluates keep against every cumulative counter series
+// matching organizationID and instrument, deleting any series for which keep
+// returns false (or all matching series when keep is nil) and returning the
+// number of removed series.
+func (s *Store) RetainCounters(organizationID, instrument string, keep func(obs telemetry.Observation) bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	removed := 0
+	for k, rec := range s.counters {
+		if rec.obs.OrganizationID != organizationID || rec.obs.Instrument != instrument {
+			continue
+		}
+		if keep == nil || !keep(rec.obs.Clone()) {
+			delete(s.counters, k)
+			removed++
+		}
+	}
+	if removed > 0 {
+		s.generation++
+	}
+	return removed
+}
+
 func (s *Store) validatePartitionObservations(
 	key PartitionKey,
 	observations []telemetry.Observation,
