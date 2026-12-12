@@ -359,3 +359,145 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 		t.Fatalf("svc.Shutdown: %v", err)
 	}
 }
+
+func TestService_AssessmentWebhookPrioritizesNotifiedAssessment(t *testing.T) {
+	fixtureSrv, ts, err := fixture.StartTestServer(fixture.Options{
+		RequireAuth: true,
+		ValidTokens: []string{"CANARY_EXAMPLE_TOKEN_111"},
+	})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	const webhookSecret = "CANARY_ASSESSMENT_WEBHOOK_SECRET_444"
+	serverTLS, clientTLS := makeTestTLSConfigs(t)
+
+	otlpEnabled := false
+	runsDisabled := false
+	agentsDisabled := false
+	cfg := config.Config{
+		Terraform: config.TerraformConfig{
+			APIURL: ts.URL,
+			Organizations: []config.OrganizationConfig{
+				{
+					Name:   "example-org",
+					Alias:  "example-eu",
+					ID:     "org-example-01",
+					APIURL: ts.URL,
+					Token:  config.NewSecret("CANARY_EXAMPLE_TOKEN_111"),
+					Collectors: config.OrganizationCollectorsConfig{
+						Runs:   &runsDisabled,
+						Agents: &agentsDisabled,
+					},
+					Webhook: config.OrganizationWebhookConfig{
+						Enabled: true,
+						Path:    "/webhooks/terraform/example-eu",
+						Secret:  config.NewSecret(webhookSecret),
+					},
+				},
+			},
+		},
+		OTLP: config.OTLPConfig{Enabled: &otlpEnabled},
+		Prometheus: config.PrometheusConfig{
+			Enabled: true,
+			Listen:  config.DefaultPrometheusListen,
+			Path:    config.DefaultPrometheusPath,
+		},
+		Scheduler: config.SchedulerConfig{
+			InventoryInterval:   config.Duration(10 * time.Minute),
+			AssessmentsInterval: config.Duration(10 * time.Minute),
+		},
+		Checkpoint: config.CheckpointConfig{Directory: t.TempDir()},
+		Admin:      config.AdminConfig{Listen: config.DefaultAdminListen},
+		Webhook:    config.WebhookConfig{Listen: config.DefaultWebhookListen},
+	}
+
+	hook := app.NewWebhookHook(
+		webhooks.WithListen("127.0.0.1:0"),
+		webhooks.WithTLSConfig(serverTLS),
+	)
+	svc, err := app.New(cfg,
+		app.WithAdminListen("127.0.0.1:0"),
+		app.WithPrometheusListen("127.0.0.1:0"),
+		app.WithSchedulerInitialJitter(scheduler.NoJitter),
+		app.WithWebhookHooks(hook),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	if _, err := svc.InventoryCollector().Collect(
+		context.Background(),
+		cfg.Terraform.Organizations[0],
+		svc.OrgClients()["example-eu"].API,
+	); err != nil {
+		t.Fatalf("seed inventory: %v", err)
+	}
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("svc.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	// Wait for initial inventory and initial assessments tick to finish so the
+	// assessments job is idle and waiting for its next 10m scheduled interval.
+	waitUntil(t, 5*time.Second, "initial inventory and assessments ticks complete", func() bool {
+		if _, ok := svc.InventoryCollector().Snapshot("example-eu"); !ok {
+			return false
+		}
+		for _, job := range svc.Scheduler().Stats().Jobs {
+			if job.Partition.Collector == "assessments" && job.TotalSuccesses >= 1 && job.State == scheduler.JobStateIdle {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Confirm the direct assessment-result endpoint has not been fetched yet.
+	hasDirectAssessmentFetch := func() bool {
+		for _, rec := range fixtureSrv.Accounting().Snapshot().History {
+			if rec.Method == http.MethodGet && rec.Path == "/api/v2/assessment-results/asmt-ex-01" {
+				return true
+			}
+		}
+		return false
+	}
+	if hasDirectAssessmentFetch() {
+		t.Fatal("unexpected direct /api/v2/assessment-results/asmt-ex-01 fetch before webhook hint")
+	}
+
+	// Send a signed HTTPS v2 assessment:drifted webhook with workspace_id + details.id.
+	asmtBody := []byte(`{"payload_version":"2","trigger":"assessment:drifted","workspace_id":"ws-ex-01","organizational_name":"example-org","details":{"id":"asmt-ex-01","created_at":"2026-12-12T12:05:00Z"}}`)
+	httpsClient := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: clientTLS},
+	}
+	req, err := http.NewRequest(http.MethodPost, hook.URL()+"/webhooks/terraform/example-eu", bytes.NewReader(asmtBody))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(webhooks.SignatureHeader, signWebhookBody(webhookSecret, asmtBody))
+	resp, err := httpsClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST assessment webhook: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("assessment webhook status = %d, want 202", resp.StatusCode)
+	}
+
+	// Wait for the triggered assessments tick to complete, then assert it
+	// directly fetched /api/v2/assessment-results/asmt-ex-01 via HintAssessment.
+	waitUntil(t, 5*time.Second, "triggered assessments tick completes", func() bool {
+		for _, job := range svc.Scheduler().Stats().Jobs {
+			if job.Partition.Collector == "assessments" && job.TotalSuccesses >= 2 && job.State == scheduler.JobStateIdle {
+				return true
+			}
+		}
+		return false
+	})
+	if !hasDirectAssessmentFetch() {
+		t.Fatal("triggered assessments tick did not directly fetch hinted /api/v2/assessment-results/asmt-ex-01")
+	}
+}

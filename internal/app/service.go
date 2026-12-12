@@ -88,6 +88,7 @@ type Service struct {
 	orgClients      map[string]*transport.OrgClients
 	invCollector    *inventory.Collector
 	runsCollector   *runs.Collector
+	assessCollector *assessments.Collector
 	auditDeliverers []auditDeliverer
 	webhookHooks    []WebhookHook
 
@@ -558,6 +559,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		orgClients:          orgClients,
 		invCollector:        invCollector,
 		runsCollector:       runsCollector,
+		assessCollector:     assessCollector,
 		auditDeliverers:     auditDeliverers,
 		webhookHooks:        resolveWebhookHooks(normCfg, so.webhookHooks),
 		otlpMetricsInterval: metricsInterval,
@@ -607,6 +609,7 @@ func (s *Service) dependencies() CollectorDependencies {
 		Checkpoints: s.checkpoints,
 		Inventory:   s.invCollector,
 		Runs:        s.runsCollector,
+		Assessments: s.assessCollector,
 		OTLP:        s.otlpPipeline,
 		Scheduler:   s.scheduler,
 		Budget:      s.budget,
@@ -1036,6 +1039,11 @@ func (s *Service) Scheduler() *scheduler.Scheduler {
 // RunsCollector returns the service's Terraform runs collector.
 func (s *Service) RunsCollector() *runs.Collector {
 	return s.runsCollector
+}
+
+// AssessmentsCollector returns the service's Terraform assessments collector.
+func (s *Service) AssessmentsCollector() *assessments.Collector {
+	return s.assessCollector
 }
 
 // InventoryCollector returns the service's Terraform inventory collector.

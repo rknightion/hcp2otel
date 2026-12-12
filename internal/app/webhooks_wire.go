@@ -13,6 +13,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/assessments"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
@@ -162,10 +163,11 @@ func makeOrgIDResolver(inv inventory.Provider) func(string) string {
 }
 
 type serviceWebhookReconciler struct {
-	orgs    map[string]config.OrganizationConfig
-	clients map[string]*transport.OrgClients
-	runs    *runs.Collector
-	sched   *scheduler.Scheduler
+	orgs        map[string]config.OrganizationConfig
+	clients     map[string]*transport.OrgClients
+	runs        *runs.Collector
+	assessments *assessments.Collector
+	sched       *scheduler.Scheduler
 }
 
 func newServiceWebhookReconciler(deps CollectorDependencies) *serviceWebhookReconciler {
@@ -174,10 +176,11 @@ func newServiceWebhookReconciler(deps CollectorDependencies) *serviceWebhookReco
 		orgs[org.EffectiveName()] = org
 	}
 	return &serviceWebhookReconciler{
-		orgs:    orgs,
-		clients: deps.OrgClients,
-		runs:    deps.Runs,
-		sched:   deps.Scheduler,
+		orgs:        orgs,
+		clients:     deps.OrgClients,
+		runs:        deps.Runs,
+		assessments: deps.Assessments,
+		sched:       deps.Scheduler,
 	}
 }
 
@@ -206,6 +209,9 @@ func (r *serviceWebhookReconciler) ReconcileHint(ctx context.Context, hint webho
 	case webhooks.HintKindAssessment:
 		if !org.Collectors.AssessmentsEnabled() || r.sched == nil {
 			return webhooks.ErrReconcileSkipped
+		}
+		if r.assessments != nil && hint.WorkspaceID != "" && hint.AssessmentID != "" {
+			r.assessments.HintAssessment(org.EffectiveName(), hint.WorkspaceID, hint.AssessmentID)
 		}
 		origin := org.EffectiveAPIURL()
 		if oc != nil && oc.API != nil {
