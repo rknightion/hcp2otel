@@ -58,6 +58,24 @@ const (
 	DefaultAgentsInterval = 2 * time.Minute
 	// DefaultTokensInterval is the default interval for team token expiry scans.
 	DefaultTokensInterval = 1 * time.Hour
+	// DefaultPoliciesInterval is the default interval for policy and run-task scans.
+	DefaultPoliciesInterval = 5 * time.Minute
+	// DefaultCostEstimatesInterval is the default interval for cost estimate detail polls.
+	DefaultCostEstimatesInterval = 1 * time.Minute
+	// DefaultRunDetailsInterval is the default interval for run detail (plan/apply/config-version) polls.
+	DefaultRunDetailsInterval = 1 * time.Minute
+	// DefaultStacksInterval is the default interval for Stacks scans.
+	DefaultStacksInterval = 30 * time.Minute
+	// DefaultRegistryInterval is the default interval for private registry and dependency scans.
+	DefaultRegistryInterval = 30 * time.Minute
+	// DefaultGovernanceInterval is the default interval for workspace governance scans.
+	DefaultGovernanceInterval = 30 * time.Minute
+	// DefaultStateInterval is the default interval for workspace state metadata scans.
+	DefaultStateInterval = 30 * time.Minute
+	// DefaultSubscriptionsInterval is the default interval for subscription and feature-set scans.
+	DefaultSubscriptionsInterval = 1 * time.Hour
+	// DefaultVCSInterval is the default interval for VCS event, OAuth client, and GitHub App health scans.
+	DefaultVCSInterval = 15 * time.Minute
 	// DefaultAuditInterval is the default interval for audit trail polling.
 	DefaultAuditInterval = 1 * time.Minute
 	// DefaultAuditInitialLookback is the default initial history window for audit events.
@@ -289,14 +307,29 @@ func (o OrganizationConfig) EffectiveAPIURL() string {
 
 // OrganizationCollectorsConfig controls which collectors and optional dimensions run for an organisation.
 type OrganizationCollectorsConfig struct {
-	Inventory     *bool `yaml:"inventory,omitempty" json:"inventory,omitempty" jsonschema_description:"Collect organisations, projects, and workspaces (default true)."`
-	Runs          *bool `yaml:"runs,omitempty" json:"runs,omitempty" jsonschema_description:"Collect organisation runs (default true)."`
-	Assessments   *bool `yaml:"assessments,omitempty" json:"assessments,omitempty" jsonschema_description:"Collect workspace assessment and drift results (default true)."`
-	Agents        *bool `yaml:"agents,omitempty" json:"agents,omitempty" jsonschema_description:"Collect agent pools and agents (default true)."`
-	Policies      bool  `yaml:"policies,omitempty" json:"policies,omitempty" jsonschema_description:"Opt in to policy check reads (default false)."`
-	CostEstimates bool  `yaml:"cost_estimates,omitempty" json:"cost_estimates,omitempty" jsonschema_description:"Opt in to cost estimate reads (default false)."`
-	Tokens        bool  `yaml:"tokens,omitempty" json:"tokens,omitempty" jsonschema_description:"Opt in to team token expiry reads (default false)."`
-	ActorIDs      bool  `yaml:"actor_ids,omitempty" json:"actor_ids,omitempty" jsonschema_description:"Opt in to actor IDs on exported log events (default false)."`
+	Inventory           *bool `yaml:"inventory,omitempty" json:"inventory,omitempty" jsonschema_description:"Collect organisations, projects, and workspaces (default true)."`
+	Runs                *bool `yaml:"runs,omitempty" json:"runs,omitempty" jsonschema_description:"Collect organisation runs (default true)."`
+	Assessments         *bool `yaml:"assessments,omitempty" json:"assessments,omitempty" jsonschema_description:"Collect workspace assessment and drift results (default true)."`
+	Agents              *bool `yaml:"agents,omitempty" json:"agents,omitempty" jsonschema_description:"Collect agent pools and agents (default true)."`
+	Policies            bool  `yaml:"policies,omitempty" json:"policies,omitempty" jsonschema_description:"Opt in to organisation policy sets, run policy checks/evaluations, policy-set outcomes, and run-task stages/results/outcomes (default false)."`
+	CostEstimates       bool  `yaml:"cost_estimates,omitempty" json:"cost_estimates,omitempty" jsonschema_description:"Opt in to run cost estimate coverage reads (default false)."`
+	CostFinancialDetail bool  `yaml:"cost_financial_detail,omitempty" json:"cost_financial_detail,omitempty" jsonschema_description:"Opt in to monetary cost estimate amounts (prior, proposed, delta) when cost_estimates is enabled (default false)."`
+	RunDetails          bool  `yaml:"run_details,omitempty" json:"run_details,omitempty" jsonschema_description:"Opt in to per-run plan, apply, and configuration-version detail metadata reads (default false)."`
+	Tokens              bool  `yaml:"tokens,omitempty" json:"tokens,omitempty" jsonschema_description:"Opt in to team, membership, grant, and team token expiry reads (default false)."`
+	TokenTTLPolicies    bool  `yaml:"token_ttl_policies,omitempty" json:"token_ttl_policies,omitempty" jsonschema_description:"Opt in to organisation maximum token TTL policy reads when tokens is enabled (default false)."`
+	OrganizationToken   bool  `yaml:"organization_token,omitempty" json:"organization_token,omitempty" jsonschema_description:"Opt in to organisation authentication token expiry reads when tokens is enabled (default false)."`
+	AgentTokens         bool  `yaml:"agent_tokens,omitempty" json:"agent_tokens,omitempty" jsonschema_description:"Opt in to agent pool authentication token expiry reads when tokens is enabled (default false)."`
+	Stacks              bool  `yaml:"stacks,omitempty" json:"stacks,omitempty" jsonschema_description:"Opt in to HCP Terraform Stacks, configurations, deployment groups, runs, and steps metadata reads (default false)."`
+	StackDeployments    bool  `yaml:"stack_deployments,omitempty" json:"stack_deployments,omitempty" jsonschema_description:"Opt in to direct stack deployment and pending operator approval reads when stacks is enabled (default false)."`
+	Registry            bool  `yaml:"registry,omitempty" json:"registry,omitempty" jsonschema_description:"Opt in to private registry module/provider and Terraform version/dependency adoption reads (default false)."`
+	Governance          bool  `yaml:"governance,omitempty" json:"governance,omitempty" jsonschema_description:"Opt in to workspace governance settings, run triggers, and variable-set attachment metadata reads (default false)."`
+	RecoverableItems    bool  `yaml:"recoverable_items,omitempty" json:"recoverable_items,omitempty" jsonschema_description:"Opt in to soft-deleted recoverable items reads when governance is enabled (default false)."`
+	WorkspaceTransfers  bool  `yaml:"workspace_transfers,omitempty" json:"workspace_transfers,omitempty" jsonschema_description:"Opt in to cross-organisation workspace transfer status reads when governance is enabled (default false)."`
+	HYOK                bool  `yaml:"hyok,omitempty" json:"hyok,omitempty" jsonschema_description:"Opt in to HYOK KMS configuration and customer key version health reads when governance is enabled (default false)."`
+	State               bool  `yaml:"state,omitempty" json:"state,omitempty" jsonschema_description:"Opt in to workspace current state version metadata reads (default false)."`
+	Subscriptions       bool  `yaml:"subscriptions,omitempty" json:"subscriptions,omitempty" jsonschema_description:"Opt in to organisation subscription ceilings, expiry, and feature-set entitlement reads (default false)."`
+	VCS                 bool  `yaml:"vcs,omitempty" json:"vcs,omitempty" jsonschema_description:"Opt in to organisation VCS events, OAuth clients, and GitHub App installation health reads (default false)."`
+	ActorIDs            bool  `yaml:"actor_ids,omitempty" json:"actor_ids,omitempty" jsonschema_description:"Opt in to actor IDs on exported log events (default false)."`
 }
 
 // InventoryEnabled reports whether inventory collection is enabled.
@@ -490,6 +523,15 @@ type SchedulerConfig struct {
 	AssessmentsInterval       Duration  `yaml:"assessments_interval,omitempty" json:"assessments_interval,omitempty" jsonschema_description:"Assessment collection interval (default 15m)."`
 	AgentsInterval            Duration  `yaml:"agents_interval,omitempty" json:"agents_interval,omitempty" jsonschema_description:"Agent pool and agent collection interval (default 2m)."`
 	TokensInterval            Duration  `yaml:"tokens_interval,omitempty" json:"tokens_interval,omitempty" jsonschema_description:"Team token expiry collection interval (default 1h)."`
+	PoliciesInterval          Duration  `yaml:"policies_interval,omitempty" json:"policies_interval,omitempty" jsonschema_description:"Policy sets and run policy/task detail collection interval (default 5m)."`
+	CostEstimatesInterval     Duration  `yaml:"cost_estimates_interval,omitempty" json:"cost_estimates_interval,omitempty" jsonschema_description:"Cost estimate detail collection interval (default 1m)."`
+	RunDetailsInterval        Duration  `yaml:"run_details_interval,omitempty" json:"run_details_interval,omitempty" jsonschema_description:"Run detail (plan, apply, configuration version) collection interval (default 1m)."`
+	StacksInterval            Duration  `yaml:"stacks_interval,omitempty" json:"stacks_interval,omitempty" jsonschema_description:"Stacks metadata collection interval (default 30m)."`
+	RegistryInterval          Duration  `yaml:"registry_interval,omitempty" json:"registry_interval,omitempty" jsonschema_description:"Private registry and dependency adoption collection interval (default 30m)."`
+	GovernanceInterval        Duration  `yaml:"governance_interval,omitempty" json:"governance_interval,omitempty" jsonschema_description:"Workspace governance collection interval (default 30m)."`
+	StateInterval             Duration  `yaml:"state_interval,omitempty" json:"state_interval,omitempty" jsonschema_description:"Workspace state metadata collection interval (default 30m)."`
+	SubscriptionsInterval     Duration  `yaml:"subscriptions_interval,omitempty" json:"subscriptions_interval,omitempty" jsonschema_description:"Organisation subscription and feature-set collection interval (default 1h)."`
+	VCSInterval               Duration  `yaml:"vcs_interval,omitempty" json:"vcs_interval,omitempty" jsonschema_description:"Organisation VCS integration health collection interval (default 15m)."`
 }
 
 // RunsOverlapDuration returns the resolved run polling overlap window.

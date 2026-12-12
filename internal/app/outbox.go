@@ -10,6 +10,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/otlp"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/audit"
+	"github.com/rknightion/hcp2otel/internal/terraform/policy"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 )
 
@@ -104,7 +105,9 @@ func (s *Service) drainRunTransitionStream(ctx context.Context, streamKey checkp
 		batch := make([]checkpoint.OutboxRecord, 0, min(len(records), outboxDrainBatchSize))
 		for _, rec := range records {
 			// NEVER touch runs.OutboxKindRunMetricDelta or unknown/audit kinds here.
-			if rec.Payload.Kind != runs.OutboxKindRunTransition {
+			switch rec.Payload.Kind {
+			case runs.OutboxKindRunTransition, policy.OutboxKindPolicyDecision, policy.OutboxKindTaskOutcome:
+			default:
 				continue
 			}
 			batch = append(batch, rec)
@@ -119,7 +122,7 @@ func (s *Service) drainRunTransitionStream(ctx context.Context, streamKey checkp
 		events := make([]otlp.LogEvent, len(batch))
 		seqs := make([]uint64, len(batch))
 		for i, rec := range batch {
-			events[i] = runTransitionOutboxToLogEvent(rec)
+			events[i] = outboxRecordToLogEvent(rec)
 			seqs[i] = rec.Seq
 		}
 
@@ -150,6 +153,111 @@ func (s *Service) drainRunTransitionStream(ctx context.Context, streamKey checkp
 			}
 			return total, exportErr
 		}
+	}
+}
+
+func outboxRecordToLogEvent(rec checkpoint.OutboxRecord) otlp.LogEvent {
+	switch rec.Payload.Kind {
+	case policy.OutboxKindPolicyDecision:
+		return policyDecisionOutboxToLogEvent(rec)
+	case policy.OutboxKindTaskOutcome:
+		return taskOutcomeOutboxToLogEvent(rec)
+	default:
+		return runTransitionOutboxToLogEvent(rec)
+	}
+}
+
+func policyDecisionOutboxToLogEvent(rec checkpoint.OutboxRecord) otlp.LogEvent {
+	attrs := rec.Payload.Attributes
+	orgID := strings.TrimSpace(attrs[telemetry.AttrOrganizationID])
+	if orgID == "" {
+		orgID = rec.Stream.Organization
+	}
+	result := strings.TrimSpace(attrs[telemetry.AttrResult])
+
+	extra := make(map[string]string, len(attrs))
+	for k, v := range attrs {
+		switch k {
+		case telemetry.AttrOrganizationID, telemetry.AttrProjectID, telemetry.AttrWorkspaceID:
+			continue
+		default:
+			extra[k] = v
+		}
+	}
+
+	severity := otlp.SeverityInfo
+	switch result {
+	case "hard_failed", "errored":
+		severity = otlp.SeverityError
+	case "soft_failed", "overridden", "canceled":
+		severity = otlp.SeverityWarn
+	}
+
+	body := "terraform policy decision"
+	if result != "" {
+		body = "terraform policy decision: " + result
+	}
+
+	return otlp.LogEvent{
+		EventID:        rec.Payload.EventID,
+		EventName:      "hcp.terraform.policy.decision",
+		SourceTime:     rec.Payload.SourceTime,
+		ObservedTime:   rec.Payload.ObservedTime,
+		OrganizationID: orgID,
+		ProjectID:      attrs[telemetry.AttrProjectID],
+		WorkspaceID:    attrs[telemetry.AttrWorkspaceID],
+		Outcome:        result,
+		Action:         "policy_decision",
+		Severity:       severity,
+		Body:           body,
+		Attributes:     extra,
+	}
+}
+
+func taskOutcomeOutboxToLogEvent(rec checkpoint.OutboxRecord) otlp.LogEvent {
+	attrs := rec.Payload.Attributes
+	orgID := strings.TrimSpace(attrs[telemetry.AttrOrganizationID])
+	if orgID == "" {
+		orgID = rec.Stream.Organization
+	}
+	status := strings.TrimSpace(attrs[telemetry.AttrStatus])
+
+	extra := make(map[string]string, len(attrs))
+	for k, v := range attrs {
+		switch k {
+		case telemetry.AttrOrganizationID, telemetry.AttrProjectID, telemetry.AttrWorkspaceID:
+			continue
+		default:
+			extra[k] = v
+		}
+	}
+
+	severity := otlp.SeverityInfo
+	switch status {
+	case "failed", "errored", "unreachable":
+		severity = otlp.SeverityError
+	case "canceled":
+		severity = otlp.SeverityWarn
+	}
+
+	body := "terraform run task outcome"
+	if status != "" {
+		body = "terraform run task outcome: " + status
+	}
+
+	return otlp.LogEvent{
+		EventID:        rec.Payload.EventID,
+		EventName:      "hcp.terraform.task.outcome",
+		SourceTime:     rec.Payload.SourceTime,
+		ObservedTime:   rec.Payload.ObservedTime,
+		OrganizationID: orgID,
+		ProjectID:      attrs[telemetry.AttrProjectID],
+		WorkspaceID:    attrs[telemetry.AttrWorkspaceID],
+		Outcome:        status,
+		Action:         "task_outcome",
+		Severity:       severity,
+		Body:           body,
+		Attributes:     extra,
 	}
 }
 

@@ -28,15 +28,20 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/agents"
 	"github.com/rknightion/hcp2otel/internal/terraform/assessments"
 	"github.com/rknightion/hcp2otel/internal/terraform/audit"
+	"github.com/rknightion/hcp2otel/internal/terraform/cost"
 	"github.com/rknightion/hcp2otel/internal/terraform/governance"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/nativemetrics"
+	"github.com/rknightion/hcp2otel/internal/terraform/policy"
 	"github.com/rknightion/hcp2otel/internal/terraform/registry"
+	"github.com/rknightion/hcp2otel/internal/terraform/rundetail"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/stacks"
 	"github.com/rknightion/hcp2otel/internal/terraform/state"
+	"github.com/rknightion/hcp2otel/internal/terraform/subscription"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
+	"github.com/rknightion/hcp2otel/internal/terraform/vcs"
 )
 
 const (
@@ -351,38 +356,92 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		return nil, fmt.Errorf("app: create agents collector: %w", err)
 	}
 
-	accessCollector, err := access.NewCollector(access.Config{
-		Writer:    snapStore,
-		Catalogue: cat,
-		Inventory: invCollector,
-		Interval:  normCfg.Scheduler.TokensInterval.Std(),
-		Clock:     so.clock.Now,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("app: create access collector: %w", err)
-	}
-
-	var stacksCollector *stacks.Collector
-	if so.optionalCollectors.Stacks {
-		stacksCollector, err = stacks.NewCollector(stacks.Config{
-			Writer:    snapStore,
-			Inventory: invCollector,
-			Catalogue: cat,
-			Interval:  so.optionalCollectors.StacksInterval,
-			Clock:     so.clock.Now,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("app: create stacks collector: %w", err)
+	policyOrgs := make(map[string]bool)
+	rundetailOrgs := make(map[string]bool)
+	anyRegistry := so.optionalCollectors.Registry
+	anyState := so.optionalCollectors.State
+	anySubscriptions := so.optionalCollectors.Subscriptions
+	anyVCS := so.optionalCollectors.VCS
+	for _, org := range normCfg.Terraform.Organizations {
+		orgKey := org.EffectiveName()
+		if org.Collectors.Policies {
+			policyOrgs[orgKey] = true
+		}
+		if org.Collectors.RunDetails {
+			rundetailOrgs[orgKey] = true
+		}
+		if org.Collectors.Registry {
+			anyRegistry = true
+		}
+		if org.Collectors.State {
+			anyState = true
+		}
+		if org.Collectors.Subscriptions {
+			anySubscriptions = true
+		}
+		if org.Collectors.VCS {
+			anyVCS = true
 		}
 	}
 
+	var policyCollector *policy.Collector
+	policyPartitions := make(map[string]snapshot.PartitionKey, len(policyOrgs))
+	if len(policyOrgs) > 0 {
+		emitPolicyLogs := emitTransitionLogs
+		policyCollector, err = policy.NewCollector(policy.Config{
+			Writer:                    snapStore,
+			Checkpoints:               checkpoints,
+			Inventory:                 invCollector,
+			Catalogue:                 cat,
+			WorkspaceLimit:            &wsLimit,
+			Interval:                  normCfg.Scheduler.PoliciesInterval.Std(),
+			EmitDecisionLogs:          &emitPolicyLogs,
+			CollectPolicySetOutcomes:  true,
+			CollectTaskResultOutcomes: true,
+			OnHint: func(org config.OrganizationConfig) {
+				if pk, ok := policyPartitions[org.EffectiveName()]; ok {
+					sched.Trigger(pk)
+				}
+			},
+			Clock: so.clock.Now,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("app: create policy collector: %w", err)
+		}
+		runsCollector.RegisterObserver(orgScopedObserver(policyOrgs, policyCollector))
+	}
+
+	var rundetailCollector *rundetail.Collector
+	rundetailPartitions := make(map[string]snapshot.PartitionKey, len(rundetailOrgs))
+	if len(rundetailOrgs) > 0 {
+		rundetailCollector, err = rundetail.NewCollector(rundetail.Config{
+			Writer:         snapStore,
+			Checkpoints:    checkpoints,
+			Inventory:      invCollector,
+			Catalogue:      cat,
+			WorkspaceLimit: &wsLimit,
+			LogSink:        assessLogSink,
+			Interval:       normCfg.Scheduler.RunDetailsInterval.Std(),
+			OnQueueActivity: func(org config.OrganizationConfig, _ snapshot.PartitionKey) {
+				if pk, ok := rundetailPartitions[org.EffectiveName()]; ok {
+					sched.Trigger(pk)
+				}
+			},
+			Clock: so.clock.Now,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("app: create rundetail collector: %w", err)
+		}
+		runsCollector.RegisterObserver(orgScopedObserver(rundetailOrgs, rundetailCollector))
+	}
+
 	var registryCollector *registry.Collector
-	if so.optionalCollectors.Registry {
+	if anyRegistry {
 		registryCollector, err = registry.NewCollector(registry.Config{
 			Writer:    snapStore,
 			Inventory: invCollector,
 			Catalogue: cat,
-			Interval:  so.optionalCollectors.RegistryInterval,
+			Interval:  resolveOptionalInterval(so.optionalCollectors.RegistryInterval, normCfg.Scheduler.RegistryInterval.Std()),
 			Clock:     so.clock.Now,
 		})
 		if err != nil {
@@ -390,28 +449,13 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		}
 	}
 
-	var governanceCollector *governance.Collector
-	if so.optionalCollectors.Governance {
-		governanceCollector, err = governance.NewCollector(governance.Config{
-			Writer:         snapStore,
-			Inventory:      invCollector,
-			Catalogue:      cat,
-			WorkspaceLimit: &wsLimit,
-			Interval:       so.optionalCollectors.GovernanceInterval,
-			Clock:          so.clock.Now,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("app: create governance collector: %w", err)
-		}
-	}
-
 	var stateCollector *state.Collector
-	if so.optionalCollectors.State {
+	if anyState {
 		stateCollector, err = state.NewCollector(state.Config{
 			Writer:    snapStore,
 			Inventory: invCollector,
 			Catalogue: cat,
-			Interval:  so.optionalCollectors.StateInterval,
+			Interval:  resolveOptionalInterval(so.optionalCollectors.StateInterval, normCfg.Scheduler.StateInterval.Std()),
 			Clock:     so.clock.Now,
 		})
 		if err != nil {
@@ -419,33 +463,116 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		}
 	}
 
+	var subscriptionCollector *subscription.Collector
+	if anySubscriptions {
+		subscriptionCollector, err = subscription.NewCollector(subscription.Config{
+			Writer:    snapStore,
+			Inventory: invCollector,
+			Catalogue: cat,
+			Interval:  resolveOptionalInterval(so.optionalCollectors.SubscriptionsInterval, normCfg.Scheduler.SubscriptionsInterval.Std()),
+			Clock:     so.clock.Now,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("app: create subscription collector: %w", err)
+		}
+	}
+
+	var vcsCollector *vcs.Collector
+	if anyVCS {
+		vcsCollector, err = vcs.NewCollector(vcs.Config{
+			Writer:    snapStore,
+			Inventory: invCollector,
+			Catalogue: cat,
+			Interval:  resolveOptionalInterval(so.optionalCollectors.VCSInterval, normCfg.Scheduler.VCSInterval.Std()),
+			Clock:     so.clock.Now,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("app: create vcs collector: %w", err)
+		}
+	}
+
 	var auditDeliverers []auditDeliverer
 	for _, org := range normCfg.Terraform.Organizations {
-		oc := orgClients[org.EffectiveName()]
+		orgKey := org.EffectiveName()
+		oc := orgClients[orgKey]
 
 		if org.Collectors.InventoryEnabled() {
 			if err := sched.Register(invCollector.Job(org, oc.API)); err != nil {
-				return nil, fmt.Errorf("app: register inventory job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register inventory job for %q: %w", orgKey, err)
 			}
 		}
 		if org.Collectors.RunsEnabled() {
 			if err := sched.Register(runsCollector.Job(org, oc.API)); err != nil {
-				return nil, fmt.Errorf("app: register runs job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register runs job for %q: %w", orgKey, err)
 			}
 		}
 		if org.Collectors.AssessmentsEnabled() {
 			if err := sched.Register(assessCollector.Job(org, oc.API)); err != nil {
-				return nil, fmt.Errorf("app: register assessments job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register assessments job for %q: %w", orgKey, err)
 			}
 		}
 		if org.Collectors.AgentsEnabled() {
 			if err := sched.Register(agentsCollector.Job(org, oc.API)); err != nil {
-				return nil, fmt.Errorf("app: register agents job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register agents job for %q: %w", orgKey, err)
+			}
+		}
+		if org.Collectors.Policies && policyCollector != nil {
+			job := policyCollector.Job(org, oc.API)
+			policyPartitions[orgKey] = job.Partition
+			if err := sched.Register(job); err != nil {
+				return nil, fmt.Errorf("app: register policy job for %q: %w", orgKey, err)
+			}
+		}
+		if org.Collectors.CostEstimates {
+			costCollector, costErr := cost.NewCollector(cost.Config{
+				Writer:                 snapStore,
+				Checkpoints:            checkpoints,
+				Inventory:              invCollector,
+				Catalogue:              cat,
+				WorkspaceLimit:         &wsLimit,
+				Interval:               normCfg.Scheduler.CostEstimatesInterval.Std(),
+				FinancialDetailEnabled: org.Collectors.CostFinancialDetail,
+				Clock:                  so.clock.Now,
+			})
+			if costErr != nil {
+				return nil, fmt.Errorf("app: create cost collector for %q: %w", orgKey, costErr)
+			}
+			job := costCollector.Job(org, oc.API)
+			if err := sched.Register(job); err != nil {
+				return nil, fmt.Errorf("app: register cost job for %q: %w", orgKey, err)
+			}
+			jobPart := job.Partition
+			runsCollector.RegisterObserver(runs.ChangeObserverFunc(func(ctx context.Context, changedOrg config.OrganizationConfig, changes []runs.ChangedRun) {
+				if changedOrg.EffectiveName() != orgKey {
+					return
+				}
+				costCollector.OnRunsChanged(ctx, changedOrg, changes)
+				sched.Trigger(jobPart)
+			}))
+		}
+		if org.Collectors.RunDetails && rundetailCollector != nil {
+			job := rundetailCollector.Job(org, oc.API)
+			rundetailPartitions[orgKey] = job.Partition
+			if err := sched.Register(job); err != nil {
+				return nil, fmt.Errorf("app: register rundetail job for %q: %w", orgKey, err)
 			}
 		}
 		if org.Collectors.Tokens {
+			accessCollector, accErr := access.NewCollector(access.Config{
+				Writer:                   snapStore,
+				Catalogue:                cat,
+				Inventory:                invCollector,
+				Interval:                 normCfg.Scheduler.TokensInterval.Std(),
+				Clock:                    so.clock.Now,
+				CollectTokenTTLPolicies:  org.Collectors.TokenTTLPolicies,
+				CollectOrganizationToken: org.Collectors.OrganizationToken,
+				CollectAgentTokens:       org.Collectors.AgentTokens,
+			})
+			if accErr != nil {
+				return nil, fmt.Errorf("app: create access collector for %q: %w", orgKey, accErr)
+			}
 			if err := sched.Register(accessCollector.Job(org, oc.API)); err != nil {
-				return nil, fmt.Errorf("app: register tokens job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register tokens job for %q: %w", orgKey, err)
 			}
 		}
 		if promexporter.AuditInputEnabled(normCfg, org) {
@@ -454,11 +581,11 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				acfg.Clock = so.clock.Now
 				ac, acErr := audit.NewCollector(acfg)
 				if acErr != nil {
-					return nil, fmt.Errorf("app: create audit collector for %q: %w", org.EffectiveName(), acErr)
+					return nil, fmt.Errorf("app: create audit collector for %q: %w", orgKey, acErr)
 				}
 				auditDeliverers = append(auditDeliverers, eagerAuditDeliverer{collector: ac})
 				if err := sched.Register(ac.Job()); err != nil {
-					return nil, fmt.Errorf("app: register audit job for %q: %w", org.EffectiveName(), err)
+					return nil, fmt.Errorf("app: register audit job for %q: %w", orgKey, err)
 				}
 			} else {
 				// Defer constructing audit.Collector until the immutable organization
@@ -466,7 +593,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				lazy := newLazyAuditRunner(org, oc.API, oc.Audit, invCollector, checkpoints, otlpPipeline, snapStore, so.clock.Now)
 				auditDeliverers = append(auditDeliverers, lazy)
 				if err := sched.Register(lazy.Job()); err != nil {
-					return nil, fmt.Errorf("app: register lazy audit job for %q: %w", org.EffectiveName(), err)
+					return nil, fmt.Errorf("app: register lazy audit job for %q: %w", orgKey, err)
 				}
 			}
 		}
@@ -474,7 +601,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			nmc, nmErr := nativemetrics.NewCollector(nativemetrics.Config{
 				Client:           oc.NativeMetrics,
 				OrganizationID:   org.ID,
-				OrganizationName: org.EffectiveName(),
+				OrganizationName: orgKey,
 				Principal:        org.EffectivePrincipal(),
 				Interval:         org.NativeMetrics.Interval.Std(),
 				WorkspaceLimit:   &wsLimit,
@@ -484,30 +611,65 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				Clock:            so.clock.Now,
 			})
 			if nmErr != nil {
-				return nil, fmt.Errorf("app: create native metrics collector for %q: %w", org.EffectiveName(), nmErr)
+				return nil, fmt.Errorf("app: create native metrics collector for %q: %w", orgKey, nmErr)
 			}
 			if err := sched.Register(nmc.NewJob()); err != nil {
-				return nil, fmt.Errorf("app: register native metrics job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register native metrics job for %q: %w", orgKey, err)
 			}
 		}
-		if stacksCollector != nil {
+		if org.Collectors.Stacks || so.optionalCollectors.Stacks {
+			stacksCollector, stErr := stacks.NewCollector(stacks.Config{
+				Writer:             snapStore,
+				Inventory:          invCollector,
+				Catalogue:          cat,
+				Interval:           resolveOptionalInterval(so.optionalCollectors.StacksInterval, normCfg.Scheduler.StacksInterval.Std()),
+				IncludeDeployments: org.Collectors.StackDeployments,
+				Clock:              so.clock.Now,
+			})
+			if stErr != nil {
+				return nil, fmt.Errorf("app: create stacks collector for %q: %w", orgKey, stErr)
+			}
 			if err := sched.Register(stacksCollector.Job(org, oc.API)); err != nil {
-				return nil, fmt.Errorf("app: register stacks job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register stacks job for %q: %w", orgKey, err)
 			}
 		}
-		if registryCollector != nil {
+		if (org.Collectors.Registry || so.optionalCollectors.Registry) && registryCollector != nil {
 			if err := sched.Register(registryCollector.Job(org, oc.API)); err != nil {
-				return nil, fmt.Errorf("app: register registry job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register registry job for %q: %w", orgKey, err)
 			}
 		}
-		if governanceCollector != nil {
+		if org.Collectors.Governance || so.optionalCollectors.Governance {
+			governanceCollector, govErr := governance.NewCollector(governance.Config{
+				Writer:                    snapStore,
+				Inventory:                 invCollector,
+				Catalogue:                 cat,
+				WorkspaceLimit:            &wsLimit,
+				Interval:                  resolveOptionalInterval(so.optionalCollectors.GovernanceInterval, normCfg.Scheduler.GovernanceInterval.Std()),
+				IncludeRecoverableItems:   org.Collectors.RecoverableItems,
+				IncludeWorkspaceTransfers: org.Collectors.WorkspaceTransfers,
+				IncludeHYOK:               org.Collectors.HYOK,
+				Clock:                     so.clock.Now,
+			})
+			if govErr != nil {
+				return nil, fmt.Errorf("app: create governance collector for %q: %w", orgKey, govErr)
+			}
 			if err := sched.Register(governanceCollector.Job(org, oc.API)); err != nil {
-				return nil, fmt.Errorf("app: register governance job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register governance job for %q: %w", orgKey, err)
 			}
 		}
-		if stateCollector != nil {
+		if (org.Collectors.State || so.optionalCollectors.State) && stateCollector != nil {
 			if err := sched.Register(stateCollector.Job(org, oc.API)); err != nil {
-				return nil, fmt.Errorf("app: register state job for %q: %w", org.EffectiveName(), err)
+				return nil, fmt.Errorf("app: register state job for %q: %w", orgKey, err)
+			}
+		}
+		if (org.Collectors.Subscriptions || so.optionalCollectors.Subscriptions) && subscriptionCollector != nil {
+			if err := sched.Register(subscriptionCollector.Job(org, oc.API)); err != nil {
+				return nil, fmt.Errorf("app: register subscription job for %q: %w", orgKey, err)
+			}
+		}
+		if (org.Collectors.VCS || so.optionalCollectors.VCS) && vcsCollector != nil {
+			if err := sched.Register(vcsCollector.Job(org, oc.API)); err != nil {
+				return nil, fmt.Errorf("app: register vcs job for %q: %w", orgKey, err)
 			}
 		}
 	}
@@ -1393,6 +1555,22 @@ func clampDuration(d, low, high time.Duration) time.Duration {
 		return high
 	}
 	return d
+}
+
+func resolveOptionalInterval(override, cfgDefault time.Duration) time.Duration {
+	if override > 0 {
+		return override
+	}
+	return cfgDefault
+}
+
+func orgScopedObserver(allowed map[string]bool, inner runs.ChangeObserver) runs.ChangeObserver {
+	return runs.ChangeObserverFunc(func(ctx context.Context, org config.OrganizationConfig, changes []runs.ChangedRun) {
+		if !allowed[org.EffectiveName()] {
+			return
+		}
+		inner.OnRunsChanged(ctx, org, changes)
+	})
 }
 
 func generateInstanceID() (string, error) {

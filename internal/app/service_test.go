@@ -39,14 +39,20 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/access"
 	"github.com/rknightion/hcp2otel/internal/terraform/agents"
 	"github.com/rknightion/hcp2otel/internal/terraform/assessments"
+	"github.com/rknightion/hcp2otel/internal/terraform/cost"
 	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
 	"github.com/rknightion/hcp2otel/internal/terraform/governance"
 	"github.com/rknightion/hcp2otel/internal/terraform/nativemetrics"
+	"github.com/rknightion/hcp2otel/internal/terraform/policy"
 	"github.com/rknightion/hcp2otel/internal/terraform/registry"
+	"github.com/rknightion/hcp2otel/internal/terraform/rundetail"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 	"github.com/rknightion/hcp2otel/internal/terraform/stacks"
 	"github.com/rknightion/hcp2otel/internal/terraform/state"
+	"github.com/rknightion/hcp2otel/internal/terraform/subscription"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
+	"github.com/rknightion/hcp2otel/internal/terraform/vcs"
+	"github.com/rknightion/hcp2otel/internal/terraform/webhooks"
 )
 
 // localOTLPReceiver captures real OTLP HTTP/protobuf requests for metrics,
@@ -444,10 +450,16 @@ func TestBuildCatalogue_AllCollectorsAndCollectorNames(t *testing.T) {
 		{"agents", agents.ExtraInstruments()},
 		{"access", access.ExtraInstruments()},
 		{"nativemetrics", nativemetrics.ExtraInstruments()},
+		{"policy", policy.ExtraInstruments()},
+		{"cost", cost.ExtraInstruments()},
+		{"rundetail", rundetail.ExtraInstruments()},
 		{"stacks", stacks.ExtraInstruments()},
 		{"registry", registry.ExtraInstruments()},
 		{"governance", governance.ExtraInstruments()},
 		{"state", state.ExtraInstruments()},
+		{"subscription", subscription.ExtraInstruments()},
+		{"vcs", vcs.ExtraInstruments()},
+		{"webhooks", webhooks.ExtraInstruments()},
 	}
 	for _, g := range extraGroups {
 		if len(g.insts) == 0 {
@@ -463,16 +475,25 @@ func TestBuildCatalogue_AllCollectorsAndCollectorNames(t *testing.T) {
 		}
 	}
 
-	// Verify CollectorNames includes all wired and Wave 6/7 collector names so
-	// snapshot freshness gauges never normalize any collector partition to "unknown".
+	// Verify CollectorNames includes all wired collector names AND every
+	// instrument's Collector field so snapshot freshness gauges never normalize
+	// any collector partition to "unknown".
 	requiredCollectors := []string{
 		"inventory", "runs", "assessments", "agents", "policy", "tokens",
 		"cost", "audit", "native_metrics", "state",
-		"stacks", "registry", "governance", "rundetail", "webhooks",
+		"stacks", "registry", "governance", "rundetail", "run_details", "subscription", "vcs", "webhooks",
 	}
 	for _, name := range requiredCollectors {
 		if !slices.Contains(telemetry.CollectorNames, name) {
 			t.Errorf("telemetry.CollectorNames missing %q", name)
+		}
+	}
+	for _, inst := range cat.Instruments() {
+		if inst.Collector == "exporter" {
+			continue
+		}
+		if !slices.Contains(telemetry.CollectorNames, inst.Collector) {
+			t.Errorf("instrument %q declares collector %q which is missing from telemetry.CollectorNames", inst.Name, inst.Collector)
 		}
 	}
 }

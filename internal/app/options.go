@@ -59,17 +59,22 @@ type WebhookHook interface {
 	Shutdown(ctx context.Context) error
 }
 
-// OptionalCollectors enables opt-in Terraform collectors whose config flags are
-// not enabled by default (stacks, registry, governance, state metadata).
+// OptionalCollectors enables opt-in Terraform collectors programmatically for
+// all configured organisations (in addition to per-organisation YAML flags in
+// OrganizationCollectorsConfig).
 type OptionalCollectors struct {
-	Stacks             bool
-	StacksInterval     time.Duration
-	Registry           bool
-	RegistryInterval   time.Duration
-	Governance         bool
-	GovernanceInterval time.Duration
-	State              bool
-	StateInterval      time.Duration
+	Stacks                bool
+	StacksInterval        time.Duration
+	Registry              bool
+	RegistryInterval      time.Duration
+	Governance            bool
+	GovernanceInterval    time.Duration
+	State                 bool
+	StateInterval         time.Duration
+	Subscriptions         bool
+	SubscriptionsInterval time.Duration
+	VCS                   bool
+	VCSInterval           time.Duration
 }
 
 // ListenerAddresses reports the bound network addresses of active HTTP listeners.

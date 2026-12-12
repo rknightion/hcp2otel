@@ -916,9 +916,9 @@
       "privilege": "team_or_access_admin",
       "edition": "standard",
       "cost": "medium_per_pool_or_project",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred agent-pool token expiry metadata (expired-at, last-used-at); extends token expiry coverage beyond team tokens while excluding secret token values.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "access_tokens",
+      "exclusion_reason": "",
+      "notes": "Active opt-in access collector (collectors.tokens + collectors.agent_tokens): agent pool token expiry bands (secret tokens redacted)."
     },
     {
       "tag": "authentication-tokens",
@@ -973,9 +973,9 @@
       "privilege": "organization_admin_or_owner",
       "edition": "free",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred organization token expiry metadata (expired-at, last-used-at); requires owner/org token rights and excludes token secret value.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "access_tokens",
+      "exclusion_reason": "",
+      "notes": "Active opt-in access collector (collectors.tokens + collectors.organization_token): organisation token expiry band (secret token redacted)."
     },
     {
       "tag": "authentication-tokens",
@@ -2002,9 +2002,9 @@
       "privilege": "organization_read",
       "edition": "free",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred org capability discovery; useful for entitlement/ceiling awareness (agents, runs, RUM, policy limits) before enabling gated collectors.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "subscription",
+      "exclusion_reason": "",
+      "notes": "Active opt-in subscription collector (collectors.subscriptions): feature-set entitlements and numeric ceilings."
     },
     {
       "tag": "github-app-installations",
@@ -2177,9 +2177,9 @@
       "privilege": "organization_read",
       "edition": "free",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred GitHub App installation health (disconnected, suspended flags) at 1 call per org.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "vcs",
+      "exclusion_reason": "",
+      "notes": "Active opt-in vcs collector (collectors.vcs): GitHub App installation type and connection health status (IDs, names, URLs redacted)."
     },
     {
       "tag": "github-app-installations",
@@ -2262,9 +2262,9 @@
       "privilege": "team_or_access_admin",
       "edition": "plus",
       "cost": "medium_per_pool_or_project",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred HYOK customer key version status & workspaces-secured count; requires HYOK config IDs.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "governance",
+      "exclusion_reason": "",
+      "notes": "Active opt-in governance collector (collectors.governance + collectors.hyok): HYOK customer key version status and secured workspace counts."
     },
     {
       "tag": "hyok",
@@ -2385,9 +2385,9 @@
       "privilege": "team_or_access_admin",
       "edition": "plus",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred HCP Terraform HYOK KMS configuration health (status, primary) excluding kek-id, kms-options and free-text error.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "governance",
+      "exclusion_reason": "",
+      "notes": "Active opt-in governance collector (collectors.governance + collectors.hyok): HYOK KMS configuration health status (kek-id, kms-options, errors redacted)."
     },
     {
       "tag": "ip-allowlists",
@@ -2713,9 +2713,9 @@
       "privilege": "team_or_access_admin",
       "edition": "free",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred VCS OAuth client connection health (service-provider, affected-workspaces-count) excluding secret, key, rsa-public-key and URLs.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "vcs",
+      "exclusion_reason": "",
+      "notes": "Active opt-in vcs collector (collectors.vcs): OAuth client posture and affected workspace counts (secrets, keys, URLs redacted)."
     },
     {
       "tag": "oauth-tokens",
@@ -3746,9 +3746,9 @@
       "privilege": "workspace_read",
       "edition": "standard",
       "cost": "on_change",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred unified policy-evaluation status/result-count lookup.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "run_details",
+      "exclusion_reason": "",
+      "notes": "Active opt-in policy collector (collectors.policies): current policy evaluation outcomes."
     },
     {
       "tag": "policy-evaluations",
@@ -3777,9 +3777,9 @@
       "privilege": "workspace_read",
       "edition": "standard",
       "cost": "on_change",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred per-policy-set outcomes (overridable, result-count, policy-set-name) excluding outcomes/error free text.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "run_details",
+      "exclusion_reason": "",
+      "notes": "Active opt-in policy collector (collectors.policies): per-policy-set outcome enforcement and pass/fail counts."
     },
     {
       "tag": "policy-evaluations",
@@ -3837,9 +3837,9 @@
       "privilege": "workspace_read",
       "edition": "standard",
       "cost": "on_change",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred unified OPA/Sentinel policy-evaluation list per task stage; needed to separate advisory, mandatory and overridden policy outcomes.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "run_details",
+      "exclusion_reason": "",
+      "notes": "Active opt-in policy collector (collectors.policies): task-stage policy evaluations."
     },
     {
       "tag": "policy-set-params",
@@ -4019,9 +4019,9 @@
       "privilege": "organization_read",
       "edition": "standard",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred policy-set governance metadata (kind, global, overridable, policy-count, workspace-count, project-count) not yet in v1 run_details.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "run_details",
+      "exclusion_reason": "",
+      "notes": "Active opt-in policy collector (collectors.policies): organisation policy-set counts and posture metadata."
     },
     {
       "tag": "policy-sets",
@@ -4493,9 +4493,9 @@
       "privilege": "organization_admin_or_owner",
       "edition": "plus",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred recovery metadata signal tracking soft-deleted workspaces/projects, expiry deadlines and unmanaged-resources before permanent deletion.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "governance",
+      "exclusion_reason": "",
+      "notes": "Active opt-in governance collector (collectors.governance + collectors.recoverable_items): soft-deleted recoverable items expiry bands and unmanaged resources."
     },
     {
       "tag": "registry",
@@ -5604,9 +5604,9 @@
       "privilege": "project_read",
       "edition": "standard",
       "cost": "on_change",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred deployment-group run history.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "stacks_and_state",
+      "exclusion_reason": "",
+      "notes": "Active opt-in stacks collector (collectors.stacks): stack deployment group runs and status/outcome counts."
     },
     {
       "tag": "stacks",
@@ -6071,9 +6071,9 @@
       "privilege": "project_read",
       "edition": "standard",
       "cost": "on_change",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred stack deployment inventory per stack.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "stacks_and_state",
+      "exclusion_reason": "",
+      "notes": "Active opt-in stacks collector (collectors.stacks + collectors.stack_deployments): direct stack deployments."
     },
     {
       "tag": "stacks",
@@ -6446,9 +6446,9 @@
       "privilege": "organization_admin_or_owner",
       "edition": "free",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred licensed capacity & billing ceiling signal (agents-ceiling, runs-ceiling, contract-managed-resources-limit, rum-alert-threshold); requires org admin/subscription ID lookup and live proof.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "subscription",
+      "exclusion_reason": "",
+      "notes": "Active opt-in subscription collector (collectors.subscriptions): subscription lifecycle status, expiry, and licensed ceilings."
     },
     {
       "tag": "task-stages",
@@ -6546,9 +6546,9 @@
       "privilege": "workspace_read",
       "edition": "standard",
       "cost": "on_change",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred run-task result status and workspace-task-enforcement-level (excluding message and URLs); complements task-stages.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "run_details",
+      "exclusion_reason": "",
+      "notes": "Active opt-in policy collector (collectors.policies): run-task result enforcement and status metadata (messages and URLs redacted)."
     },
     {
       "tag": "task-stages",
@@ -6596,9 +6596,9 @@
       "privilege": "workspace_read",
       "edition": "standard",
       "cost": "on_change",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred run-task result outcome counts and tags (excluding description and URLs).",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "run_details",
+      "exclusion_reason": "",
+      "notes": "Active opt-in policy collector (collectors.policies): run-task result outcome counts (descriptions, tags, URLs redacted)."
     },
     {
       "tag": "task-stages",
@@ -7074,9 +7074,9 @@
       "privilege": "workspace_read",
       "edition": "standard",
       "cost": "on_change",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred TF policy-set outcomes (overridable, result-count, policy-set-name) complementing /runs/{id}/tf-policy-evaluations.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "run_details",
+      "exclusion_reason": "",
+      "notes": "Active opt-in policy collector (collectors.policies): Terraform policy-set outcome enforcement and pass/fail counts."
     },
     {
       "tag": "tf-policy-evaluations",
@@ -7129,9 +7129,9 @@
       "privilege": "organization_read",
       "edition": "plus",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred token governance policy signal (token-type, max-ttl-ms); complements team-token expiry monitoring.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "access_tokens",
+      "exclusion_reason": "",
+      "notes": "Active opt-in access collector (collectors.tokens + collectors.token_ttl_policies): maximum token TTL policies by token type."
     },
     {
       "tag": "users",
@@ -7661,9 +7661,9 @@
       "privilege": "organization_read",
       "edition": "free",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred VCS integration event feed (level, suggested-action, created-at); valuable org-level VCS health signal not yet wired to a collector.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "vcs",
+      "exclusion_reason": "",
+      "notes": "Active opt-in vcs collector (collectors.vcs): bounded VCS event severity and suggested-action counts (free-text message redacted)."
     },
     {
       "tag": "workspace-transfers",
@@ -7700,9 +7700,9 @@
       "privilege": "organization_admin_or_owner",
       "edition": "plus",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred workspace transfer status tracking (status, approval-mode, source/destination org IDs) for cross-org migration/recovery visibility.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "governance",
+      "exclusion_reason": "",
+      "notes": "Active opt-in governance collector (collectors.governance + collectors.workspace_transfers): cross-organisation workspace transfer status counts."
     },
     {
       "tag": "workspace-transfers",

@@ -89,6 +89,9 @@ const (
 	CollectorNativeMetrics     Collector = "native_metrics"
 	CollectorAccessTokens      Collector = "access_tokens"
 	CollectorStacksAndState    Collector = "stacks_and_state"
+	CollectorGovernance        Collector = "governance"
+	CollectorSubscription      Collector = "subscription"
+	CollectorVCS               Collector = "vcs"
 	CollectorWebhooks          Collector = "webhooks"
 	CollectorDeferredCandidate Collector = "deferred_candidate"
 	CollectorExcluded          Collector = "excluded"
@@ -184,6 +187,9 @@ var (
 		CollectorNativeMetrics,
 		CollectorAccessTokens,
 		CollectorStacksAndState,
+		CollectorGovernance,
+		CollectorSubscription,
+		CollectorVCS,
 		CollectorWebhooks,
 		CollectorDeferredCandidate,
 		CollectorExcluded,

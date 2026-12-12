@@ -249,15 +249,75 @@
         },
         "policies": {
           "type": "boolean",
-          "description": "Opt in to policy check reads (default false)."
+          "description": "Opt in to organisation policy sets, run policy checks/evaluations, policy-set outcomes, and run-task stages/results/outcomes (default false)."
         },
         "cost_estimates": {
           "type": "boolean",
-          "description": "Opt in to cost estimate reads (default false)."
+          "description": "Opt in to run cost estimate coverage reads (default false)."
+        },
+        "cost_financial_detail": {
+          "type": "boolean",
+          "description": "Opt in to monetary cost estimate amounts (prior, proposed, delta) when cost_estimates is enabled (default false)."
+        },
+        "run_details": {
+          "type": "boolean",
+          "description": "Opt in to per-run plan, apply, and configuration-version detail metadata reads (default false)."
         },
         "tokens": {
           "type": "boolean",
-          "description": "Opt in to team token expiry reads (default false)."
+          "description": "Opt in to team, membership, grant, and team token expiry reads (default false)."
+        },
+        "token_ttl_policies": {
+          "type": "boolean",
+          "description": "Opt in to organisation maximum token TTL policy reads when tokens is enabled (default false)."
+        },
+        "organization_token": {
+          "type": "boolean",
+          "description": "Opt in to organisation authentication token expiry reads when tokens is enabled (default false)."
+        },
+        "agent_tokens": {
+          "type": "boolean",
+          "description": "Opt in to agent pool authentication token expiry reads when tokens is enabled (default false)."
+        },
+        "stacks": {
+          "type": "boolean",
+          "description": "Opt in to HCP Terraform Stacks, configurations, deployment groups, runs, and steps metadata reads (default false)."
+        },
+        "stack_deployments": {
+          "type": "boolean",
+          "description": "Opt in to direct stack deployment and pending operator approval reads when stacks is enabled (default false)."
+        },
+        "registry": {
+          "type": "boolean",
+          "description": "Opt in to private registry module/provider and Terraform version/dependency adoption reads (default false)."
+        },
+        "governance": {
+          "type": "boolean",
+          "description": "Opt in to workspace governance settings, run triggers, and variable-set attachment metadata reads (default false)."
+        },
+        "recoverable_items": {
+          "type": "boolean",
+          "description": "Opt in to soft-deleted recoverable items reads when governance is enabled (default false)."
+        },
+        "workspace_transfers": {
+          "type": "boolean",
+          "description": "Opt in to cross-organisation workspace transfer status reads when governance is enabled (default false)."
+        },
+        "hyok": {
+          "type": "boolean",
+          "description": "Opt in to HYOK KMS configuration and customer key version health reads when governance is enabled (default false)."
+        },
+        "state": {
+          "type": "boolean",
+          "description": "Opt in to workspace current state version metadata reads (default false)."
+        },
+        "subscriptions": {
+          "type": "boolean",
+          "description": "Opt in to organisation subscription ceilings, expiry, and feature-set entitlement reads (default false)."
+        },
+        "vcs": {
+          "type": "boolean",
+          "description": "Opt in to organisation VCS events, OAuth clients, and GitHub App installation health reads (default false)."
         },
         "actor_ids": {
           "type": "boolean",
@@ -433,6 +493,42 @@
         "tokens_interval": {
           "$ref": "#/$defs/Duration",
           "description": "Team token expiry collection interval (default 1h)."
+        },
+        "policies_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Policy sets and run policy/task detail collection interval (default 5m)."
+        },
+        "cost_estimates_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Cost estimate detail collection interval (default 1m)."
+        },
+        "run_details_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Run detail (plan, apply, configuration version) collection interval (default 1m)."
+        },
+        "stacks_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Stacks metadata collection interval (default 30m)."
+        },
+        "registry_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Private registry and dependency adoption collection interval (default 30m)."
+        },
+        "governance_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Workspace governance collection interval (default 30m)."
+        },
+        "state_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Workspace state metadata collection interval (default 30m)."
+        },
+        "subscriptions_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Organisation subscription and feature-set collection interval (default 1h)."
+        },
+        "vcs_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Organisation VCS integration health collection interval (default 15m)."
         }
       },
       "additionalProperties": false,

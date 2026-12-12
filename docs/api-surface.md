@@ -13,7 +13,7 @@ Every pinned GET operation in [the read inventory](reads.md) (248 operations at 
 | `privilege` | `public_unauthenticated`, `authenticated_user`, `organization_read`, `project_read`, `workspace_read`, `team_or_access_admin`, `organization_admin_or_owner`, `audit_token`, `metrics_token`, `site_admin`, `unknown_unverified` |
 | `edition` | `free`, `standard`, `plus`, `enterprise`, `unknown` |
 | `cost` | `low_org_page`, `medium_per_pool_or_project`, `high_per_workspace`, `on_change`, `inbound_push`, `excluded_no_poll` |
-| `collector` | `inventory`, `runs`, `assessments`, `pools_agents`, `run_details`, `audit`, `native_metrics`, `access_tokens`, `stacks_and_state`, `webhooks`, `deferred_candidate`, `excluded` |
+| `collector` | `inventory`, `runs`, `assessments`, `pools_agents`, `run_details`, `audit`, `native_metrics`, `access_tokens`, `stacks_and_state`, `governance`, `subscription`, `vcs`, `webhooks`, `deferred_candidate`, `excluded` |
 
 Every `excluded` and `deferred_candidate` entry carries a mandatory non-empty `exclusion_reason`. Any surface classified as `sensitive_payload`, `credential_or_secret` or `tfe_only` is barred from active collectors.
 
@@ -21,8 +21,8 @@ Every `excluded` and `deferred_candidate` entry carries a mandatory non-empty `e
 
 | Disposition | Count | Scope |
 | --- | --- | --- |
-| Active collectors (10 streams) | 42 | `inventory` (8), `runs` (3), `assessments` (3), `pools_agents` (4), `run_details` (14), `audit` (1), `native_metrics` (1), `access_tokens` (3), `stacks_and_state` (4), `webhooks` (1 inbound) |
-| `deferred_candidate` | 42 | Safe or redactable uncovered signals queued as opt-in or follow-up candidates |
+| Active collectors (13 streams) | 63 | `inventory` (8), `runs` (3), `assessments` (3), `pools_agents` (4), `run_details` (21), `audit` (1), `native_metrics` (1), `access_tokens` (6), `stacks_and_state` (6), `governance` (4), `subscription` (2), `vcs` (3), `webhooks` (1 inbound) |
+| `deferred_candidate` | 21 | Safe or redactable uncovered signals queued as opt-in or follow-up candidates |
 | `excluded` | 167 | Sensitive payloads, credentials, downloads, TFE-only/site-admin, BETA instability, state-mutating GETs, or redundant lookups |
 
 ## Explicit surface decisions
@@ -45,7 +45,7 @@ Every `excluded` and `deferred_candidate` entry carries a mandatory non-empty `e
 
 ### Feature sets and subscriptions
 
-* `GET /organizations/{organization_name}/feature-sets` and `GET /subscriptions/{id}` are **`deferred_candidate`** (`hcp_terraform`, `low_org_page`). They expose licensed ceilings (`agents-ceiling`, `runs-ceiling`, `contract-managed-resources-limit`, `rum-alert-threshold`), subscription expiry (`end-at`, `is-active`) and plan entitlements needed to compute capacity utilisation ratios.
+* `GET /organizations/{organization_name}/feature-sets` and `GET /subscriptions/{id}` feed the opt-in **`subscription`** collector (`collectors.subscriptions`, `hcp_terraform`, `low_org_page`). They expose licensed ceilings (`agents-ceiling`, `runs-ceiling`, `contract-managed-resources-limit`, `rum-alert-threshold`), subscription expiry (`end-at`, `is-active`) and plan entitlements needed to compute capacity utilisation ratios.
 * `GET /feature-sets` is **`excluded`** as a public catalogue of all plans rather than the monitored organisation's eligibility.
 
 ### Developer portal, private registry and no-code
@@ -57,18 +57,18 @@ Every `excluded` and `deferred_candidate` entry carries a mandatory non-empty `e
 
 ### Access settings
 
-* **Teams and tokens** (`teams`, `authentication-tokens`, `token-ttl-policies`): `listTeams`, `getTeam` and `listTeamTokensForAnOrganization` feed `access_tokens` (redacting `token`, `description`, `sso-team-id`). `listAgentTokens` (`/agent-pools/{id}/authentication-tokens`), `getOrganizationToken` and `listTokenTtlPolicies` are **`deferred_candidate`** to close non-team token expiry and TTL policy gaps. User personal token and per-team token lookups are **`excluded`**.
+* **Teams and tokens** (`teams`, `authentication-tokens`, `token-ttl-policies`): `listTeams`, `getTeam` and `listTeamTokensForAnOrganization` feed `access_tokens` (`collectors.tokens`, redacting `token`, `description`, `sso-team-id`). `listAgentTokens` (`/agent-pools/{id}/authentication-tokens`), `getOrganizationToken` and `listTokenTtlPolicies` are also active in `access_tokens` via the per-organisation opt-in flags `collectors.agent_tokens`, `collectors.organization_token`, and `collectors.token_ttl_policies`. User personal token and per-team token lookups are **`excluded`**.
 * **RBAC grants and memberships** (`team-access`, `team-projects`, `organization-memberships`): `listTeamWorkspaces`, `listTeamProjects` and `listOrganizationMemberships` are **`deferred_candidate`** (excluding `email`). Per-team membership lists exposing emails and single-grant lookups are **`excluded`**.
 * **SSO, SAML and SCIM** (`admin-saml-settings`, `saml-idp-certificates`, `admin-scim-*`): All 10 endpoints are **`excluded`** (`tfe_only`, `site_admin`, exposing `private-key`, certificates and SCIM tokens). On HCP Terraform, org-level SSO/SAML posture (`sso-enabled`, `saml-enabled`, `sso-idp-cert-expiration`, `two-factor-conformant`, `scim-configuration-present`) is already read safely from `/organizations/{organization_name}`.
 * **IP allowlists** (`ip-allowlists`, 4 endpoints): **`excluded`** (`beta_or_conditional`, `team_or_access_admin`); marked BETA and exposes network CIDR ranges.
-* **OAuth, VCS, GitHub Apps and SSH keys**: `listOrganizationVcsEvents` (`/organizations/{org}/vcs-events`), `listOAuthClients` and `listOrganizationGithubAppInstallations` are **`deferred_candidate`** for VCS integration health (excluding `secret`, `key`, `rsa-public-key`, URLs and free-text `message`). `oauth-tokens/*`, `ssh-keys/*`, user-scoped GitHub App / repo-tree endpoints and interactive `vcs/*` checks are **`excluded`**.
-* **HYOK and OIDC** (`hyok`, 6 endpoints): Org-level HYOK config and key-version status lists are **`deferred_candidate`** (`hcp_terraform`, `plus`, excluding `kek-id`, `kms-options` and error text). Encrypted DEK and OIDC workload identity endpoints are **`excluded`** (`credential_or_secret`).
+* **OAuth, VCS, GitHub Apps and SSH keys**: `listOrganizationVcsEvents` (`/organizations/{org}/vcs-events`), `listOAuthClients` and `listOrganizationGithubAppInstallations` feed the opt-in **`vcs`** collector (`collectors.vcs`) for VCS integration health (excluding `secret`, `key`, `rsa-public-key`, URLs and free-text `message`). `oauth-tokens/*`, `ssh-keys/*`, user-scoped GitHub App / repo-tree endpoints and interactive `vcs/*` checks are **`excluded`**.
+* **HYOK and OIDC** (`hyok`, 6 endpoints): Org-level HYOK config and key-version status lists feed the opt-in **`governance`** collector (`collectors.governance` + `collectors.hyok`, `hcp_terraform`, `plus`, excluding `kek-id`, `kms-options` and error text). Encrypted DEK and OIDC workload identity endpoints are **`excluded`** (`credential_or_secret`).
 
 ### Recovery and retention metadata
 
-* **Recoverable items** (`GET /organizations/{organization_name}/recoverable-items`): **`deferred_candidate`** (`low_org_page`, `plus`, `organization_admin_or_owner`). Tracks soft-deleted workspaces/projects, expiry dates (`expires-at`) and `unmanaged-resources` before permanent deletion.
-* **State versions and outputs** (`state-versions`, `state-version-outputs`, `applies/{id}/errored-state`): `/workspaces/{id}/current-state-version` and `/state-versions/{id}` feed `stacks_and_state` with safe metadata only (`serial`, `terraform-version`, `billable-rum-count`, `resources-processed`), strictly excluding `state`, `json-state`, `json-state-outputs` and all download/upload URLs. All state output endpoints, workspace-filtered state lists and `errored-state` downloads are **`excluded`** (`sensitive_payload`).
-* **Workspace transfers** (`workspace-transfers`, 2 endpoints): `listWorkspaceTransfers` is **`deferred_candidate`** (`low_org_page`, `plus`) for cross-org migration status; single-transfer lookup is **`excluded`**.
+* **Recoverable items** (`GET /organizations/{organization_name}/recoverable-items`): Active in the opt-in **`governance`** collector (`collectors.governance` + `collectors.recoverable_items`, `low_org_page`, `plus`, `organization_admin_or_owner`). Tracks soft-deleted workspaces/projects, expiry dates (`expires-at`) and `unmanaged-resources` before permanent deletion.
+* **State versions and outputs** (`state-versions`, `state-version-outputs`, `applies/{id}/errored-state`): `/workspaces/{id}/current-state-version` and `/state-versions/{id}` feed `stacks_and_state` (`collectors.state`) with safe metadata only (`serial`, `terraform-version`, `billable-rum-count`, `resources-processed`), strictly excluding `state`, `json-state`, `json-state-outputs` and all download/upload URLs. All state output endpoints, workspace-filtered state lists and `errored-state` downloads are **`excluded`** (`sensitive_payload`).
+* **Workspace transfers** (`workspace-transfers`, 2 endpoints): `listWorkspaceTransfers` is active in the opt-in **`governance`** collector (`collectors.governance` + `collectors.workspace_transfers`, `low_org_page`, `plus`) for cross-org migration status; single-transfer lookup is **`excluded`**.
 * **Data retention policies** (`data-retention-policy` on orgs and workspaces): **`excluded`** (`tfe_only` per OpenAPI spec; structured `parent-data-retention-policy-info` is available on workspace attributes in HCP Terraform while free-text `*-desc` strings remain excluded).
 
 ## Sensitive surfaces barred from export
