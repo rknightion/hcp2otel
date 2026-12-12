@@ -69,6 +69,7 @@ type syntheticStacksServer struct {
 	stacksStatus  int
 	stacksBodyErr string
 	subFailStatus int
+	pathStatuses  map[string]int
 	pageSize      int
 
 	stacks  []jsonResource
@@ -83,12 +84,13 @@ type syntheticStacksServer struct {
 
 func newSyntheticStacksServer(orgName, orgID string) *syntheticStacksServer {
 	return &syntheticStacksServer{
-		orgName: orgName,
-		orgID:   orgID,
-		configs: make(map[string][]jsonResource),
-		groups:  make(map[string][]jsonResource),
-		runs:    make(map[string][]jsonResource),
-		steps:   make(map[string][]jsonResource),
+		orgName:      orgName,
+		orgID:        orgID,
+		pathStatuses: make(map[string]int),
+		configs:      make(map[string][]jsonResource),
+		groups:       make(map[string][]jsonResource),
+		runs:         make(map[string][]jsonResource),
+		steps:        make(map[string][]jsonResource),
 	}
 }
 
@@ -145,6 +147,14 @@ func (s *syntheticStacksServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 		items := append([]jsonResource(nil), s.stacks...)
 		s.mu.RUnlock()
 		writePaginatedJSONAPI(w, r, items, pageSize)
+		return
+	}
+
+	s.mu.RLock()
+	pathStatus := s.pathStatuses[p]
+	s.mu.RUnlock()
+	if pathStatus != 0 && pathStatus != http.StatusOK {
+		writeAPIError(w, pathStatus, http.StatusText(pathStatus), "endpoint fault")
 		return
 	}
 
@@ -896,6 +906,217 @@ func TestTransientFailurePreservesPriorHealthyGeneration(t *testing.T) {
 	}
 	assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-flaky-01", "", 1)
 	assertGaugeValue(t, rv.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeOrganization, "org-flaky-01", "", 12)
+}
+
+func TestSubResourceDenialGatesDeploymentAndStepGauges(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	t.Run("configs 200 but deployment groups 403 omits deployment and failed step gauges", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		srv := newSyntheticStacksServer("grp-denied-org", "org-grp-denied-01")
+		srv.stacks = []jsonResource{
+			{
+				ID:         "stk-1",
+				Type:       "stacks",
+				Attributes: map[string]any{"resource-count": 15},
+				Relationships: map[string]any{
+					"project": map[string]any{"data": map[string]any{"id": "prj-1", "type": "projects"}},
+				},
+			},
+		}
+		srv.configs["stk-1"] = []jsonResource{
+			{ID: "sc-1", Type: "stack-configurations", Attributes: map[string]any{"status": "completed"}},
+		}
+		srv.pathStatuses["/api/v2/stack-configurations/sc-1/stack-deployment-groups"] = http.StatusForbidden
+
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		cat := extendedCatalogue(t)
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "grp-denied-org", APIURL: ts.URL}
+		summary, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if summary.Coverage != snapshot.CoveragePartial {
+			t.Fatalf("summary.Coverage = %q, want partial", summary.Coverage)
+		}
+
+		rv := store.ReadAt(now)
+		assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-grp-denied-01", "", 1)
+		assertGaugeValue(t, rv.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeOrganization, "org-grp-denied-01", "", 15)
+		for _, omitted := range []string{
+			stacks.MetricStackDeploymentCount,
+			stacks.MetricStackDeploymentLatestAge,
+			stacks.MetricStackFailedStepCount,
+		} {
+			if hasInstrument(rv.Gauges, omitted) {
+				t.Fatalf("must not fabricate %q when deployment groups returned 403", omitted)
+			}
+		}
+	})
+
+	t.Run("configs and groups 200 but deployment runs 403 omits deployment and failed step gauges", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		srv := newSyntheticStacksServer("runs-denied-org", "org-runs-denied-01")
+		srv.stacks = []jsonResource{
+			{
+				ID:         "stk-1",
+				Type:       "stacks",
+				Attributes: map[string]any{"resource-count": 9},
+				Relationships: map[string]any{
+					"project": map[string]any{"data": map[string]any{"id": "prj-1", "type": "projects"}},
+				},
+			},
+		}
+		srv.configs["stk-1"] = []jsonResource{
+			{ID: "sc-1", Type: "stack-configurations", Attributes: map[string]any{"status": "completed"}},
+		}
+		srv.groups["sc-1"] = []jsonResource{
+			{ID: "sdg-1", Type: "stack-deployment-groups", Attributes: map[string]any{"status": "failed"}},
+		}
+		srv.pathStatuses["/api/v2/stack-deployment-groups/sdg-1/stack-deployment-runs"] = http.StatusForbidden
+
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		cat := extendedCatalogue(t)
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "runs-denied-org", APIURL: ts.URL}
+		summary, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if summary.Coverage != snapshot.CoveragePartial {
+			t.Fatalf("summary.Coverage = %q, want partial", summary.Coverage)
+		}
+
+		rv := store.ReadAt(now)
+		assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-runs-denied-01", "", 1)
+		assertGaugeValue(t, rv.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeOrganization, "org-runs-denied-01", "", 9)
+		for _, omitted := range []string{
+			stacks.MetricStackDeploymentCount,
+			stacks.MetricStackDeploymentLatestAge,
+			stacks.MetricStackFailedStepCount,
+		} {
+			if hasInstrument(rv.Gauges, omitted) {
+				t.Fatalf("must not fabricate %q when deployment runs returned 403", omitted)
+			}
+		}
+	})
+
+	t.Run("runs 200 but deployment steps 403 omits failed steps while keeping deployment metrics", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		srv := newSyntheticStacksServer("steps-denied-org", "org-steps-denied-01")
+		srv.stacks = []jsonResource{
+			{
+				ID:         "stk-ok",
+				Type:       "stacks",
+				Attributes: map[string]any{"resource-count": 10},
+				Relationships: map[string]any{
+					"project": map[string]any{"data": map[string]any{"id": "prj-ok", "type": "projects"}},
+				},
+			},
+			{
+				ID:         "stk-denied-steps",
+				Type:       "stacks",
+				Attributes: map[string]any{"resource-count": 5},
+				Relationships: map[string]any{
+					"project": map[string]any{"data": map[string]any{"id": "prj-denied", "type": "projects"}},
+				},
+			},
+		}
+		srv.configs["stk-ok"] = []jsonResource{
+			{ID: "sc-ok", Type: "stack-configurations", Attributes: map[string]any{"status": "completed"}},
+		}
+		srv.groups["sc-ok"] = []jsonResource{
+			{ID: "sdg-ok", Type: "stack-deployment-groups", Attributes: map[string]any{"status": "succeeded"}},
+		}
+		srv.runs["sdg-ok"] = []jsonResource{
+			{ID: "sdr-ok", Type: "stack-deployment-runs", Attributes: map[string]any{"status": "succeeded", "succeeded-at": "2026-12-12T11:50:00Z"}},
+		}
+		srv.steps["sdr-ok"] = []jsonResource{
+			{ID: "sds-ok", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "completed"}},
+		}
+
+		srv.configs["stk-denied-steps"] = []jsonResource{
+			{ID: "sc-denied", Type: "stack-configurations", Attributes: map[string]any{"status": "completed"}},
+		}
+		srv.groups["sc-denied"] = []jsonResource{
+			{ID: "sdg-denied", Type: "stack-deployment-groups", Attributes: map[string]any{"status": "failed"}},
+		}
+		srv.runs["sdg-denied"] = []jsonResource{
+			{ID: "sdr-denied", Type: "stack-deployment-runs", Attributes: map[string]any{"status": "failed", "failed-at": "2026-12-12T11:55:00Z"}},
+		}
+		srv.pathStatuses["/api/v2/stack-deployment-runs/sdr-denied/stack-deployment-steps"] = http.StatusForbidden
+
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		cat := extendedCatalogue(t)
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "steps-denied-org", APIURL: ts.URL}
+		summary, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if summary.Coverage != snapshot.CoveragePartial {
+			t.Fatalf("summary.Coverage = %q, want partial", summary.Coverage)
+		}
+
+		rv := store.ReadAt(now)
+		// Deployment counts and latest age are complete across both projects and org.
+		assertGaugeValueWithAttrs(t, rv.Gauges, stacks.MetricStackDeploymentCount, telemetry.ScopeOrganization, "org-steps-denied-01", "", 1,
+			telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "succeeded"},
+			telemetry.Attribute{Key: telemetry.AttrStatus, Value: "succeeded"},
+		)
+		assertGaugeValueWithAttrs(t, rv.Gauges, stacks.MetricStackDeploymentCount, telemetry.ScopeOrganization, "org-steps-denied-01", "", 1,
+			telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "failed"},
+			telemetry.Attribute{Key: telemetry.AttrStatus, Value: "failed"},
+		)
+		assertGaugeValue(t, rv.Gauges, stacks.MetricStackDeploymentLatestAge, telemetry.ScopeOrganization, "org-steps-denied-01", "", 300)
+
+		// prj-ok has readable steps -> emits failed_step.count = 0.
+		assertGaugeValue(t, rv.Gauges, stacks.MetricStackFailedStepCount, telemetry.ScopeProject, "org-steps-denied-01", "prj-ok", 0)
+
+		// Org scope and prj-denied had denied steps -> failed_step.count MUST be omitted.
+		for _, g := range rv.Gauges {
+			if g.Instrument != stacks.MetricStackFailedStepCount {
+				continue
+			}
+			if g.Scope == telemetry.ScopeOrganization {
+				t.Fatalf("must not publish org-scoped failed_step.count when a run's steps returned 403: %+v", g)
+			}
+			if g.Scope == telemetry.ScopeProject && g.ProjectID == "prj-denied" {
+				t.Fatalf("must not publish prj-denied failed_step.count when its steps returned 403: %+v", g)
+			}
+		}
+	})
 }
 
 func TestStrictExclusionOfDiagnosticsOutputsAndStateContent(t *testing.T) {

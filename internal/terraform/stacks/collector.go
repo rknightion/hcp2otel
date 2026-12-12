@@ -530,21 +530,23 @@ type projDeployKey struct {
 }
 
 type deploymentAggregation struct {
-	partial             bool
-	deploymentsReadable bool
-	projReadable        map[string]bool
-	projCounts          map[string]int
-	orgResourceSum      int
-	hasOrgResources     bool
-	projResourceSum     map[string]int
-	projHasResources    map[string]bool
-	deployCounts        map[deployKey]int
-	projDeployCounts    map[projDeployKey]int
-	totalDeployments    int
-	failedSteps         int
-	projFailedSteps     map[string]int
-	latestDeployAt      time.Time
-	projLatestDeployAt  map[string]time.Time
+	partial                 bool
+	orgDeploymentsComplete  bool
+	orgStepsComplete        bool
+	projDeploymentsComplete map[string]bool
+	projStepsComplete       map[string]bool
+	projCounts              map[string]int
+	orgResourceSum          int
+	hasOrgResources         bool
+	projResourceSum         map[string]int
+	projHasResources        map[string]bool
+	deployCounts            map[deployKey]int
+	projDeployCounts        map[projDeployKey]int
+	totalDeployments        int
+	failedSteps             int
+	projFailedSteps         map[string]int
+	latestDeployAt          time.Time
+	projLatestDeployAt      map[string]time.Time
 }
 
 func (c *Collector) collectDeploymentHealth(
@@ -553,15 +555,35 @@ func (c *Collector) collectDeploymentHealth(
 	stacksList []stackRecord,
 ) (*deploymentAggregation, error) {
 	agg := &deploymentAggregation{
-		deploymentsReadable: len(stacksList) == 0,
-		projReadable:        make(map[string]bool),
-		projCounts:          make(map[string]int),
-		projResourceSum:     make(map[string]int),
-		projHasResources:    make(map[string]bool),
-		deployCounts:        make(map[deployKey]int),
-		projDeployCounts:    make(map[projDeployKey]int),
-		projFailedSteps:     make(map[string]int),
-		projLatestDeployAt:  make(map[string]time.Time),
+		orgDeploymentsComplete:  true,
+		orgStepsComplete:        true,
+		projDeploymentsComplete: make(map[string]bool),
+		projStepsComplete:       make(map[string]bool),
+		projCounts:              make(map[string]int),
+		projResourceSum:         make(map[string]int),
+		projHasResources:        make(map[string]bool),
+		deployCounts:            make(map[deployKey]int),
+		projDeployCounts:        make(map[projDeployKey]int),
+		projFailedSteps:         make(map[string]int),
+		projLatestDeployAt:      make(map[string]time.Time),
+	}
+
+	markDeploymentUnreadable := func(projectID string) {
+		agg.partial = true
+		agg.orgDeploymentsComplete = false
+		agg.orgStepsComplete = false
+		if projectID != "" {
+			agg.projDeploymentsComplete[projectID] = false
+			agg.projStepsComplete[projectID] = false
+		}
+	}
+
+	markStepsUnreadable := func(projectID string) {
+		agg.partial = true
+		agg.orgStepsComplete = false
+		if projectID != "" {
+			agg.projStepsComplete[projectID] = false
+		}
 	}
 
 	seenConfigs := make(map[string]struct{})
@@ -572,6 +594,10 @@ func (c *Collector) collectDeploymentHealth(
 	for _, st := range stacksList {
 		if st.ProjectID != "" {
 			agg.projCounts[st.ProjectID]++
+			if _, exists := agg.projDeploymentsComplete[st.ProjectID]; !exists {
+				agg.projDeploymentsComplete[st.ProjectID] = true
+				agg.projStepsComplete[st.ProjectID] = true
+			}
 		}
 		if st.ResourceCount != nil {
 			agg.hasOrgResources = true
@@ -587,12 +613,8 @@ func (c *Collector) collectDeploymentHealth(
 			return nil, err
 		}
 		if !readable {
-			agg.partial = true
+			markDeploymentUnreadable(st.ProjectID)
 			continue
-		}
-		agg.deploymentsReadable = true
-		if st.ProjectID != "" {
-			agg.projReadable[st.ProjectID] = true
 		}
 
 		for _, cfgID := range cfgIDs {
@@ -601,7 +623,7 @@ func (c *Collector) collectDeploymentHealth(
 				return nil, err
 			}
 			if !grpReadable {
-				agg.partial = true
+				markDeploymentUnreadable(st.ProjectID)
 				continue
 			}
 
@@ -611,7 +633,7 @@ func (c *Collector) collectDeploymentHealth(
 					return nil, err
 				}
 				if !runsReadable {
-					agg.partial = true
+					markDeploymentUnreadable(st.ProjectID)
 					continue
 				}
 
@@ -638,7 +660,7 @@ func (c *Collector) collectDeploymentHealth(
 						return nil, err
 					}
 					if !stepsReadable {
-						agg.partial = true
+						markStepsUnreadable(st.ProjectID)
 						continue
 					}
 					agg.failedSteps += failedCount
@@ -930,9 +952,9 @@ func (c *Collector) buildObservations(
 		}
 	}
 
-	// 3. Deployment counts, failed steps, and latest deployment age (only when
-	// deployment sub-resources were readable).
-	if agg.deploymentsReadable {
+	// 3. Deployment counts and latest deployment age (emitted per scope only
+	// when all deployment sub-resources in that scope were readable).
+	if agg.orgDeploymentsComplete {
 		if agg.totalDeployments == 0 {
 			if err := appendValidated(telemetry.NewGauge(
 				MetricStackDeploymentCount,
@@ -967,54 +989,6 @@ func (c *Collector) buildObservations(
 					return nil, fmt.Errorf("stacks: build org deployment count: %w", err)
 				}
 			}
-
-			pdKeys := make([]projDeployKey, 0, len(agg.projDeployCounts))
-			for k := range agg.projDeployCounts {
-				pdKeys = append(pdKeys, k)
-			}
-			slices.SortFunc(pdKeys, func(a, b projDeployKey) int {
-				if c := cmp.Compare(a.projectID, b.projectID); c != 0 {
-					return c
-				}
-				if c := cmp.Compare(a.status, b.status); c != 0 {
-					return c
-				}
-				return cmp.Compare(a.outcome, b.outcome)
-			})
-			for _, k := range pdKeys {
-				if err := appendValidated(telemetry.NewGauge(
-					MetricStackDeploymentCount,
-					telemetry.ScopeProject,
-					orgID,
-					float64(agg.projDeployCounts[k]),
-					telemetry.Attribute{Key: telemetry.AttrStatus, Value: k.status},
-					telemetry.Attribute{Key: telemetry.AttrOutcome, Value: k.outcome},
-				).WithProject(k.projectID)); err != nil {
-					return nil, fmt.Errorf("stacks: build project deployment count: %w", err)
-				}
-			}
-		}
-
-		if err := appendValidated(telemetry.NewGauge(
-			MetricStackFailedStepCount,
-			telemetry.ScopeOrganization,
-			orgID,
-			float64(agg.failedSteps),
-		)); err != nil {
-			return nil, fmt.Errorf("stacks: build org failed step count: %w", err)
-		}
-		for _, projID := range sortedMapKeys(agg.projReadable) {
-			if !agg.projReadable[projID] {
-				continue
-			}
-			if err := appendValidated(telemetry.NewGauge(
-				MetricStackFailedStepCount,
-				telemetry.ScopeProject,
-				orgID,
-				float64(agg.projFailedSteps[projID]),
-			).WithProject(projID)); err != nil {
-				return nil, fmt.Errorf("stacks: build project failed step count: %w", err)
-			}
 		}
 
 		if !agg.latestDeployAt.IsZero() {
@@ -1028,20 +1002,79 @@ func (c *Collector) buildObservations(
 				return nil, fmt.Errorf("stacks: build org latest deployment age: %w", err)
 			}
 		}
-		for _, projID := range sortedMapKeys(agg.projLatestDeployAt) {
-			ts := agg.projLatestDeployAt[projID]
-			if ts.IsZero() {
-				continue
-			}
-			age := max(0.0, collectedAt.Sub(ts).Seconds())
-			if err := appendValidated(telemetry.NewGauge(
-				MetricStackDeploymentLatestAge,
-				telemetry.ScopeProject,
-				orgID,
-				age,
-			).WithProject(projID)); err != nil {
-				return nil, fmt.Errorf("stacks: build project latest deployment age: %w", err)
-			}
+	}
+
+	pdKeys := make([]projDeployKey, 0, len(agg.projDeployCounts))
+	for k := range agg.projDeployCounts {
+		if !agg.projDeploymentsComplete[k.projectID] {
+			continue
+		}
+		pdKeys = append(pdKeys, k)
+	}
+	slices.SortFunc(pdKeys, func(a, b projDeployKey) int {
+		if c := cmp.Compare(a.projectID, b.projectID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.status, b.status); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.outcome, b.outcome)
+	})
+	for _, k := range pdKeys {
+		if err := appendValidated(telemetry.NewGauge(
+			MetricStackDeploymentCount,
+			telemetry.ScopeProject,
+			orgID,
+			float64(agg.projDeployCounts[k]),
+			telemetry.Attribute{Key: telemetry.AttrStatus, Value: k.status},
+			telemetry.Attribute{Key: telemetry.AttrOutcome, Value: k.outcome},
+		).WithProject(k.projectID)); err != nil {
+			return nil, fmt.Errorf("stacks: build project deployment count: %w", err)
+		}
+	}
+
+	for _, projID := range sortedMapKeys(agg.projLatestDeployAt) {
+		if !agg.projDeploymentsComplete[projID] {
+			continue
+		}
+		ts := agg.projLatestDeployAt[projID]
+		if ts.IsZero() {
+			continue
+		}
+		age := max(0.0, collectedAt.Sub(ts).Seconds())
+		if err := appendValidated(telemetry.NewGauge(
+			MetricStackDeploymentLatestAge,
+			telemetry.ScopeProject,
+			orgID,
+			age,
+		).WithProject(projID)); err != nil {
+			return nil, fmt.Errorf("stacks: build project latest deployment age: %w", err)
+		}
+	}
+
+	// 4. Failed deployment step counts (emitted per scope only when all
+	// deployment sub-resources and step lists in that scope were readable).
+	if agg.orgStepsComplete {
+		if err := appendValidated(telemetry.NewGauge(
+			MetricStackFailedStepCount,
+			telemetry.ScopeOrganization,
+			orgID,
+			float64(agg.failedSteps),
+		)); err != nil {
+			return nil, fmt.Errorf("stacks: build org failed step count: %w", err)
+		}
+	}
+	for _, projID := range sortedMapKeys(agg.projStepsComplete) {
+		if !agg.projStepsComplete[projID] {
+			continue
+		}
+		if err := appendValidated(telemetry.NewGauge(
+			MetricStackFailedStepCount,
+			telemetry.ScopeProject,
+			orgID,
+			float64(agg.projFailedSteps[projID]),
+		).WithProject(projID)); err != nil {
+			return nil, fmt.Errorf("stacks: build project failed step count: %w", err)
 		}
 	}
 
