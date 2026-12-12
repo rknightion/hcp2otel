@@ -1624,3 +1624,217 @@ func TestMaxTrackedRunsBoundEnforcedAcrossWorkspaces(t *testing.T) {
 		t.Fatalf("expected oldest workspaces evicted deterministically leaving %v, got %v", wantIDs, gotIDs)
 	}
 }
+
+func TestProjectMoveRefreshesCoverageAndMonetaryTotals(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	srv := newMockCostServer()
+	srv.setEstimate("ce-move", map[string]any{
+		"status":                    "finished",
+		"resources-count":           2,
+		"matched-resources-count":   2,
+		"unmatched-resources-count": 0,
+		"prior-monthly-cost":        "50.00",
+		"proposed-monthly-cost":     "90.00",
+		"delta-monthly-cost":        "40.00",
+		"currency":                  "USD",
+	})
+	ts := srv.start(t)
+	host := mustURLHost(t, ts.URL)
+	client := newTestClient(t, ts.URL, "example", clk)
+
+	invP1 := buildTestInventory(t, "example", "org-1", host, map[string]string{
+		"ws-w": "prj-1",
+	}, 100)
+	invP1.CollectedAt = now
+	inv := newStaticInventoryProvider(invP1)
+
+	collector, err := cost.NewCollector(cost.Config{
+		Writer:                 store,
+		Inventory:              inv,
+		Catalogue:              cat,
+		InventoryMaxAge:        5 * time.Minute,
+		FinancialDetailEnabled: true,
+		Clock:                  clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	orgCfg := config.OrganizationConfig{Name: "example", ID: "org-1"}
+	collector.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-w", OrganizationID: "org-1", WorkspaceID: "ws-w", ProjectID: "prj-1", Status: "applied", CostEstimateID: "ce-move"}},
+	})
+	if _, err := collector.CollectAt(context.Background(), orgCfg, client, now, time.Minute); err != nil {
+		t.Fatalf("CollectAt 1: %v", err)
+	}
+
+	view1 := store.ReadAt(now)
+	projDeltas1 := findObservations(view1.Gauges, telemetry.MetricCostDelta, telemetry.ScopeProject)
+	if len(projDeltas1) != 1 || projDeltas1[0].ProjectID != "prj-1" || projDeltas1[0].Value != 40.0 {
+		t.Fatalf("expected prj-1 delta 40.0 before move, got %+v", projDeltas1)
+	}
+
+	// Move ws-w from prj-1 to prj-2 in fresh inventory snapshot.
+	invP2 := buildTestInventory(t, "example", "org-1", host, map[string]string{
+		"ws-w": "prj-2",
+	}, 100)
+	invP2.CollectedAt = now.Add(time.Minute)
+	inv.mu.Lock()
+	inv.snaps["example"] = invP2
+	inv.mu.Unlock()
+
+	res2, err := collector.CollectAt(context.Background(), orgCfg, client, now.Add(time.Minute), time.Minute)
+	if err != nil {
+		t.Fatalf("CollectAt 2: %v", err)
+	}
+	if len(res2.Records) != 1 || res2.Records[0].ProjectID != "prj-2" {
+		t.Fatalf("expected updated record ProjectID prj-2, got %+v", res2.Records)
+	}
+
+	view2 := store.ReadAt(now.Add(time.Minute))
+	projCounts2 := findObservations(view2.Gauges, cost.MetricCostEstimateCount, telemetry.ScopeProject)
+	if len(projCounts2) != 1 || projCounts2[0].ProjectID != "prj-2" || projCounts2[0].Value != 1 {
+		t.Fatalf("expected coverage count attributed to prj-2 after move, got %+v", projCounts2)
+	}
+	projDeltas2 := findObservations(view2.Gauges, telemetry.MetricCostDelta, telemetry.ScopeProject)
+	if len(projDeltas2) != 1 || projDeltas2[0].ProjectID != "prj-2" || projDeltas2[0].Value != 40.0 {
+		t.Fatalf("expected monetary delta attributed to prj-2 after move, got %+v", projDeltas2)
+	}
+}
+
+func TestRetainedRunEstimateSurvivesCacheEvictionAcrossRestart(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	cat := extendedCatalogue(t)
+
+	srv := newMockCostServer()
+	srv.setEstimate("ce-quiet", map[string]any{
+		"status":                    "finished",
+		"resources-count":           4,
+		"matched-resources-count":   4,
+		"unmatched-resources-count": 0,
+		"prior-monthly-cost":        "100.00",
+		"proposed-monthly-cost":     "188.00",
+		"delta-monthly-cost":        "88.00",
+		"currency":                  "USD",
+	})
+	for i := 1; i <= 5; i++ {
+		srv.setEstimate(fmt.Sprintf("ce-noisy-%d", i), map[string]any{
+			"status":                    "finished",
+			"resources-count":           1,
+			"matched-resources-count":   1,
+			"unmatched-resources-count": 0,
+			"prior-monthly-cost":        "10.00",
+			"proposed-monthly-cost":     "20.00",
+			"delta-monthly-cost":        "10.00",
+			"currency":                  "USD",
+		})
+	}
+	ts := srv.start(t)
+	client := newTestClient(t, ts.URL, "example", clk)
+	orgCfg := config.OrganizationConfig{Name: "example", ID: "org-1", APIURL: ts.URL}
+
+	cpDir := t.TempDir()
+	cp1, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("checkpoint.Open 1: %v", err)
+	}
+	store1, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore 1: %v", err)
+	}
+	c1, err := cost.NewCollector(cost.Config{
+		Writer:                 store1,
+		Checkpoints:            cp1,
+		Catalogue:              cat,
+		MaxTrackedRunsPerOrg:   10,
+		FinancialDetailEnabled: true,
+		Clock:                  clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector 1: %v", err)
+	}
+	// Force bounded cache eviction of ce-quiet after subsequent distinct estimates are fetched.
+	c1.SetMaxDedupEntriesForTest(3)
+
+	// 1. Collect quiet workspace estimate first.
+	c1.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, ObservedAt: now, Run: runs.RunRecord{ID: "run-quiet", OrganizationID: "org-1", WorkspaceID: "ws-quiet", ProjectID: "prj-1", CreatedAt: now, Status: "applied", CostEstimateID: "ce-quiet"}},
+	})
+	if _, err := c1.CollectAt(context.Background(), orgCfg, client, now, time.Minute); err != nil {
+		t.Fatalf("CollectAt quiet: %v", err)
+	}
+
+	// 2. Fetch 5 distinct estimates on ws-noisy so ce-quiet is evicted from estimatesByID.
+	for i := 1; i <= 5; i++ {
+		tAt := now.Add(time.Duration(i) * time.Minute)
+		c1.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+			{Kind: runs.ChangeCompleted, ObservedAt: tAt, Run: runs.RunRecord{ID: fmt.Sprintf("run-noisy-%d", i), OrganizationID: "org-1", WorkspaceID: "ws-noisy", ProjectID: "prj-1", CreatedAt: tAt, Status: "applied", CostEstimateID: fmt.Sprintf("ce-noisy-%d", i)}},
+		})
+		if _, err := c1.CollectAt(context.Background(), orgCfg, client, tAt, time.Minute); err != nil {
+			t.Fatalf("CollectAt noisy %d: %v", i, err)
+		}
+	}
+	if err := cp1.Close(); err != nil {
+		t.Fatalf("cp1.Close: %v", err)
+	}
+
+	// 3. Restart fresh collector with zero run notifications; ce-quiet must retain its 88.00 USD + resource counts!
+	cp2, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("checkpoint.Open 2: %v", err)
+	}
+	defer cp2.Close()
+	store2, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore 2: %v", err)
+	}
+	c2, err := cost.NewCollector(cost.Config{
+		Writer:                 store2,
+		Checkpoints:            cp2,
+		Catalogue:              cat,
+		MaxTrackedRunsPerOrg:   10,
+		FinancialDetailEnabled: true,
+		Clock:                  clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector 2: %v", err)
+	}
+	c2.SetMaxDedupEntriesForTest(3)
+
+	res2, err := c2.CollectAt(context.Background(), orgCfg, client, now.Add(10*time.Minute), time.Minute)
+	if err != nil {
+		t.Fatalf("CollectAt after restart: %v", err)
+	}
+
+	var quietRec *cost.RunEstimateRecord
+	for i := range res2.Records {
+		if res2.Records[i].RunID == "run-quiet" {
+			quietRec = &res2.Records[i]
+			break
+		}
+	}
+	if quietRec == nil {
+		t.Fatalf("run-quiet missing after restart: %+v", res2.Records)
+	}
+	if quietRec.DeltaMonthlyCost == nil || *quietRec.DeltaMonthlyCost != 88.0 {
+		t.Fatalf("run-quiet delta lost after cache eviction+restart: %+v", quietRec)
+	}
+	if quietRec.ResourcesCount == nil || *quietRec.ResourcesCount != 4 || quietRec.MatchedResourcesCount == nil || *quietRec.MatchedResourcesCount != 4 {
+		t.Fatalf("run-quiet resource counts lost after cache eviction+restart: %+v", quietRec)
+	}
+
+	view2 := store2.ReadAt(now.Add(10 * time.Minute))
+	// Total org delta = 88.0 (ws-quiet) + 10.0 (ws-noisy latest) = 98.0 USD.
+	orgDeltas2 := findObservations(view2.Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization)
+	if len(orgDeltas2) != 1 || orgDeltas2[0].Value != 98.0 {
+		t.Fatalf("expected org delta 98.0 USD after restart, got %+v", orgDeltas2)
+	}
+}

@@ -460,7 +460,7 @@ func (c *Collector) CollectAt(
 	st.opMu.Lock()
 	defer st.opMu.Unlock()
 
-	rc := c.resolveOrgContext(org, client, st)
+	rc := c.resolveOrgContext(org, client, st, collectedAt)
 	partKey := c.partitionKey(rc.host, rc.orgID)
 	streamKey := StreamKey(rc.host, rc.orgID)
 
@@ -950,6 +950,7 @@ type resolvedOrgContext struct {
 	host               string
 	orgID              string
 	hasInventory       bool
+	hasFreshInventory  bool
 	inventory          inventory.OrgInventory
 	projectByWorkspace map[string]string
 }
@@ -958,6 +959,7 @@ func (c *Collector) resolveOrgContext(
 	org config.OrganizationConfig,
 	client *transport.Client,
 	st *orgRuntimeState,
+	collectedAt time.Time,
 ) resolvedOrgContext {
 	host := extractHost(client.Origin(), org.EffectiveAPIURL())
 	inv, hasInv := c.lookupInventory(org)
@@ -987,10 +989,16 @@ func (c *Collector) resolveOrgContext(
 		}
 	}
 
+	hasFreshInv := hasInv &&
+		inv.OrganizationID == orgID &&
+		!inv.CollectedAt.IsZero() &&
+		collectedAt.Sub(inv.CollectedAt) <= c.inventoryMaxAge
+
 	return resolvedOrgContext{
 		host:               host,
 		orgID:              orgID,
 		hasInventory:       hasInv,
+		hasFreshInventory:  hasFreshInv,
 		inventory:          inv,
 		projectByWorkspace: projByWS,
 	}
@@ -1033,8 +1041,11 @@ func (c *Collector) snapshotRecords(
 	for _, id := range ids {
 		tr := st.trackedRuns[id]
 		projID := tr.ProjectID
-		if projID == "" && tr.WorkspaceID != "" && rc.projectByWorkspace != nil {
-			projID = rc.projectByWorkspace[tr.WorkspaceID]
+		if tr.WorkspaceID != "" && rc.projectByWorkspace != nil {
+			if invProj := rc.projectByWorkspace[tr.WorkspaceID]; invProj != "" && (rc.hasFreshInventory || projID == "") {
+				projID = invProj
+				tr.ProjectID = invProj
+			}
 		}
 		status := tr.Status
 		if !status.IsValid() {
@@ -1641,11 +1652,9 @@ func (c *Collector) ensureRestoredLocked(st *orgRuntimeState, key checkpoint.Str
 			st.terminalEstimates[ceID] = true
 		}
 	}
+	restoredEstimates := make(map[string]parsedCostEstimate, len(snap.Estimates))
 	for _, pe := range snap.Estimates {
 		if pe.ID == "" {
-			continue
-		}
-		if _, exists := st.estimatesByID[pe.ID]; exists {
 			continue
 		}
 		est := parsedCostEstimate{
@@ -1676,7 +1685,10 @@ func (c *Collector) ensureRestoredLocked(st *orgRuntimeState, key checkpoint.Str
 				}
 			}
 		}
-		c.storeEstimateLocked(st, est)
+		restoredEstimates[est.ID] = est
+		if _, exists := st.estimatesByID[pe.ID]; !exists {
+			c.storeEstimateLocked(st, est)
+		}
 		if est.Terminal {
 			st.terminalEstimates[est.ID] = true
 		}
@@ -1710,9 +1722,33 @@ func (c *Collector) ensureRestoredLocked(st *orgRuntimeState, key checkpoint.Str
 			ObservedAt:     ptr.ObservedAt,
 		}
 		if ptr.HasEstimate && ptr.CostEstimateID != "" {
-			if est, found := st.estimatesByID[ptr.CostEstimateID]; found {
+			if est, found := restoredEstimates[ptr.CostEstimateID]; found {
 				tr.Estimate = est.clone()
 				tr.HasEstimate = true
+			} else if est, found := st.estimatesByID[ptr.CostEstimateID]; found {
+				tr.Estimate = est.clone()
+				tr.HasEstimate = true
+			}
+		}
+		// If a retained run references a CostEstimateID whose estimate payload is
+		// missing (or was persisted without currency/amounts while financial detail
+		// was off and financial detail is now enabled), enqueue it for re-fetch.
+		needsReconstruct := tr.CostEstimateID != "" &&
+			(!tr.HasEstimate || (c.financialDetailEnabled && tr.Estimate.Status == StatusComplete && tr.Estimate.Currency == "" && tr.Estimate.DeltaRat == nil))
+		if needsReconstruct {
+			delete(st.terminalEstimates, tr.CostEstimateID)
+			k := dedupKey{CostEstimateID: tr.CostEstimateID, RunStatus: tr.RunStatus}
+			delete(st.fetchedKeys, k)
+			if !st.queuedKeys[k] {
+				st.pendingQueue = append(st.pendingQueue, pendingFetch{
+					RunID:          tr.RunID,
+					CostEstimateID: tr.CostEstimateID,
+					RunStatus:      tr.RunStatus,
+					WorkspaceID:    tr.WorkspaceID,
+					ProjectID:      tr.ProjectID,
+					QueuedAt:       tr.ObservedAt,
+				})
+				st.queuedKeys[k] = true
 			}
 		}
 		st.trackedRuns[ptr.RunID] = tr
@@ -1730,6 +1766,28 @@ func (c *Collector) persistOrgState(st *orgRuntimeState, key checkpoint.StreamKe
 	return c.persistOrgStateLocked(st, key, now)
 }
 
+func (c *Collector) toPersistedEstimate(est parsedCostEstimate) persistedCostEstimate {
+	pe := persistedCostEstimate{
+		ID:                      est.ID,
+		RawStatus:               est.RawStatus,
+		Terminal:                est.Terminal,
+		Status:                  est.Status,
+		ResourcesCount:          cloneIntPtr(est.ResourcesCount),
+		MatchedResourcesCount:   cloneIntPtr(est.MatchedResourcesCount),
+		UnmatchedResourcesCount: cloneIntPtr(est.UnmatchedResourcesCount),
+		FetchedAt:               est.FetchedAt,
+	}
+	// Never persist monetary amounts or currency into checkpoint.Store
+	// when FinancialDetailEnabled is false.
+	if c.financialDetailEnabled && est.Currency != "" && est.Currency != telemetry.ValueUnknown && est.DeltaRaw != "" {
+		pe.Currency = est.Currency
+		pe.DeltaMonthlyCost = est.DeltaRaw
+		pe.PriorMonthlyCost = est.PriorRaw
+		pe.ProposedMonthlyCost = est.ProposedRaw
+	}
+	return pe
+}
+
 func (c *Collector) persistOrgStateLocked(st *orgRuntimeState, key checkpoint.StreamKey, now time.Time) error {
 	if c.checkpoints == nil {
 		return nil
@@ -1741,13 +1799,11 @@ func (c *Collector) persistOrgStateLocked(st *orgRuntimeState, key checkpoint.St
 		PendingQueue:  slices.Clone(st.pendingQueue),
 		FetchedKeys:   slices.Clone(st.fetchedOrder),
 	}
-	if len(st.terminalEstimates) > 0 {
-		snap.TerminalEstimates = make([]string, 0, len(st.terminalEstimates))
-		for id := range st.terminalEstimates {
-			snap.TerminalEstimates = append(snap.TerminalEstimates, id)
-		}
-		slices.Sort(snap.TerminalEstimates)
+	terminalSet := make(map[string]bool, len(st.terminalEstimates))
+	for id := range st.terminalEstimates {
+		terminalSet[id] = true
 	}
+	persistedEstIDs := make(map[string]bool, len(st.estimateOrder))
 	if len(st.estimateOrder) > 0 {
 		snap.Estimates = make([]persistedCostEstimate, 0, len(st.estimateOrder))
 		for _, id := range st.estimateOrder {
@@ -1755,25 +1811,8 @@ func (c *Collector) persistOrgStateLocked(st *orgRuntimeState, key checkpoint.St
 			if !ok {
 				continue
 			}
-			pe := persistedCostEstimate{
-				ID:                      est.ID,
-				RawStatus:               est.RawStatus,
-				Terminal:                est.Terminal,
-				Status:                  est.Status,
-				ResourcesCount:          cloneIntPtr(est.ResourcesCount),
-				MatchedResourcesCount:   cloneIntPtr(est.MatchedResourcesCount),
-				UnmatchedResourcesCount: cloneIntPtr(est.UnmatchedResourcesCount),
-				FetchedAt:               est.FetchedAt,
-			}
-			// Never persist monetary amounts or currency into checkpoint.Store
-			// when FinancialDetailEnabled is false.
-			if c.financialDetailEnabled && est.Currency != "" && est.Currency != telemetry.ValueUnknown && est.DeltaRaw != "" {
-				pe.Currency = est.Currency
-				pe.DeltaMonthlyCost = est.DeltaRaw
-				pe.PriorMonthlyCost = est.PriorRaw
-				pe.ProposedMonthlyCost = est.ProposedRaw
-			}
-			snap.Estimates = append(snap.Estimates, pe)
+			snap.Estimates = append(snap.Estimates, c.toPersistedEstimate(est))
+			persistedEstIDs[est.ID] = true
 		}
 	}
 	if len(st.trackedRuns) > 0 {
@@ -1785,6 +1824,17 @@ func (c *Collector) persistOrgStateLocked(st *orgRuntimeState, key checkpoint.St
 		snap.TrackedRuns = make([]persistedTrackedRun, 0, len(ids))
 		for _, id := range ids {
 			tr := st.trackedRuns[id]
+			// Always persist estimates referenced by retained runs even if they
+			// were evicted from the bounded general estimatesByID cache.
+			if tr.HasEstimate && tr.Estimate.ID != "" {
+				if !persistedEstIDs[tr.Estimate.ID] {
+					snap.Estimates = append(snap.Estimates, c.toPersistedEstimate(tr.Estimate))
+					persistedEstIDs[tr.Estimate.ID] = true
+				}
+				if tr.Estimate.Terminal {
+					terminalSet[tr.Estimate.ID] = true
+				}
+			}
 			snap.TrackedRuns = append(snap.TrackedRuns, persistedTrackedRun{
 				RunID:          tr.RunID,
 				CostEstimateID: tr.CostEstimateID,
@@ -1800,6 +1850,13 @@ func (c *Collector) persistOrgStateLocked(st *orgRuntimeState, key checkpoint.St
 				ObservedAt:     tr.ObservedAt,
 			})
 		}
+	}
+	if len(terminalSet) > 0 {
+		snap.TerminalEstimates = make([]string, 0, len(terminalSet))
+		for id := range terminalSet {
+			snap.TerminalEstimates = append(snap.TerminalEstimates, id)
+		}
+		slices.Sort(snap.TerminalEstimates)
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
