@@ -1,0 +1,188 @@
+package inventory
+
+import (
+	"maps"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/snapshot"
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+)
+
+// Provider exposes the latest immutable inventory snapshot per organization
+// to downstream collectors without performing upstream HTTP calls.
+type Provider interface {
+	Snapshot(orgName string) (OrgInventory, bool)
+}
+
+// OrgInventory is an immutable point-in-time snapshot of an organization's
+// resolved identity, capabilities, visible projects, visible workspaces, and
+// workspace cardinality admission.
+type OrgInventory struct {
+	OrganizationName  string
+	OrganizationID    string
+	Host              string
+	CollectedAt       time.Time
+	ExplorerAvailable bool
+	Projects          map[string]ProjectRecord
+	Workspaces        map[string]WorkspaceRecord
+	Admission         telemetry.AdmissionResult
+	Capabilities      map[string]bool
+}
+
+// Clone returns a deep copy of o so callers cannot mutate shared snapshot state.
+func (o OrgInventory) Clone() OrgInventory {
+	out := o
+	if o.Projects != nil {
+		out.Projects = maps.Clone(o.Projects)
+	}
+	if o.Workspaces != nil {
+		out.Workspaces = make(map[string]WorkspaceRecord, len(o.Workspaces))
+		for id, ws := range o.Workspaces {
+			out.Workspaces[id] = ws.Clone()
+		}
+	}
+	if o.Capabilities != nil {
+		out.Capabilities = maps.Clone(o.Capabilities)
+	}
+	return out
+}
+
+// ProjectRecord describes a visible HCP Terraform project joined by immutable ID.
+// Name is retained strictly for safe internal joins and must never be emitted as
+// a metric label.
+type ProjectRecord struct {
+	ID   string
+	Name string
+}
+
+// WorkspaceRecord describes a visible HCP Terraform workspace joined across
+// Explorer and workspace metadata by immutable workspace ID.
+type WorkspaceRecord struct {
+	ID                 string
+	ProjectID          string
+	ExecutionMode      string
+	Locked             bool
+	TerraformVersion   string
+	ResourceCount      *int
+	CurrentRunID       string
+	CurrentRunStatus   string
+	AssessmentsEnabled bool
+	AgentPoolID        string
+	AutoApply          bool
+	Drifted            *bool
+	AllChecksSucceeded *bool
+	UpdatedAt          time.Time
+}
+
+// Clone returns a deep copy of w with pointer fields copied independently.
+func (w WorkspaceRecord) Clone() WorkspaceRecord {
+	out := w
+	if w.ResourceCount != nil {
+		v := *w.ResourceCount
+		out.ResourceCount = &v
+	}
+	if w.Drifted != nil {
+		v := *w.Drifted
+		out.Drifted = &v
+	}
+	if w.AllChecksSucceeded != nil {
+		v := *w.AllChecksSucceeded
+		out.AllChecksSucceeded = &v
+	}
+	return out
+}
+
+// Config configures an inventory Collector.
+type Config struct {
+	// Writer receives published inventory gauge partitions and failure coverage.
+	Writer snapshot.Writer
+	// Catalogue validates emitted telemetry observations (defaults to telemetry.DefaultCatalogue()).
+	Catalogue *telemetry.Catalogue
+	// Admitter optionally supplies a pre-configured workspace EntityAdmitter.
+	// When nil, WorkspaceLimit (or telemetry.DefaultWorkspaceLimit) is used.
+	Admitter *telemetry.EntityAdmitter
+	// WorkspaceLimit caps admitted workspace-scoped series per organization when Admitter is nil.
+	WorkspaceLimit *int
+	// Interval is the target polling interval recorded on snapshot partitions (defaults to 5m).
+	Interval time.Duration
+	// CapabilityRecheckInterval controls how long Explorer remains suspended after a 403/404 (defaults to 1h).
+	CapabilityRecheckInterval time.Duration
+	// PageSize optionally sets page[size] (1..100) on paginated list and Explorer queries.
+	// Zero lets the upstream server or fixture default apply.
+	PageSize int
+	// Clock supplies current UTC time when Collect is called directly (defaults to time.Now).
+	Clock func() time.Time
+}
+
+// JobOption customizes the scheduler.Job returned by Collector.Job.
+type JobOption func(*jobOptions)
+
+type jobOptions struct {
+	interval                  time.Duration
+	timeout                   time.Duration
+	maxJitter                 time.Duration
+	capabilityRecheckInterval time.Duration
+}
+
+// WithJobInterval overrides the polling interval for the inventory job.
+func WithJobInterval(d time.Duration) JobOption {
+	return func(o *jobOptions) {
+		if d > 0 {
+			o.interval = d
+		}
+	}
+}
+
+// WithJobTimeout configures a per-run timeout on the scheduled job.
+func WithJobTimeout(d time.Duration) JobOption {
+	return func(o *jobOptions) {
+		if d > 0 {
+			o.timeout = d
+		}
+	}
+}
+
+// WithJobMaxJitter overrides initial startup jitter on the scheduled job
+// (pass scheduler.NoJitter to start immediately).
+func WithJobMaxJitter(d time.Duration) JobOption {
+	return func(o *jobOptions) {
+		o.maxJitter = d
+	}
+}
+
+// WithJobCapabilityRecheckInterval overrides the denied-read suspension interval.
+func WithJobCapabilityRecheckInterval(d time.Duration) JobOption {
+	return func(o *jobOptions) {
+		if d > 0 {
+			o.capabilityRecheckInterval = d
+		}
+	}
+}
+
+// CollectOption customizes a single Collect or CollectAt invocation.
+type CollectOption func(*collectOptions)
+
+type collectOptions struct {
+	capabilityRecheckInterval time.Duration
+	runTimeout                time.Duration
+	startedAt                 time.Time
+	clock                     func() time.Time
+}
+
+// WithCollectCapabilityRecheckInterval overrides the Explorer denied-read
+// suspension interval for this collection run.
+func WithCollectCapabilityRecheckInterval(d time.Duration) CollectOption {
+	return func(o *collectOptions) {
+		if d > 0 {
+			o.capabilityRecheckInterval = d
+		}
+	}
+}
+
+func withRunTimeout(startedAt time.Time, timeout time.Duration, clock func() time.Time) CollectOption {
+	return func(o *collectOptions) {
+		o.startedAt = startedAt
+		o.runTimeout = timeout
+		o.clock = clock
+	}
+}

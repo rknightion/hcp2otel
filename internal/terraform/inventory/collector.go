@@ -1,0 +1,952 @@
+package inventory
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/scheduler"
+	"github.com/rknightion/hcp2otel/internal/snapshot"
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/transport"
+)
+
+const (
+	productName   = "terraform"
+	collectorName = "inventory"
+)
+
+var _ Provider = (*Collector)(nil)
+
+type orgRuntimeState struct {
+	resolvedOrgID       string
+	explorerDeniedUntil time.Time
+}
+
+// Collector polls organization metadata, capabilities, projects, Explorer rows,
+// and workspaces, publishing workspace and resource gauge rollups to a
+// snapshot.Writer while maintaining immutable OrgInventory snapshots for
+// downstream collectors.
+type Collector struct {
+	writer                    snapshot.Writer
+	catalogue                 *telemetry.Catalogue
+	admitter                  *telemetry.EntityAdmitter
+	execModeSpec              telemetry.DimensionSpec
+	interval                  time.Duration
+	capabilityRecheckInterval time.Duration
+	pageSize                  int
+	clock                     func() time.Time
+
+	mu        sync.RWMutex
+	snapshots map[string]OrgInventory
+	aliases   map[string]string
+	orgState  map[string]*orgRuntimeState
+}
+
+// NewCollector constructs a validated inventory Collector.
+func NewCollector(cfg Config) (*Collector, error) {
+	if cfg.Writer == nil {
+		return nil, fmt.Errorf("inventory: snapshot writer must not be nil")
+	}
+	cat := cfg.Catalogue
+	if cat == nil {
+		cat = telemetry.DefaultCatalogue()
+	}
+	execModeSpec, err := lookupDimensionSpec(cat, telemetry.MetricWorkspaceCount, telemetry.AttrExecutionMode)
+	if err != nil {
+		return nil, err
+	}
+
+	admitter := cfg.Admitter
+	if admitter == nil {
+		limit := telemetry.DefaultWorkspaceLimit
+		if cfg.WorkspaceLimit != nil {
+			limit = *cfg.WorkspaceLimit
+		}
+		admitter, err = telemetry.NewEntityAdmitter(limit)
+		if err != nil {
+			return nil, fmt.Errorf("inventory: workspace admitter: %w", err)
+		}
+	}
+
+	interval := cfg.Interval
+	if interval <= 0 {
+		interval = config.DefaultInventoryInterval
+	}
+	recheck := cfg.CapabilityRecheckInterval
+	if recheck <= 0 {
+		recheck = scheduler.DefaultCapabilityRecheckInterval
+	}
+	if cfg.PageSize < 0 || cfg.PageSize > 100 {
+		return nil, fmt.Errorf("inventory: page size must be between 0 and 100, got %d", cfg.PageSize)
+	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = time.Now
+	}
+
+	return &Collector{
+		writer:                    cfg.Writer,
+		catalogue:                 cat,
+		admitter:                  admitter,
+		execModeSpec:              execModeSpec,
+		interval:                  interval,
+		capabilityRecheckInterval: recheck,
+		pageSize:                  cfg.PageSize,
+		clock:                     clk,
+		snapshots:                 make(map[string]OrgInventory),
+		aliases:                   make(map[string]string),
+		orgState:                  make(map[string]*orgRuntimeState),
+	}, nil
+}
+
+func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
+	inst, ok := cat.Lookup(instrument)
+	if !ok {
+		return telemetry.DimensionSpec{}, fmt.Errorf("inventory: instrument %q missing from catalogue", instrument)
+	}
+	for _, d := range inst.Dimensions {
+		if d.Key == key {
+			return d, nil
+		}
+	}
+	return telemetry.DimensionSpec{}, fmt.Errorf("inventory: dimension %q missing from instrument %q", key, instrument)
+}
+
+// Snapshot returns a deep copy of the latest immutable OrgInventory for orgName.
+// It matches either OrganizationConfig.EffectiveName() or OrganizationConfig.Name.
+func (c *Collector) Snapshot(orgName string) (OrgInventory, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if snap, ok := c.snapshots[orgName]; ok {
+		return snap.Clone(), true
+	}
+	if effective, ok := c.aliases[orgName]; ok {
+		if snap, ok := c.snapshots[effective]; ok {
+			return snap.Clone(), true
+		}
+	}
+	return OrgInventory{}, false
+}
+
+// Collect performs a complete inventory scan for org using the collector's
+// configured clock and interval.
+func (c *Collector) Collect(ctx context.Context, org config.OrganizationConfig, client *transport.Client, opts ...CollectOption) (OrgInventory, error) {
+	return c.CollectAt(ctx, org, client, c.clock().UTC(), c.interval, opts...)
+}
+
+// CollectAt performs a complete inventory scan for org at collectedAt using the
+// supplied polling interval for snapshot freshness tracking.
+func (c *Collector) CollectAt(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+	collectedAt time.Time,
+	interval time.Duration,
+	opts ...CollectOption,
+) (OrgInventory, error) {
+	if client == nil {
+		return OrgInventory{}, fmt.Errorf("inventory: transport client must not be nil")
+	}
+	if org.Name == "" {
+		return OrgInventory{}, fmt.Errorf("inventory: organization name must not be empty")
+	}
+	if collectedAt.IsZero() {
+		collectedAt = c.clock().UTC()
+	} else {
+		collectedAt = collectedAt.UTC()
+	}
+	if interval <= 0 {
+		interval = c.interval
+	}
+
+	co := collectOptions{
+		capabilityRecheckInterval: c.capabilityRecheckInterval,
+		clock:                     c.clock,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&co)
+		}
+	}
+	if co.capabilityRecheckInterval <= 0 {
+		co.capabilityRecheckInterval = c.capabilityRecheckInterval
+	}
+	if co.clock == nil {
+		co.clock = c.clock
+	}
+
+	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	effectiveName := org.EffectiveName()
+
+	orgID, capabilities, err := c.fetchOrganization(ctx, org, client)
+	if err != nil {
+		fallbackKey := c.failurePartitionKey(effectiveName, host, org)
+		c.recordFailure(ctx, fallbackKey, interval, collectedAt, co, err)
+		return OrgInventory{}, err
+	}
+
+	partKey := snapshot.PartitionKey{
+		Product:        productName,
+		Host:           host,
+		OrganizationID: orgID,
+		Collector:      collectorName,
+		Scope:          telemetry.ScopeOrganization,
+	}
+
+	projects, projectsDenied, err := c.fetchProjects(ctx, org.Name, client)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
+		return OrgInventory{}, err
+	}
+	capabilities["projects"] = !projectsDenied
+
+	explorerRows, explorerAvailable, err := c.fetchExplorer(ctx, effectiveName, org.Name, collectedAt, co.capabilityRecheckInterval, client)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
+		return OrgInventory{}, err
+	}
+	capabilities["explorer"] = explorerAvailable
+
+	wsRecords, lockStates, err := c.fetchAndMergeWorkspaces(ctx, org.Name, client, explorerRows)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
+		return OrgInventory{}, err
+	}
+
+	wsIDs := make([]string, 0, len(wsRecords))
+	for id := range wsRecords {
+		wsIDs = append(wsIDs, id)
+	}
+	slices.Sort(wsIDs)
+
+	admission, err := c.admitter.Admit(orgID, wsIDs)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
+		return OrgInventory{}, fmt.Errorf("inventory: admit workspaces for %q: %w", effectiveName, err)
+	}
+
+	observations, err := c.buildObservations(orgID, wsIDs, wsRecords, lockStates, admission, collectedAt)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
+		return OrgInventory{}, err
+	}
+
+	coverage := snapshot.CoverageHealthy
+	if projectsDenied {
+		coverage = snapshot.CoveragePartial
+	}
+
+	if err := c.writer.Publish(snapshot.PartitionUpdate{
+		Key:          partKey,
+		Observations: observations,
+		Coverage:     coverage,
+		CollectedAt:  collectedAt,
+		Interval:     interval,
+		Complete:     true,
+	}); err != nil {
+		return OrgInventory{}, fmt.Errorf("inventory: publish snapshot for %q: %w", effectiveName, err)
+	}
+
+	// If an earlier attempt failed before the immutable OrganizationID was known,
+	// retire the temporary fallback partition once the canonical partition publishes.
+	if org.ID == "" && effectiveName != orgID {
+		c.writer.RemovePartition(snapshot.PartitionKey{
+			Product:        productName,
+			Host:           host,
+			OrganizationID: effectiveName,
+			Collector:      collectorName,
+			Scope:          telemetry.ScopeOrganization,
+		})
+	}
+
+	inv := OrgInventory{
+		OrganizationName:  org.Name,
+		OrganizationID:    orgID,
+		Host:              host,
+		CollectedAt:       collectedAt,
+		ExplorerAvailable: explorerAvailable,
+		Projects:          projects,
+		Workspaces:        wsRecords,
+		Admission:         admission,
+		Capabilities:      capabilities,
+	}
+
+	c.mu.Lock()
+	st := c.ensureOrgStateLocked(effectiveName)
+	st.resolvedOrgID = orgID
+	c.snapshots[effectiveName] = inv
+	if org.Name != effectiveName {
+		c.aliases[org.Name] = effectiveName
+	}
+	c.mu.Unlock()
+
+	return inv.Clone(), nil
+}
+
+// Job returns a ClassInventory scheduler.Job ready to register on scheduler.Scheduler.
+func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
+	jo := jobOptions{
+		interval:                  c.interval,
+		capabilityRecheckInterval: c.capabilityRecheckInterval,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&jo)
+		}
+	}
+
+	orgID := org.ID
+	if orgID == "" {
+		orgID = org.EffectiveName()
+	}
+	origin := org.EffectiveAPIURL()
+	if client != nil {
+		origin = client.Origin()
+	}
+
+	return scheduler.Job{
+		Partition: snapshot.PartitionKey{
+			Product:        productName,
+			Host:           extractHost(origin, org.EffectiveAPIURL()),
+			OrganizationID: orgID,
+			Collector:      collectorName,
+			Scope:          telemetry.ScopeOrganization,
+		},
+		Organization:              org.EffectiveName(),
+		Principal:                 org.EffectivePrincipal(),
+		Class:                     scheduler.ClassInventory,
+		Interval:                  jo.interval,
+		Timeout:                   jo.timeout,
+		MaxJitter:                 jo.maxJitter,
+		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
+		Run: func(ctx context.Context, rc scheduler.RunContext) error {
+			clkFn := c.clock
+			if rc.Clock != nil {
+				clkFn = rc.Clock.Now
+			}
+			now := clkFn().UTC()
+			_, err := c.CollectAt(
+				ctx,
+				org,
+				client,
+				now,
+				jo.interval,
+				WithCollectCapabilityRecheckInterval(jo.capabilityRecheckInterval),
+				withRunTimeout(rc.StartedAt, jo.timeout, clkFn),
+			)
+			return err
+		},
+	}
+}
+
+type organizationAttributes struct {
+	ExternalID                       string `json:"external-id"`
+	AllowForceDeleteWorkspaces       *bool  `json:"allow-force-delete-workspaces"`
+	AssessmentsEnforced              *bool  `json:"assessments-enforced"`
+	CostEstimationEnabled            *bool  `json:"cost-estimation-enabled"`
+	FairRunQueuingEnabled            *bool  `json:"fair-run-queuing-enabled"`
+	RecoverableItemsEnabled          *bool  `json:"recoverable-items-enabled"`
+	SamlEnabled                      *bool  `json:"saml-enabled"`
+	SsoEnabled                       *bool  `json:"sso-enabled"`
+	StacksEnabled                    *bool  `json:"stacks-enabled"`
+	UserTokensEnabled                *bool  `json:"user-tokens-enabled"`
+	PlanExpired                      *bool  `json:"plan-expired"`
+	PlanIsEnterprise                 *bool  `json:"plan-is-enterprise"`
+	PlanIsTrial                      *bool  `json:"plan-is-trial"`
+	TwoFactorConformant              *bool  `json:"two-factor-conformant"`
+	AggregatedCommitStatusEnabled    *bool  `json:"aggregated-commit-status-enabled"`
+	SpeculativePlanManagementEnabled *bool  `json:"speculative-plan-management-enabled"`
+	GlobalModuleSharing              *bool  `json:"global-module-sharing"`
+	GlobalProviderSharing            *bool  `json:"global-provider-sharing"`
+	ScimConfigurationPresent         *bool  `json:"scim-configuration-present"`
+}
+
+func (c *Collector) fetchOrganization(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+) (string, map[string]bool, error) {
+	escapedOrg, err := transport.EscapePathSegment(org.Name)
+	if err != nil {
+		return "", nil, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid organization name %q: %v", org.Name, err),
+			Cause:   err,
+		}
+	}
+
+	res, err := client.GetJSONAPIResource(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg,
+		transport.WithNotFoundAsHidden(),
+	)
+	if err != nil {
+		return "", nil, fmt.Errorf("fetch organization %q: %w", org.Name, err)
+	}
+
+	var attrs organizationAttributes
+	if err := res.Data.DecodeAttributes(&attrs); err != nil {
+		return "", nil, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("decode organization %q attributes", org.Name),
+			Cause:   err,
+		}
+	}
+
+	orgID := attrs.ExternalID
+	if orgID == "" {
+		orgID = org.ID
+	}
+	if orgID == "" {
+		orgID = res.Data.ID
+	}
+	if org.ID != "" && attrs.ExternalID != "" && org.ID != attrs.ExternalID {
+		return "", nil, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("configured organization id %q does not match upstream external-id %q", org.ID, attrs.ExternalID),
+		}
+	}
+
+	caps := make(map[string]bool)
+	setCap := func(name string, v *bool) {
+		if v != nil {
+			caps[name] = *v
+		}
+	}
+	setCap("allow-force-delete-workspaces", attrs.AllowForceDeleteWorkspaces)
+	setCap("assessments-enforced", attrs.AssessmentsEnforced)
+	setCap("cost-estimation-enabled", attrs.CostEstimationEnabled)
+	setCap("fair-run-queuing-enabled", attrs.FairRunQueuingEnabled)
+	setCap("recoverable-items-enabled", attrs.RecoverableItemsEnabled)
+	setCap("saml-enabled", attrs.SamlEnabled)
+	setCap("sso-enabled", attrs.SsoEnabled)
+	setCap("stacks-enabled", attrs.StacksEnabled)
+	setCap("user-tokens-enabled", attrs.UserTokensEnabled)
+	setCap("plan-expired", attrs.PlanExpired)
+	setCap("plan-is-enterprise", attrs.PlanIsEnterprise)
+	setCap("plan-is-trial", attrs.PlanIsTrial)
+	setCap("two-factor-conformant", attrs.TwoFactorConformant)
+	setCap("aggregated-commit-status-enabled", attrs.AggregatedCommitStatusEnabled)
+	setCap("speculative-plan-management-enabled", attrs.SpeculativePlanManagementEnabled)
+	setCap("global-module-sharing", attrs.GlobalModuleSharing)
+	setCap("global-provider-sharing", attrs.GlobalProviderSharing)
+	setCap("scim-configuration-present", attrs.ScimConfigurationPresent)
+
+	return orgID, caps, nil
+}
+
+type projectAttributes struct {
+	Name string `json:"name"`
+}
+
+func (c *Collector) fetchProjects(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) (map[string]ProjectRecord, bool, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return nil, false, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid organization name %q: %v", orgName, err),
+			Cause:   err,
+		}
+	}
+
+	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	projects := make(map[string]ProjectRecord)
+
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg+"/projects",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				var attrs projectAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode project %q attributes", item.ID),
+						Cause:   decErr,
+					}
+				}
+				projects[item.ID] = ProjectRecord{
+					ID:   item.ID,
+					Name: attrs.Name,
+				}
+			}
+			return nil
+		},
+		opts...,
+	)
+	if err != nil {
+		if transport.IsDeniedOrHidden(err) {
+			return map[string]ProjectRecord{}, true, nil
+		}
+		return nil, false, fmt.Errorf("fetch projects for %q: %w", orgName, err)
+	}
+	return projects, false, nil
+}
+
+type optionalNullableInt struct {
+	Present bool
+	Value   *int
+}
+
+func (o *optionalNullableInt) UnmarshalJSON(data []byte) error {
+	o.Present = true
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		o.Value = nil
+		return nil
+	}
+	var v int
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
+type flexBool struct {
+	Value *bool
+}
+
+func (f *flexBool) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		f.Value = nil
+		return nil
+	}
+	switch string(trimmed) {
+	case "true":
+		v := true
+		f.Value = &v
+		return nil
+	case "false":
+		v := false
+		f.Value = &v
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(trimmed, &n); err == nil {
+		v := n != 0
+		f.Value = &v
+		return nil
+	}
+	var b bool
+	if err := json.Unmarshal(trimmed, &b); err != nil {
+		return err
+	}
+	f.Value = &b
+	return nil
+}
+
+type explorerWorkspaceAttributes struct {
+	WorkspaceTerraformVersion    string              `json:"workspace-terraform-version"`
+	StateVersionTerraformVersion string              `json:"state-version-terraform-version"`
+	WorkspaceUpdatedAt           *time.Time          `json:"workspace-updated-at"`
+	CurrentRUMCount              optionalNullableInt `json:"current-rum-count"`
+	CurrentRunExternalID         string              `json:"current-run-external-id"`
+	CurrentRunStatus             string              `json:"current-run-status"`
+	Drifted                      flexBool            `json:"drifted"`
+	AllChecksSucceeded           *bool               `json:"all-checks-succeeded"`
+}
+
+func (c *Collector) fetchExplorer(
+	ctx context.Context,
+	effectiveName, orgName string,
+	now time.Time,
+	recheckInterval time.Duration,
+	client *transport.Client,
+) (map[string]explorerWorkspaceAttributes, bool, error) {
+	if c.isExplorerSuspended(effectiveName, now) {
+		return nil, false, nil
+	}
+
+	rows := make(map[string]explorerWorkspaceAttributes)
+	query := transport.ExplorerQuery{
+		Type:     "workspaces",
+		PageSize: c.pageSize,
+	}
+	err := client.IterateExplorer(
+		ctx,
+		orgName,
+		query,
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				var attrs explorerWorkspaceAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode explorer workspace %q attributes", item.ID),
+						Cause:   decErr,
+					}
+				}
+				rows[item.ID] = attrs
+			}
+			return nil
+		},
+		transport.WithNotFoundAsHidden(),
+	)
+	if err != nil {
+		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
+			if recheckInterval <= 0 {
+				recheckInterval = c.capabilityRecheckInterval
+			}
+			c.suspendExplorer(effectiveName, now.Add(recheckInterval))
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("query explorer for %q: %w", orgName, err)
+	}
+
+	c.clearExplorerSuspension(effectiveName)
+	return rows, true, nil
+}
+
+type workspaceAttributes struct {
+	ExecutionMode      string     `json:"execution-mode"`
+	Locked             *bool      `json:"locked"`
+	TerraformVersion   string     `json:"terraform-version"`
+	ResourceCount      *int       `json:"resource-count"`
+	AssessmentsEnabled bool       `json:"assessments-enabled"`
+	AutoApply          bool       `json:"auto-apply"`
+	UpdatedAt          *time.Time `json:"updated-at"`
+}
+
+func (c *Collector) fetchAndMergeWorkspaces(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+	explorerRows map[string]explorerWorkspaceAttributes,
+) (map[string]WorkspaceRecord, map[string]string, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return nil, nil, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid organization name %q: %v", orgName, err),
+			Cause:   err,
+		}
+	}
+
+	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	records := make(map[string]WorkspaceRecord)
+	lockStates := make(map[string]string)
+
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg+"/workspaces",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				var attrs workspaceAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode workspace %q attributes", item.ID),
+						Cause:   decErr,
+					}
+				}
+
+				rec, lockState := mergeWorkspaceRecord(c.execModeSpec, item, attrs, explorerRows[item.ID], hasExplorerRow(explorerRows, item.ID))
+				records[item.ID] = rec
+				lockStates[item.ID] = lockState
+			}
+			return nil
+		},
+		opts...,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("fetch workspaces for %q: %w", orgName, err)
+	}
+	return records, lockStates, nil
+}
+
+func hasExplorerRow(rows map[string]explorerWorkspaceAttributes, id string) bool {
+	if len(rows) == 0 {
+		return false
+	}
+	_, ok := rows[id]
+	return ok
+}
+
+func mergeWorkspaceRecord(
+	execModeSpec telemetry.DimensionSpec,
+	item transport.Resource,
+	attrs workspaceAttributes,
+	exp explorerWorkspaceAttributes,
+	hasExplorer bool,
+) (WorkspaceRecord, string) {
+	projectID, _ := item.RelationshipID("project")
+	agentPoolID, _ := item.RelationshipID("agent-pool")
+
+	currentRunID := ""
+	if hasExplorer && exp.CurrentRunExternalID != "" {
+		currentRunID = exp.CurrentRunExternalID
+	} else if id, ok := item.RelationshipID("current-run"); ok {
+		currentRunID = id
+	} else if id, ok := item.RelationshipID("latest-run"); ok {
+		currentRunID = id
+	}
+
+	tfVersion := attrs.TerraformVersion
+	if tfVersion == "" && hasExplorer {
+		tfVersion = exp.WorkspaceTerraformVersion
+		if tfVersion == "" {
+			tfVersion = exp.StateVersionTerraformVersion
+		}
+	}
+
+	var resourceCount *int
+	if hasExplorer && exp.CurrentRUMCount.Present {
+		if exp.CurrentRUMCount.Value != nil {
+			v := *exp.CurrentRUMCount.Value
+			resourceCount = &v
+		}
+	} else if attrs.ResourceCount != nil {
+		v := *attrs.ResourceCount
+		resourceCount = &v
+	}
+
+	var updatedAt time.Time
+	if attrs.UpdatedAt != nil && !attrs.UpdatedAt.IsZero() {
+		updatedAt = attrs.UpdatedAt.UTC()
+	}
+	if hasExplorer && exp.WorkspaceUpdatedAt != nil && !exp.WorkspaceUpdatedAt.IsZero() {
+		expAt := exp.WorkspaceUpdatedAt.UTC()
+		if updatedAt.IsZero() || expAt.After(updatedAt) {
+			updatedAt = expAt
+		}
+	}
+
+	var drifted *bool
+	var allChecksSucceeded *bool
+	var currentRunStatus string
+	if hasExplorer {
+		currentRunStatus = exp.CurrentRunStatus
+		if exp.Drifted.Value != nil {
+			v := *exp.Drifted.Value
+			drifted = &v
+		}
+		if exp.AllChecksSucceeded != nil {
+			v := *exp.AllChecksSucceeded
+			allChecksSucceeded = &v
+		}
+	}
+
+	locked := false
+	lockState := telemetry.ValueUnknown
+	if attrs.Locked != nil {
+		locked = *attrs.Locked
+		if locked {
+			lockState = "locked"
+		} else {
+			lockState = "unlocked"
+		}
+	}
+
+	return WorkspaceRecord{
+		ID:                 item.ID,
+		ProjectID:          projectID,
+		ExecutionMode:      execModeSpec.Normalize(attrs.ExecutionMode),
+		Locked:             locked,
+		TerraformVersion:   tfVersion,
+		ResourceCount:      resourceCount,
+		CurrentRunID:       currentRunID,
+		CurrentRunStatus:   currentRunStatus,
+		AssessmentsEnabled: attrs.AssessmentsEnabled,
+		AgentPoolID:        agentPoolID,
+		AutoApply:          attrs.AutoApply,
+		Drifted:            drifted,
+		AllChecksSucceeded: allChecksSucceeded,
+		UpdatedAt:          updatedAt,
+	}, lockState
+}
+
+func (c *Collector) buildObservations(
+	orgID string,
+	wsIDs []string,
+	wsRecords map[string]WorkspaceRecord,
+	lockStates map[string]string,
+	admission telemetry.AdmissionResult,
+	collectedAt time.Time,
+) ([]telemetry.Observation, error) {
+	wsPoints := make([]telemetry.EntityPoint, 0, len(wsIDs))
+	resPoints := make([]telemetry.EntityPoint, 0, len(wsIDs))
+
+	for _, id := range wsIDs {
+		ws := wsRecords[id]
+		wsPoints = append(wsPoints, telemetry.EntityPoint{
+			OrganizationID: orgID,
+			ProjectID:      ws.ProjectID,
+			EntityID:       ws.ID,
+			Attributes: []telemetry.Attribute{
+				{Key: telemetry.AttrExecutionMode, Value: ws.ExecutionMode},
+				{Key: telemetry.AttrLockState, Value: lockStates[id]},
+			},
+			Value: 1,
+		})
+		if ws.ResourceCount != nil {
+			resPoints = append(resPoints, telemetry.EntityPoint{
+				OrganizationID: orgID,
+				ProjectID:      ws.ProjectID,
+				EntityID:       ws.ID,
+				Value:          float64(*ws.ResourceCount),
+			})
+		}
+	}
+
+	wsEmptyAttrs := [][]telemetry.Attribute{
+		{
+			{Key: telemetry.AttrExecutionMode, Value: telemetry.ValueUnknown},
+			{Key: telemetry.AttrLockState, Value: telemetry.ValueUnknown},
+		},
+	}
+	wsObs, err := telemetry.BuildWorkspaceRollupsWithAdmission(
+		c.catalogue,
+		telemetry.MetricWorkspaceCount,
+		admission,
+		wsPoints,
+		collectedAt,
+		wsEmptyAttrs...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("inventory: build workspace rollups: %w", err)
+	}
+
+	var resObs []telemetry.Observation
+	// Publish an explicit zero organization resource rollup only when the org
+	// genuinely has zero workspaces. When workspaces exist with null counts,
+	// omit MetricResourceCount so unknown data is never turned into zero.
+	if len(wsIDs) == 0 || len(resPoints) > 0 {
+		resObs, err = telemetry.BuildWorkspaceRollupsWithAdmission(
+			c.catalogue,
+			telemetry.MetricResourceCount,
+			admission,
+			resPoints,
+			collectedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("inventory: build resource rollups: %w", err)
+		}
+	}
+
+	excludedObs := admission.ExcludedObservation("workspace", collectedAt)
+	if err := c.catalogue.ValidateObservation(excludedObs); err != nil {
+		return nil, fmt.Errorf("inventory: validate excluded observation: %w", err)
+	}
+
+	out := make([]telemetry.Observation, 0, len(wsObs)+len(resObs)+1)
+	out = append(out, wsObs...)
+	out = append(out, resObs...)
+	out = append(out, excludedObs)
+	return out, nil
+}
+
+func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
+	if c.pageSize > 0 {
+		return append(base, transport.WithPage(1, c.pageSize))
+	}
+	return base
+}
+
+func (c *Collector) recordFailure(
+	ctx context.Context,
+	key snapshot.PartitionKey,
+	interval time.Duration,
+	collectedAt time.Time,
+	co collectOptions,
+	err error,
+) {
+	failureAt := collectedAt
+	if co.clock != nil {
+		if now := co.clock().UTC(); !now.IsZero() {
+			failureAt = now
+		}
+	}
+
+	isDeadline := errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if !isDeadline && errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		if co.runTimeout > 0 && !co.startedAt.IsZero() && failureAt.Sub(co.startedAt) >= co.runTimeout {
+			isDeadline = true
+		} else {
+			return
+		}
+	}
+
+	cov := snapshot.CoverageUnavailable
+	if !isDeadline && transport.IsDeniedOrHidden(err) {
+		cov = snapshot.CoverageDenied
+	}
+	_ = c.writer.RecordFailure(key, cov, interval, failureAt, err.Error())
+}
+
+func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) snapshot.PartitionKey {
+	orgID := org.ID
+	if orgID == "" {
+		c.mu.RLock()
+		if st := c.orgState[effectiveName]; st != nil && st.resolvedOrgID != "" {
+			orgID = st.resolvedOrgID
+		}
+		c.mu.RUnlock()
+	}
+	if orgID == "" {
+		orgID = effectiveName
+	}
+	return snapshot.PartitionKey{
+		Product:        productName,
+		Host:           host,
+		OrganizationID: orgID,
+		Collector:      collectorName,
+		Scope:          telemetry.ScopeOrganization,
+	}
+}
+
+func (c *Collector) ensureOrgStateLocked(effectiveName string) *orgRuntimeState {
+	st := c.orgState[effectiveName]
+	if st == nil {
+		st = &orgRuntimeState{}
+		c.orgState[effectiveName] = st
+	}
+	return st
+}
+
+func (c *Collector) isExplorerSuspended(effectiveName string, now time.Time) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	st := c.orgState[effectiveName]
+	return st != nil && !st.explorerDeniedUntil.IsZero() && now.Before(st.explorerDeniedUntil)
+}
+
+func (c *Collector) suspendExplorer(effectiveName string, until time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ensureOrgStateLocked(effectiveName).explorerDeniedUntil = until
+}
+
+func (c *Collector) clearExplorerSuspension(effectiveName string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if st := c.orgState[effectiveName]; st != nil {
+		st.explorerDeniedUntil = time.Time{}
+	}
+}
+
+func extractHost(origin, fallbackURL string) string {
+	for _, raw := range []string{origin, fallbackURL} {
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			return u.Host
+		}
+	}
+	return "unknown"
+}
