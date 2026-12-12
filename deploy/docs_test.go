@@ -262,6 +262,7 @@ func TestDocs_OperatorGuideCoversAllCollectors(t *testing.T) {
 	requiredCollectors := []struct {
 		name         string
 		signalMarker string
+		libraryOnly  bool
 	}{
 		{name: "inventory", signalMarker: "hcp.terraform.workspace.count"},
 		{name: "runs", signalMarker: "hcp.terraform.run.completed"},
@@ -270,13 +271,13 @@ func TestDocs_OperatorGuideCoversAllCollectors(t *testing.T) {
 		{name: "access", signalMarker: "hcp.terraform.token.count"},
 		{name: "audit", signalMarker: "hcp.terraform.audit.action"},
 		{name: "nativemetrics", signalMarker: "hcp.terraform.native."},
-		{name: "stacks", signalMarker: "hcp.terraform.stack.count"},
-		{name: "registry", signalMarker: "hcp.terraform.registry.count"},
-		{name: "governance", signalMarker: "hcp.terraform.governance."},
-		{name: "state", signalMarker: "hcp.terraform.state.serial"},
-		{name: "rundetail", signalMarker: "hcp.terraform.plan."},
-		{name: "policy", signalMarker: "hcp.terraform.policy.count"},
-		{name: "cost", signalMarker: "hcp.terraform.cost.estimate.count"},
+		{name: "stacks", signalMarker: "hcp.terraform.stack.count", libraryOnly: true},
+		{name: "registry", signalMarker: "hcp.terraform.registry.count", libraryOnly: true},
+		{name: "governance", signalMarker: "hcp.terraform.governance.", libraryOnly: true},
+		{name: "state", signalMarker: "hcp.terraform.state.serial", libraryOnly: true},
+		{name: "rundetail", signalMarker: "hcp.terraform.plan.", libraryOnly: true},
+		{name: "policy", signalMarker: "hcp.terraform.policy.count", libraryOnly: true},
+		{name: "cost", signalMarker: "hcp.terraform.cost.estimate.count", libraryOnly: true},
 		{name: "webhooks", signalMarker: "hcp2otel.webhook.delivery.count"},
 	}
 
@@ -292,6 +293,9 @@ func TestDocs_OperatorGuideCoversAllCollectors(t *testing.T) {
 		if matchedRow == nil {
 			t.Errorf("docs/operator-guide.md collector matrix missing row for %q", col.name)
 			continue
+		}
+		if col.libraryOnly && !strings.Contains(matchedRow[1], "Library-only") {
+			t.Errorf("collector %q activation column %q must mark Library-only status", col.name, matchedRow[1])
 		}
 		if !strings.Contains(matchedRow[3], col.signalMarker) {
 			t.Errorf("collector %q emitted signals column %q missing expected marker %q", col.name, matchedRow[3], col.signalMarker)
@@ -313,9 +317,28 @@ func TestDocs_OperatorGuideCoversAllCollectors(t *testing.T) {
 		"Recreate",
 		"SIGTERM",
 		"#35",
+		"collectors.policies",
+		"collectors.cost_estimates",
+		"not yet wired into `internal/app/service.go` or `cmd/hcp2otel`",
+		"app.WithOptionalCollectors",
+		"runs.ChangeObserver",
 	} {
 		if !strings.Contains(guide, requiredSection) {
 			t.Errorf("docs/operator-guide.md missing required operational detail %q", requiredSection)
+		}
+	}
+
+	dualRaw, err := os.ReadFile(filepath.Join(root, "examples", "configs", "dual-production.yaml"))
+	if err != nil {
+		t.Fatalf("read examples/configs/dual-production.yaml: %v", err)
+	}
+	var dualCfg config.Config
+	if err := yaml.Load(dualRaw, &dualCfg); err != nil {
+		t.Fatalf("parse examples/configs/dual-production.yaml: %v", err)
+	}
+	for i, org := range dualCfg.Terraform.Organizations {
+		if org.Collectors.Policies || org.Collectors.CostEstimates {
+			t.Errorf("examples/configs/dual-production.yaml org[%d] (%s) must not enable unwired policies/cost_estimates flags", i, org.Name)
 		}
 	}
 }

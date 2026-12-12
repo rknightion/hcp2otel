@@ -13,10 +13,12 @@ terraform:
         runs: true
         assessments: true
         agents: true
-        policies: true
-        cost_estimates: true
         tokens: true
         actor_ids: false
+        # Parsed/validated for forward compatibility; policy and cost collectors
+        # currently require Go library wiring via internal/app (not yet wired in cmd/hcp2otel).
+        policies: false
+        cost_estimates: false
       audit:
         enabled: true
         api_url: https://app.terraform.io
