@@ -13,6 +13,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/assessments"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
@@ -39,6 +40,7 @@ type CollectorDependencies struct {
 	Checkpoints *checkpoint.Store
 	Inventory   inventory.Provider
 	Runs        *runs.Collector
+	Assessments *assessments.Collector
 	OTLP        *otlp.Pipeline
 	Scheduler   *scheduler.Scheduler
 	Budget      *scheduler.Budget

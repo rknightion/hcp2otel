@@ -12,6 +12,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/registry"
 	"github.com/rknightion/hcp2otel/internal/terraform/stacks"
 	"github.com/rknightion/hcp2otel/internal/terraform/state"
+	"github.com/rknightion/hcp2otel/internal/terraform/webhooks"
 )
 
 // BuildCatalogue constructs the validated telemetry catalogue starting from
@@ -28,6 +29,7 @@ func BuildCatalogue(extra ...telemetry.Instrument) (*telemetry.Catalogue, error)
 	allExtra = append(allExtra, registry.ExtraInstruments()...)
 	allExtra = append(allExtra, governance.ExtraInstruments()...)
 	allExtra = append(allExtra, state.ExtraInstruments()...)
+	allExtra = append(allExtra, webhooks.ExtraInstruments()...)
 	allExtra = append(allExtra, extra...)
 
 	cat, err := telemetry.DefaultCatalogue().WithExtra(allExtra...)
