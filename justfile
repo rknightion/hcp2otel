@@ -2,7 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # Keep this aligned with the vulnerability job in .github/workflows/ci.yml.
 # renovate: datasource=go depName=golang.org/x/vuln
-govulncheck_version := "v1.10.0"
+govulncheck_version := "v1.11.0"
 
 # List available tasks.
 default:
