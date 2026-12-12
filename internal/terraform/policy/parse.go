@@ -654,9 +654,14 @@ func decodePolicySetOutcomeResource(
 		rec.ErroredCount = clampNonNegative(rc.Errored)
 	}
 
-	overriddenByAttr := attrs.Overridden != nil && *attrs.Overridden
-	hasSoftOrOverridableFailure := rec.SoftFailedCount > 0 || (rec.MandatoryFailedCount > 0 && overridableVal) || rawStatus == "soft_failed"
-	if overriddenByAttr || rawStatus == "overridden" || (parent.Overridden && (overridableVal || hasSoftOrOverridableFailure)) {
+	explicitOverriddenTrue := attrs.Overridden != nil && *attrs.Overridden
+	explicitOverriddenFalse := attrs.Overridden != nil && !*attrs.Overridden
+	hasSoftOrOverridableFailure := rec.SoftFailedCount > 0 ||
+		(rec.MandatoryFailedCount > 0 && overridableVal) ||
+		rawStatus == "soft_failed" ||
+		(rawStatus == "failed" && overridableVal && rec.HardFailedCount == 0)
+	if explicitOverriddenTrue || rawStatus == "overridden" ||
+		(parent.Overridden && !explicitOverriddenFalse && rawStatus != "passed" && hasSoftOrOverridableFailure) {
 		rec.Overridden = true
 		rec.Enforcement = "soft_mandatory"
 		rec.Result = "overridden"

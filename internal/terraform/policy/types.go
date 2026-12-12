@@ -107,6 +107,7 @@ type PolicySetRecord struct {
 type PolicyCheckRecord struct {
 	ID                   string    `json:"id"`
 	RunID                string    `json:"run_id,omitempty"`
+	TaskStageID          string    `json:"task_stage_id,omitempty"`
 	OrganizationID       string    `json:"organization_id"`
 	WorkspaceID          string    `json:"workspace_id,omitempty"`
 	ProjectID            string    `json:"project_id,omitempty"`

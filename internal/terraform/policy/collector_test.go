@@ -2971,3 +2971,277 @@ func TestPolicyOutcomeEndpoints403And404Degradation(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoveredStagePolicyEvaluationsMultiPageDrainsEarlierPageOutcomes(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	_, store := newExtendedStore(t, clk.Now)
+	cp := openTestCheckpoints(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	// Stage omits rel:policy-evaluations, forcing DiscoverStagePolicyEvaluations.
+	srv.taskStages["ts-disc-mp"] = fixture.Resource{
+		ID:         "ts-disc-mp",
+		Type:       "task-stages",
+		Attributes: map[string]any{"stage": "post_plan", "status": "passed"},
+		Relationships: map[string]any{
+			"run": map[string]any{"data": map[string]any{"id": "run-disc-mp", "type": "runs"}},
+			// mockPolicyServer uses relManyIDs(stage, "policy-evaluations") ONLY inside
+			// /task-stages/{id}/policy-evaluations; wait: if rel is present, DiscoverPolicyEvals
+			// would be false! Let's omit policy-evaluations on GET /task-stages/{id} and serve
+			// pe-disc-p1, pe-disc-p2 on /task-stages/{id}/policy-evaluations via a separate map or
+			// wrapper handler!
+		},
+	}
+	srv.policyEvaluations["pe-disc-p1"] = fixture.Resource{
+		ID:   "pe-disc-p1",
+		Type: "policy-evaluations",
+		Attributes: map[string]any{
+			"policy-kind":  "opa",
+			"status":       "passed",
+			"result-count": map[string]any{"passed": 1},
+		},
+		Relationships: map[string]any{
+			"policy-set-outcomes": map[string]any{
+				"data": []any{map[string]any{"id": "pso-disc-1", "type": "policy-set-outcomes"}},
+			},
+		},
+	}
+	srv.policyEvaluations["pe-disc-p2"] = fixture.Resource{
+		ID:   "pe-disc-p2",
+		Type: "policy-evaluations",
+		Attributes: map[string]any{
+			"policy-kind":  "opa",
+			"status":       "failed",
+			"overridable":  true,
+			"result-count": map[string]any{"soft-failed": 1},
+		},
+		Relationships: map[string]any{
+			"policy-set-outcomes": map[string]any{
+				"data": []any{map[string]any{"id": "pso-disc-2", "type": "policy-set-outcomes"}},
+			},
+		},
+	}
+	srv.policySetOutcomes["pe-disc-p1"] = []fixture.Resource{
+		{
+			ID:         "pso-disc-1",
+			Type:       "policy-set-outcomes",
+			Attributes: map[string]any{"overridable": false, "result-count": map[string]any{"passed": 2}},
+		},
+	}
+	srv.policySetOutcomes["pe-disc-p2"] = []fixture.Resource{
+		{
+			ID:         "pso-disc-2",
+			Type:       "policy-set-outcomes",
+			Attributes: map[string]any{"overridable": true, "result-count": map[string]any{"soft-failed": 1}},
+		},
+	}
+
+	// Wrap srv so /task-stages/ts-disc-mp/policy-evaluations serves [pe-disc-p1, pe-disc-p2]
+	// while GET /task-stages/ts-disc-mp omits rel:policy-evaluations.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/task-stages/ts-disc-mp/policy-evaluations" {
+			writePaginated(w, r, []fixture.Resource{
+				srv.policyEvaluations["pe-disc-p1"],
+				srv.policyEvaluations["pe-disc-p2"],
+			})
+			return
+		}
+		srv.ServeHTTP(w, r)
+	})
+
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	// PageSize=1 forces 2 pages on /task-stages/ts-disc-mp/policy-evaluations.
+	// MaxFetchesPerTick=2:
+	// Tick 1: ts-disc-mp (1) + page 1 pe-disc-p1 (2) -> capped.
+	// Tick 2+: must resume page 2 pe-disc-p2 AND drain BOTH pso-disc-1 and pso-disc-2!
+	coll, err := policy.NewCollector(policy.Config{
+		Writer:                         store,
+		Checkpoints:                    cp,
+		DiscoverStagePolicyEvaluations: true,
+		PageSize:                       1,
+		MaxFetchesPerTick:              2,
+		Clock:                          clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:             "run-disc-mp",
+				OrganizationID: "org-ex-01",
+				WorkspaceID:    "ws-1",
+				Status:         "applied",
+				Terminal:       true,
+				TaskStageIDs:   []string{"ts-disc-mp"},
+			},
+		},
+	})
+
+	for step := range 6 {
+		res, collectErr := coll.Collect(context.Background(), org, client)
+		if collectErr != nil {
+			t.Fatalf("Collect step %d: %v", step, collectErr)
+		}
+		if !res.Capped && res.PendingRunsRemaining == 0 {
+			break
+		}
+		clk.Advance(10 * time.Second)
+	}
+
+	view := store.ReadAt(clk.Now())
+	if v, ok := findCounterValue(t, view, policy.MetricPolicySetOutcomeCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "unknown",
+		telemetry.AttrResult:      "passed",
+		policy.AttrOverridable:    "false",
+	}); !ok || v != 1 {
+		t.Errorf("page 1 discovered outcome pso-disc-1 = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view, policy.MetricPolicySetOutcomeCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "soft_mandatory",
+		telemetry.AttrResult:      "soft_failed",
+		policy.AttrOverridable:    "true",
+	}); !ok || v != 1 {
+		t.Errorf("page 2 discovered outcome pso-disc-2 = (%v, %v), want (1, true)", v, ok)
+	}
+}
+
+func TestOverriddenParentDoesNotMisclassifyPassingOverridableSet(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	_, store := newExtendedStore(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	srv.tfEvaluations["tpe-mixed-ovr"] = fixture.Resource{
+		ID:   "tpe-mixed-ovr",
+		Type: "tf-policy-evaluations",
+		Attributes: map[string]any{
+			"status":       "overridden",
+			"stage-type":   "post_plan",
+			"overridable":  true,
+			"result-count": map[string]any{"passed": 2, "mandatory-failed": 1},
+		},
+		Relationships: map[string]any{
+			"run": map[string]any{"data": map[string]any{"id": "run-mixed-ovr", "type": "runs"}},
+			"tf-policy-set-outcomes": map[string]any{"data": []any{
+				map[string]any{"id": "tfpso-ovr", "type": "tf-policy-set-outcomes"},
+				map[string]any{"id": "tfpso-pass-counts", "type": "tf-policy-set-outcomes"},
+				map[string]any{"id": "tfpso-pass-explicit", "type": "tf-policy-set-outcomes"},
+				map[string]any{"id": "tfpso-not-ovr", "type": "tf-policy-set-outcomes"},
+			}},
+		},
+	}
+	srv.tfPolicySetOutcomes["tpe-mixed-ovr"] = []fixture.Resource{
+		{
+			// Soft/overridable failure under overridden parent -> overridden.
+			ID:   "tfpso-ovr",
+			Type: "tf-policy-set-outcomes",
+			Attributes: map[string]any{
+				"overridable":  true,
+				"result-count": map[string]any{"mandatory-failed": 1},
+			},
+		},
+		{
+			// Passing set (0 failures) with overridable: true -> must stay passed!
+			ID:   "tfpso-pass-counts",
+			Type: "tf-policy-set-outcomes",
+			Attributes: map[string]any{
+				"overridable":  true,
+				"result-count": map[string]any{"passed": 3},
+			},
+		},
+		{
+			// Explicit status: passed with overridable: true -> must stay passed!
+			ID:   "tfpso-pass-explicit",
+			Type: "tf-policy-set-outcomes",
+			Attributes: map[string]any{
+				"status":       "passed",
+				"overridable":  true,
+				"result-count": map[string]any{"passed": 1},
+			},
+		},
+		{
+			// Explicit overridden: false -> must NOT be overridden!
+			ID:   "tfpso-not-ovr",
+			Type: "tf-policy-set-outcomes",
+			Attributes: map[string]any{
+				"overridable":  true,
+				"overridden":   false,
+				"result-count": map[string]any{"soft-failed": 1},
+			},
+		},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	coll, err := policy.NewCollector(policy.Config{Writer: store, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:                    "run-mixed-ovr",
+				OrganizationID:        "org-ex-01",
+				WorkspaceID:           "ws-1",
+				Status:                "applied",
+				Terminal:              true,
+				TFPolicyEvaluationIDs: []string{"tpe-mixed-ovr"},
+			},
+		},
+	})
+
+	if _, err := coll.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	view := store.ReadAt(clk.Now())
+	if v, ok := findCounterValue(t, view, policy.MetricPolicySetOutcomeCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "soft_mandatory",
+		telemetry.AttrResult:      "overridden",
+		policy.AttrOverridable:    "true",
+	}); !ok || v != 1 {
+		t.Errorf("overridden outcome count = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view, policy.MetricPolicySetOutcomeCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "unknown",
+		telemetry.AttrResult:      "passed",
+		policy.AttrOverridable:    "true",
+	}); !ok || v != 2 {
+		t.Errorf("passing overridable outcome count = (%v, %v), want (2, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view, policy.MetricPolicySetOutcomeCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "soft_mandatory",
+		telemetry.AttrResult:      "soft_failed",
+		policy.AttrOverridable:    "true",
+	}); !ok || v != 1 {
+		t.Errorf("explicit overridden=false soft_failed outcome count = (%v, %v), want (1, true)", v, ok)
+	}
+}

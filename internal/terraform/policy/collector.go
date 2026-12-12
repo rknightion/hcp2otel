@@ -1757,8 +1757,8 @@ func (c *Collector) processRunTaskStages(
 
 		// Fetch current OPA/Sentinel policy evaluations referenced by this task stage.
 		shouldDiscover := stage.DiscoverPolicyEvals
-		if len(stage.PolicyEvaluationIDs) > 0 || shouldDiscover {
-			peRes, err := c.processStagePolicyEvaluations(ctx, rc, client, dedup, seen, run, stage, sw.includedPolicyEvals, shouldDiscover, out, now)
+		if len(stage.PolicyEvaluationIDs) > 0 || shouldDiscover || hasPendingStageEvalOutcomes(out.pendingEvalOutcomes, stage.ID) {
+			peRes, err := c.processStagePolicyEvaluations(ctx, rc, client, dedup, seen, run, &stage, sw.includedPolicyEvals, shouldDiscover, out, now)
 			if err != nil {
 				return runProcessOutcome{}, err
 			}
@@ -1785,6 +1785,15 @@ func (c *Collector) processRunTaskStages(
 	return runProcessOutcome{keepPending: keepPending}, nil
 }
 
+func hasPendingStageEvalOutcomes(pending map[string]PolicyCheckRecord, stageID string) bool {
+	for _, chk := range pending {
+		if chk.Source == "policy_evaluation" && chk.TaskStageID == stageID {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Collector) processStagePolicyEvaluations(
 	ctx context.Context,
 	rc resolvedOrgContext,
@@ -1792,7 +1801,7 @@ func (c *Collector) processStagePolicyEvaluations(
 	dedup *tickDedupView,
 	seen *seenTick,
 	run runs.RunRecord,
-	stage TaskStageRecord,
+	stage *TaskStageRecord,
 	included map[string]transport.Resource,
 	discover bool,
 	out *workQueueOutcome,
@@ -1802,7 +1811,40 @@ func (c *Collector) processStagePolicyEvaluations(
 
 	var toFetch []string
 	var readyOutcomes []PolicyCheckRecord
+	readyIDs := make(map[string]struct{})
+
+	// First collect any cached terminal evaluations from earlier pages/ticks
+	// belonging to this stage (including discovered evaluations whose IDs may not
+	// have been in stage.PolicyEvaluationIDs initially).
+	var cachedKeys []string
+	for k, cachedEval := range out.pendingEvalOutcomes {
+		if cachedEval.Source == "policy_evaluation" && cachedEval.TaskStageID == stage.ID {
+			cachedKeys = append(cachedKeys, k)
+		}
+	}
+	slices.Sort(cachedKeys)
+	for _, k := range cachedKeys {
+		cachedEval := out.pendingEvalOutcomes[k]
+		if _, ok := seen.policyEvals[cachedEval.ID]; ok {
+			continue
+		}
+		term, err := dedup.has(terminalPolicyEvalKey(cachedEval.ID))
+		if err != nil {
+			return runProcessOutcome{}, err
+		}
+		if term {
+			delete(out.pendingEvalOutcomes, k)
+			continue
+		}
+		seen.policyEvals[cachedEval.ID] = struct{}{}
+		readyIDs[cachedEval.ID] = struct{}{}
+		readyOutcomes = append(readyOutcomes, cachedEval)
+	}
+
 	for _, id := range stage.PolicyEvaluationIDs {
+		if _, ok := readyIDs[id]; ok {
+			continue
+		}
 		if _, ok := seen.policyEvals[id]; ok {
 			continue
 		}
@@ -1814,19 +1856,27 @@ func (c *Collector) processStagePolicyEvaluations(
 			continue
 		}
 		if cachedEval, ok := out.pendingEvalOutcomes[checkKey("policy_evaluation", id)]; ok {
+			if cachedEval.TaskStageID == "" {
+				cachedEval.TaskStageID = stage.ID
+				out.pendingEvalOutcomes[checkKey("policy_evaluation", id)] = cachedEval
+			}
 			seen.policyEvals[id] = struct{}{}
+			readyIDs[id] = struct{}{}
 			readyOutcomes = append(readyOutcomes, cachedEval)
 			continue
 		}
 		toFetch = append(toFetch, id)
 	}
 
-	if len(toFetch) == 0 && len(readyOutcomes) == 0 && !discover {
+	stageEvalPath := stagePolicyEvaluationsPath(stage.ID)
+	hasPendingCursor := stageEvalPath != "" && out.listCursors[stageEvalPath] > 1
+
+	if len(toFetch) == 0 && len(readyOutcomes) == 0 && !discover && !hasPendingCursor {
 		return runProcessOutcome{}, nil
 	}
 
 	listHitCap := false
-	if len(toFetch) > 1 || (len(toFetch) == 0 && len(readyOutcomes) == 0 && discover) {
+	if len(toFetch) > 1 || (discover && (hasPendingCursor || (len(toFetch) == 0 && len(readyOutcomes) == 0))) {
 		if out.fetchesUsed >= c.maxFetchesPerTick {
 			return runProcessOutcome{hitCap: true}, nil
 		}
@@ -1839,7 +1889,11 @@ func (c *Collector) processStagePolicyEvaluations(
 			out.succeededFetches++
 		}
 		listHitCap = hitCap
+		discoveredIDs := make([]string, 0, len(items))
 		for _, item := range items {
+			if item.ID != "" {
+				discoveredIDs = append(discoveredIDs, item.ID)
+			}
 			if _, ok := seen.policyEvals[item.ID]; ok {
 				continue
 			}
@@ -1854,6 +1908,7 @@ func (c *Collector) processStagePolicyEvaluations(
 				out.partial = true
 				continue
 			}
+			chk.TaskStageID = stage.ID
 			chk.ShouldFetchOutcomes = chk.HasOutcome && (hasRelatedCollection(item, "policy-set-outcomes") || c.collectPolicySetOutcomes)
 			if err := c.recordPolicyEvaluation(chk, dedup, out, now); err != nil {
 				return runProcessOutcome{}, err
@@ -1867,8 +1922,13 @@ func (c *Collector) processStagePolicyEvaluations(
 				keepPending = true
 			}
 		}
+		if len(discoveredIDs) > 0 {
+			stage.PolicyEvaluationIDs = unionIDs(stage.PolicyEvaluationIDs, discoveredIDs)
+			if stage.Terminal {
+				out.pendingStages[stage.ID] = stage.Clone()
+			}
+		}
 	} else if len(toFetch) > 0 {
-		stageEvalPath := stagePolicyEvaluationsPath(stage.ID)
 		for _, id := range toFetch {
 			var peRes transport.Resource
 			if inc, ok := included[id]; ok {
@@ -1894,6 +1954,7 @@ func (c *Collector) processStagePolicyEvaluations(
 				out.partial = true
 				continue
 			}
+			chk.TaskStageID = stage.ID
 			chk.ShouldFetchOutcomes = chk.HasOutcome && (hasRelatedCollection(peRes, "policy-set-outcomes") || c.collectPolicySetOutcomes)
 			if err := c.recordPolicyEvaluation(chk, dedup, out, now); err != nil {
 				return runProcessOutcome{}, err
