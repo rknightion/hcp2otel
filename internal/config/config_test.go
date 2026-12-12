@@ -1005,3 +1005,52 @@ scheduler:
 		t.Errorf("org[1].audit.overlap = %v, want default %v", got, config.DefaultAuditOverlap)
 	}
 }
+
+func TestLoadBytes_AdminStatusPageFlag(t *testing.T) {
+	opts := baseOpts(map[string]string{"TOK": "tok-val"}, nil)
+
+	t.Run("defaults_to_enabled", func(t *testing.T) {
+		y := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOK
+otlp:
+  endpoint: https://collector.example:4318
+`
+		cfg, err := config.LoadBytes([]byte(y), opts)
+		if err != nil {
+			t.Fatalf("LoadBytes failed: %v", err)
+		}
+		if cfg.Admin.Listen != config.DefaultAdminListen {
+			t.Errorf("admin.listen = %q, want %q", cfg.Admin.Listen, config.DefaultAdminListen)
+		}
+		if !cfg.Admin.StatusPageEnabled() {
+			t.Errorf("expected admin.StatusPageEnabled() == true by default")
+		}
+	})
+
+	t.Run("explicit_false_preserved", func(t *testing.T) {
+		y := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOK
+otlp:
+  endpoint: https://collector.example:4318
+admin:
+  listen: 127.0.0.1:8090
+  status_page: false
+`
+		cfg, err := config.LoadBytes([]byte(y), opts)
+		if err != nil {
+			t.Fatalf("LoadBytes failed: %v", err)
+		}
+		if cfg.Admin.Listen != "127.0.0.1:8090" {
+			t.Errorf("admin.listen = %q, want 127.0.0.1:8090", cfg.Admin.Listen)
+		}
+		if cfg.Admin.StatusPageEnabled() {
+			t.Errorf("expected admin.StatusPageEnabled() == false")
+		}
+	})
+}

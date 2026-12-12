@@ -1516,8 +1516,18 @@ func TestService_AuditWithoutConfiguredOrgID_ResolvesImmutableID(t *testing.T) {
 		// Restore org metadata lookup and verify audit resolves immutable org-example-01!
 		failOrgLookup.Store(false)
 		waitUntil(t, 8*time.Second, "audit recovers with immutable org-example-01", func() bool {
+			hasLog := false
 			for _, lr := range otlpRecv.allLogs() {
 				if lr.GetEventName() == "hcp.terraform.audit.action" {
+					hasLog = true
+					break
+				}
+			}
+			if !hasLog {
+				return false
+			}
+			for _, p := range svc.SnapshotReader().Read().Partitions {
+				if p.Key.Collector == "audit" {
 					return true
 				}
 			}

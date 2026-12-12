@@ -73,5 +73,6 @@ checkpoint:
   max_outbox_bytes: 67108864
 admin:
   listen: 127.0.0.1:8080
+  status_page: true
 webhook:
   listen: 127.0.0.1:8081

@@ -72,11 +72,7 @@ func (s *Service) StatusHandler() http.Handler {
 }
 
 func (s *Service) defaultAdminHandler() http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("/healthz", s.HealthzHandler())
-	mux.Handle("/readyz", s.ReadyzHandler())
-	mux.Handle("/status", s.StatusHandler())
-	return mux
+	return s.wiredAdminHandler()
 }
 
 func allowReadMethod(w http.ResponseWriter, r *http.Request) bool {

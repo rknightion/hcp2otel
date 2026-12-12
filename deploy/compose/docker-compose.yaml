@@ -1,9 +1,12 @@
 # Synthetic single-writer Docker Compose example for hcp2otel.
-# Prepare local secret files before starting (readable by UID 65532):
+# Prepare local secret files before starting. Standalone Docker Compose
+# silently ignores uid/gid/mode on file-backed secrets, so set host ownership
+# and permissions to UID/GID 65532:65532 before starting:
 #   mkdir -p deploy/compose/secrets
 #   printf '%s\n' 'replace-with-example-token' > deploy/compose/secrets/terraform_example_token
 #   printf '%s\n' 'replace-with-sandbox-token' > deploy/compose/secrets/terraform_sandbox_token
-#   chmod 0440 deploy/compose/secrets/terraform_*_token
+#   sudo chown 65532:65532 deploy/compose/secrets/terraform_*_token
+#   sudo chmod 0400 deploy/compose/secrets/terraform_*_token
 #
 # Healthcheck note:
 #   The runtime image uses gcr.io/distroless/static-debian12:nonroot and omits
@@ -34,6 +37,7 @@ services:
     volumes:
       - ./config.example.yaml:/etc/hcp2otel/config.yaml:ro
       - hcp2otel_state:/var/lib/hcp2otel
+    # Swarm honours uid/gid/mode below; standalone Compose binds the host files directly.
     secrets:
       - source: terraform_example_token
         target: /run/secrets/terraform_example_token

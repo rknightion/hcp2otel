@@ -549,6 +549,17 @@
           "type": "string",
           "enum": ["none", "gzip"]
         },
+        "headersExistingSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string" },
+            "key": { "type": "string" },
+            "metricsKey": { "type": "string" },
+            "logsKey": { "type": "string" },
+            "tracesKey": { "type": "string" }
+          }
+        },
         "tls": { "$ref": "#/definitions/otlpTLS" },
         "metrics": { "$ref": "#/definitions/otlpSignal" },
         "logs": { "$ref": "#/definitions/otlpSignal" },
