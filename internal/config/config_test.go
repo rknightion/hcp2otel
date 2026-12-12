@@ -1,0 +1,868 @@
+package config_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/config"
+	jsv6 "github.com/santhosh-tekuri/jsonschema/v6"
+	"go.yaml.in/yaml/v4"
+)
+
+func baseOpts(env map[string]string, files map[string]string) config.LoadOptions {
+	return config.LoadOptions{
+		LookupEnv: func(k string) (string, bool) {
+			v, ok := env[k]
+			return v, ok
+		},
+		ReadFile: func(p string) ([]byte, error) {
+			v, ok := files[p]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return []byte(v), nil
+		},
+	}
+}
+
+func TestLoadBytes_MultiOrgDefaultsAndSecrets(t *testing.T) {
+	const (
+		canaryTok1   = "CANARY_TF_TOKEN_FILE_987"
+		canaryTok2   = "CANARY_TF_TOKEN_ENV_654"
+		canaryAudit  = "CANARY_AUDIT_TOKEN_321"
+		canaryNative = "CANARY_NATIVE_TOKEN_111"
+		canaryHook   = "CANARY_WEBHOOK_SECRET_222"
+	)
+
+	yamlCfg := `
+terraform:
+  organizations:
+    - name: example
+      principal: shared-reader
+      token_file: /run/secrets/terraform
+      audit:
+        enabled: true
+        token_env: AUDIT_TOKEN
+    - name: sandbox
+      alias: sandbox-eu
+      id: org-synthetic002
+      api_url: https://tfe.example.invalid
+      token_env: SANDBOX_TOKEN
+      collectors:
+        assessments: false
+        policies: true
+        cost_estimates: true
+        tokens: true
+        actor_ids: true
+      native_metrics:
+        enabled: true
+        token_file: /run/secrets/native
+      webhook:
+        enabled: true
+        secret_env: WEBHOOK_SECRET
+otlp:
+  endpoint: https://collector.example:4318
+`
+
+	opts := baseOpts(
+		map[string]string{
+			"SANDBOX_TOKEN":  canaryTok2,
+			"AUDIT_TOKEN":    canaryAudit,
+			"WEBHOOK_SECRET": canaryHook,
+		},
+		map[string]string{
+			"/run/secrets/terraform": canaryTok1 + "\n",
+			"/run/secrets/native":    canaryNative + "\r\n",
+		},
+	)
+
+	cfg, err := config.LoadBytes([]byte(yamlCfg), opts)
+	if err != nil {
+		t.Fatalf("LoadBytes failed: %v", err)
+	}
+
+	if len(cfg.Terraform.Organizations) != 2 {
+		t.Fatalf("got %d orgs, want 2", len(cfg.Terraform.Organizations))
+	}
+
+	org0 := cfg.Terraform.Organizations[0]
+	if org0.EffectiveAPIURL() != config.DefaultTerraformAPIURL {
+		t.Errorf("org0 api_url = %q, want %q", org0.EffectiveAPIURL(), config.DefaultTerraformAPIURL)
+	}
+	if org0.Token.Value() != canaryTok1 {
+		t.Errorf("org0 token mismatch (trailing newline should be trimmed)")
+	}
+	if org0.Audit.Token.Value() != canaryAudit {
+		t.Errorf("org0 audit token mismatch")
+	}
+	if org0.Audit.APIURL != config.DefaultTerraformAPIURL {
+		t.Errorf("org0 audit api_url = %q, want %q", org0.Audit.APIURL, config.DefaultTerraformAPIURL)
+	}
+	if !org0.Collectors.InventoryEnabled() || !org0.Collectors.RunsEnabled() || !org0.Collectors.AssessmentsEnabled() || !org0.Collectors.AgentsEnabled() {
+		t.Errorf("org0 default collectors should be enabled")
+	}
+
+	org1 := cfg.Terraform.Organizations[1]
+	if org1.EffectiveName() != "sandbox-eu" {
+		t.Errorf("org1 effective name = %q, want sandbox-eu", org1.EffectiveName())
+	}
+	if org1.EffectivePrincipal() != config.DefaultPrincipal {
+		t.Errorf("org1 principal = %q, want %q", org1.EffectivePrincipal(), config.DefaultPrincipal)
+	}
+	if org1.Collectors.AssessmentsEnabled() {
+		t.Errorf("org1 assessments should be false when explicitly disabled")
+	}
+	if !org1.Collectors.Policies || !org1.Collectors.CostEstimates || !org1.Collectors.Tokens || !org1.Collectors.ActorIDs {
+		t.Errorf("org1 opt-in collectors expected true")
+	}
+	if org1.NativeMetrics.Token.Value() != canaryNative {
+		t.Errorf("org1 native metrics token mismatch")
+	}
+	if org1.Webhook.Secret.Value() != canaryHook {
+		t.Errorf("org1 webhook secret mismatch")
+	}
+	if org1.Webhook.Path != "/webhooks/terraform/sandbox-eu" {
+		t.Errorf("org1 webhook path = %q, want /webhooks/terraform/sandbox-eu", org1.Webhook.Path)
+	}
+
+	// Defaults check.
+	if !cfg.OTLP.IsEnabled() || !cfg.OTLP.MetricsEnabled() || !cfg.OTLP.LogsEnabled() || !cfg.OTLP.TracesEnabled() {
+		t.Errorf("OTLP and all signals should default to enabled")
+	}
+	if cfg.Cardinality.Limit() != 1000 {
+		t.Errorf("workspace_limit = %d, want 1000", cfg.Cardinality.Limit())
+	}
+	if cfg.Scheduler.Workers != 4 || cfg.Scheduler.RequestsPerSecond != 10 || cfg.Scheduler.OrganizationRunsPerMinute != 20 {
+		t.Errorf("unexpected scheduler defaults: %+v", cfg.Scheduler)
+	}
+	if cfg.Checkpoint.Directory != config.DefaultCheckpointDirectory {
+		t.Errorf("checkpoint.directory = %q, want %q", cfg.Checkpoint.Directory, config.DefaultCheckpointDirectory)
+	}
+
+	// Ensure secrets are redacted across all serialization and formatting surfaces.
+	canaries := []string{canaryTok1, canaryTok2, canaryAudit, canaryNative, canaryHook}
+	jsonBytes, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	yamlBytes, err := yaml.Dump(cfg)
+	if err != nil {
+		t.Fatalf("yaml.Dump: %v", err)
+	}
+	surfaces := []string{
+		fmt.Sprintf("%v", cfg),
+		fmt.Sprintf("%+v", cfg),
+		fmt.Sprintf("%#v", cfg),
+		fmt.Sprintf("%s", org0.Token),
+		cfg.Summary(),
+		string(jsonBytes),
+		string(yamlBytes),
+	}
+	for _, s := range surfaces {
+		for _, c := range canaries {
+			if strings.Contains(s, c) {
+				t.Fatalf("secret canary %q leaked in output: %s", c, s)
+			}
+		}
+	}
+}
+
+func TestSecret_RedactionMethods(t *testing.T) {
+	const canary = "CANARY_DIRECT_SECRET_001"
+	s := config.NewSecret(canary)
+
+	if !s.IsSet() {
+		t.Fatalf("expected IsSet() == true")
+	}
+	if s.Value() != canary {
+		t.Fatalf("Value() mismatch")
+	}
+
+	jb, _ := json.Marshal(s)
+	yb, _ := yaml.Dump(s)
+	tb, _ := s.MarshalText()
+	checks := []string{
+		s.String(),
+		s.GoString(),
+		fmt.Sprintf("%s", s),
+		fmt.Sprintf("%v", s),
+		fmt.Sprintf("%+v", s),
+		fmt.Sprintf("%#v", s),
+		string(jb),
+		string(yb),
+		string(tb),
+	}
+	for _, out := range checks {
+		if strings.Contains(out, canary) {
+			t.Fatalf("canary leaked via Secret formatting/marshaling: %q", out)
+		}
+		if !strings.Contains(out, "[REDACTED]") {
+			t.Fatalf("expected [REDACTED] in %q", out)
+		}
+	}
+}
+
+func TestLoadBytes_ExportModesAndCardinalityZero(t *testing.T) {
+	baseEnv := map[string]string{"TOK": "CANARY_EXPORT_TOK"}
+	opts := baseOpts(baseEnv, nil)
+
+	t.Run("otlp_only", func(t *testing.T) {
+		y := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOK
+otlp:
+  enabled: true
+  endpoint: https://collector.example:4318
+prometheus:
+  enabled: false
+cardinality:
+  workspace_limit: 0
+`
+		cfg, err := config.LoadBytes([]byte(y), opts)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !cfg.OTLP.MetricsEnabled() || !cfg.OTLP.LogsEnabled() || !cfg.OTLP.TracesEnabled() {
+			t.Errorf("expected OTLP signals enabled")
+		}
+		if cfg.Prometheus.Enabled {
+			t.Errorf("expected prometheus disabled")
+		}
+		if cfg.Cardinality.Limit() != 0 {
+			t.Errorf("workspace_limit = %d, want 0 (explicit 0 must not be overwritten)", cfg.Cardinality.Limit())
+		}
+	})
+
+	t.Run("prometheus_only_disables_otlp_logs_and_spans", func(t *testing.T) {
+		y := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOK
+otlp:
+  enabled: false
+prometheus:
+  enabled: true
+`
+		cfg, err := config.LoadBytes([]byte(y), opts)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.OTLP.IsEnabled() || cfg.OTLP.MetricsEnabled() || cfg.OTLP.LogsEnabled() || cfg.OTLP.TracesEnabled() {
+			t.Errorf("prometheus alone must disable OTLP metrics, logs, and traces")
+		}
+		if cfg.OTLP.ResolvedLogs().Enabled || cfg.OTLP.ResolvedTraces().Enabled || cfg.OTLP.ResolvedMetrics().Enabled {
+			t.Errorf("resolved OTLP signals must all be disabled in prometheus-only mode")
+		}
+	})
+
+	t.Run("dual_otlp_and_prometheus", func(t *testing.T) {
+		y := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOK
+otlp:
+  enabled: true
+  endpoint: collector.example:4317
+  protocol: grpc
+prometheus:
+  enabled: true
+  listen: 127.0.0.1:9465
+`
+		cfg, err := config.LoadBytes([]byte(y), opts)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !cfg.OTLP.MetricsEnabled() || !cfg.Prometheus.Enabled {
+			t.Errorf("expected both OTLP and Prometheus enabled")
+		}
+	})
+}
+
+func TestLoadBytes_OTLPEnvPrecedence(t *testing.T) {
+	const headerCanary = "Bearer CANARY_OTLP_HEADER_SECRET"
+	env := map[string]string{
+		"TOK":                                   "tok",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":           "https://env-base.example:4318",
+		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT":   "https://env-metrics.example:4318/v1/metrics",
+		"OTEL_EXPORTER_OTLP_PROTOCOL":           "grpc",
+		"OTEL_EXPORTER_OTLP_HEADERS":            "Authorization=" + headerCanary + ",X-Env=base",
+		"OTEL_EXPORTER_OTLP_METRICS_HEADERS":    "X-Env=metrics,X-Sig=env",
+		"OTEL_EXPORTER_OTLP_TIMEOUT":            "15000",
+		"OTEL_EXPORTER_OTLP_COMPRESSION":        "gzip",
+		"OTEL_EXPORTER_OTLP_INSECURE":           "true",
+		"OTEL_EXPORTER_OTLP_CERTIFICATE":        "/etc/ssl/env-ca.pem",
+		"OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE":   "/etc/ssl/env-logs-ca.pem",
+		"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE": "/etc/ssl/env-cert.pem",
+		"OTEL_EXPORTER_OTLP_CLIENT_KEY":         "/etc/ssl/env-key.pem",
+	}
+
+	t.Run("env_options_applied_when_yaml_omitted", func(t *testing.T) {
+		y := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOK
+`
+		cfg, err := config.LoadBytes([]byte(y), baseOpts(env, nil))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		m := cfg.OTLP.ResolvedMetrics()
+		if m.Endpoint != "https://env-metrics.example:4318/v1/metrics" {
+			t.Errorf("metrics endpoint = %q", m.Endpoint)
+		}
+		if m.Protocol != "grpc" || m.Compression != "gzip" || m.Timeout != 15*time.Second || !m.Insecure {
+			t.Errorf("unexpected metrics env settings: %+v", m)
+		}
+		if m.Headers["Authorization"].Value() != headerCanary || m.Headers["X-Env"].Value() != "metrics" {
+			t.Errorf("unexpected metrics headers")
+		}
+		l := cfg.OTLP.ResolvedLogs()
+		if l.Endpoint != "https://env-base.example:4318" || l.CAFile != "/etc/ssl/env-logs-ca.pem" {
+			t.Errorf("unexpected logs env settings: %+v", l)
+		}
+		if strings.Contains(fmt.Sprintf("%+v", cfg), headerCanary) {
+			t.Fatalf("OTLP header canary leaked in %%+v")
+		}
+	})
+
+	t.Run("explicit_yaml_overrides_env", func(t *testing.T) {
+		y := `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOK
+otlp:
+  endpoint: https://yaml-base.example:4318
+  protocol: http/protobuf
+  timeout: 5s
+  compression: none
+  headers:
+    X-Env: yaml-base
+  tls:
+    insecure: false
+    ca_file: /etc/ssl/yaml-ca.pem
+  metrics:
+    endpoint: https://yaml-metrics.example:4318/v1/metrics
+    headers:
+      X-Sig: yaml-signal
+`
+		cfg, err := config.LoadBytes([]byte(y), baseOpts(env, nil))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		m := cfg.OTLP.ResolvedMetrics()
+		if m.Endpoint != "https://yaml-metrics.example:4318/v1/metrics" {
+			t.Errorf("metrics endpoint = %q", m.Endpoint)
+		}
+		if m.Protocol != "http/protobuf" || m.Compression != "none" || m.Timeout != 5*time.Second || m.Insecure {
+			t.Errorf("YAML did not override env: %+v", m)
+		}
+		if m.CAFile != "/etc/ssl/yaml-ca.pem" {
+			t.Errorf("CAFile = %q, want /etc/ssl/yaml-ca.pem", m.CAFile)
+		}
+		if m.Headers["X-Env"].Value() != "yaml-base" || m.Headers["X-Sig"].Value() != "yaml-signal" {
+			t.Errorf("YAML headers did not override env")
+		}
+		if cfg.OTLP.ResolvedLogs().Endpoint != "https://yaml-base.example:4318" {
+			t.Errorf("logs endpoint = %q, want yaml-base", cfg.OTLP.ResolvedLogs().Endpoint)
+		}
+	})
+}
+
+func TestLoadBytes_ValidationErrorsAndNoSecretLeak(t *testing.T) {
+	const canary = "CANARY_SECRET_MUST_NOT_LEAK_42"
+	env := map[string]string{
+		"VALID_TOK":                  canary,
+		"EMPTY_TOK":                  "   \t\n ",
+		"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer " + canary,
+	}
+	files := map[string]string{
+		"/run/secrets/valid": canary,
+		"/run/secrets/empty": "  \n\r\n",
+	}
+	opts := baseOpts(env, files)
+
+	cases := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name:    "empty_yaml",
+			yaml:    "",
+			wantErr: "empty",
+		},
+		{
+			name: "multi_document_yaml",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  endpoint: https://collector.example:4318
+---
+terraform:
+  organizations:
+    - name: two
+      token_env: VALID_TOK
+`,
+			wantErr: "single document",
+		},
+		{
+			name: "unknown_top_level_field",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  endpoint: https://collector.example:4318
+unknown_root: true
+`,
+			wantErr: "unknown_root",
+		},
+		{
+			name: "unknown_org_field",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+      extra_field: 123
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "extra_field",
+		},
+		{
+			name: "duplicate_yaml_key",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  endpoint: https://collector.example:4318
+  endpoint: https://collector2.example:4318
+`,
+			wantErr: "already defined",
+		},
+		{
+			name: "no_organizations",
+			yaml: `
+terraform:
+  organizations: []
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "at least one organization",
+		},
+		{
+			name: "both_token_env_and_file",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+      token_file: /run/secrets/valid
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "never both",
+		},
+		{
+			name: "missing_token_ref",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "required",
+		},
+		{
+			name: "unset_token_env",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: MISSING_TOK
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "MISSING_TOK",
+		},
+		{
+			name: "empty_token_env",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: EMPTY_TOK
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "EMPTY_TOK",
+		},
+		{
+			name: "missing_token_file",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_file: /run/secrets/does-not-exist
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "/run/secrets/does-not-exist",
+		},
+		{
+			name: "empty_token_file",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_file: /run/secrets/empty
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "/run/secrets/empty",
+		},
+		{
+			name: "duplicate_org_name",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+    - name: example
+      token_file: /run/secrets/valid
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "duplicate organization name",
+		},
+		{
+			name: "duplicate_org_alias",
+			yaml: `
+terraform:
+  organizations:
+    - name: org-a
+      alias: shared
+      token_env: VALID_TOK
+    - name: org-b
+      alias: shared
+      token_file: /run/secrets/valid
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "duplicate organization alias",
+		},
+		{
+			name: "alias_collides_with_other_org_name",
+			yaml: `
+terraform:
+  organizations:
+    - name: org-a
+      token_env: VALID_TOK
+    - name: org-b
+      alias: org-a
+      token_file: /run/secrets/valid
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "collides with organization name",
+		},
+		{
+			name: "duplicate_org_id",
+			yaml: `
+terraform:
+  organizations:
+    - name: org-a
+      id: org-111
+      token_env: VALID_TOK
+    - name: org-b
+      id: org-111
+      token_file: /run/secrets/valid
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "duplicate organization id",
+		},
+		{
+			name: "neither_otlp_nor_prometheus",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  enabled: false
+prometheus:
+  enabled: false
+`,
+			wantErr: "at least one metric output",
+		},
+		{
+			name: "prometheus_only_with_audit_enabled",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+      audit:
+        enabled: true
+        token_file: /run/secrets/valid
+otlp:
+  enabled: false
+prometheus:
+  enabled: true
+`,
+			wantErr: "audit logging requires an enabled OTLP log sink",
+		},
+		{
+			name: "otlp_enabled_without_endpoint",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  enabled: true
+`,
+			wantErr: "OTLP endpoint is required",
+		},
+		{
+			name: "invalid_duration",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  endpoint: https://collector.example:4318
+scheduler:
+  inventory_interval: not-a-duration
+`,
+			wantErr: "invalid duration",
+		},
+		{
+			name: "invalid_origin_url_with_credentials",
+			yaml: `
+terraform:
+  api_url: https://user:pass@app.terraform.io
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "must not embed credentials",
+		},
+		{
+			name: "conflicting_prometheus_and_admin_listeners",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  enabled: false
+prometheus:
+  enabled: true
+  listen: 127.0.0.1:8080
+admin:
+  listen: 127.0.0.1:8080
+`,
+			wantErr: "listener conflict",
+		},
+		{
+			name: "conflicting_wildcard_webhook_and_admin_listeners",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+      webhook:
+        enabled: true
+        secret_env: VALID_TOK
+otlp:
+  endpoint: https://collector.example:4318
+admin:
+  listen: 127.0.0.1:8080
+webhook:
+  listen: :8080
+`,
+			wantErr: "listener conflict",
+		},
+		{
+			name: "negative_workspace_limit",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  endpoint: https://collector.example:4318
+cardinality:
+  workspace_limit: -1
+`,
+			wantErr: "workspace_limit",
+		},
+		{
+			name: "zero_requests_per_second",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+otlp:
+  endpoint: https://collector.example:4318
+scheduler:
+  requests_per_second: -5
+`,
+			wantErr: "requests_per_second",
+		},
+		{
+			name: "native_metrics_requires_org_id",
+			yaml: `
+terraform:
+  organizations:
+    - name: example
+      token_env: VALID_TOK
+      native_metrics:
+        enabled: true
+        token_file: /run/secrets/valid
+otlp:
+  endpoint: https://collector.example:4318
+`,
+			wantErr: "id is required when native_metrics is enabled",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadBytes([]byte(tc.yaml), opts)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+			if strings.Contains(err.Error(), canary) {
+				t.Fatalf("secret canary %q leaked in error message: %v", canary, err)
+			}
+		})
+	}
+}
+
+func TestGeneratedSchemaAndExampleMatchCommittedFiles(t *testing.T) {
+	schemaBytes, err := config.GenerateSchema()
+	if err != nil {
+		t.Fatalf("GenerateSchema: %v", err)
+	}
+	exampleBytes, err := config.GenerateExampleYAML()
+	if err != nil {
+		t.Fatalf("GenerateExampleYAML: %v", err)
+	}
+
+	// Verify determinism across repeated calls.
+	schemaBytes2, err := config.GenerateSchema()
+	if err != nil || !bytes.Equal(schemaBytes, schemaBytes2) {
+		t.Fatalf("GenerateSchema is not deterministic")
+	}
+
+	committedSchema, err := os.ReadFile(filepath.Join("..", "..", "docs", "config.schema.json"))
+	if err != nil {
+		t.Fatalf("read docs/config.schema.json: %v", err)
+	}
+	if !bytes.Equal(schemaBytes, committedSchema) {
+		t.Fatalf("docs/config.schema.json is out of date; run `go run ./cmd/genconfig`")
+	}
+
+	committedExample, err := os.ReadFile(filepath.Join("..", "..", "docs", "config.example.yaml"))
+	if err != nil {
+		t.Fatalf("read docs/config.example.yaml: %v", err)
+	}
+	if !bytes.Equal(exampleBytes, committedExample) {
+		t.Fatalf("docs/config.example.yaml is out of date; run `go run ./cmd/genconfig`")
+	}
+
+	// Validate example YAML loads strictly via LoadBytes.
+	opts := baseOpts(
+		map[string]string{"SANDBOX_TOKEN": "synthetic-sandbox-token"},
+		map[string]string{"/run/secrets/terraform": "synthetic-example-token\n"},
+	)
+	if _, err := config.LoadBytes(committedExample, opts); err != nil {
+		t.Fatalf("committed example YAML failed LoadBytes: %v", err)
+	}
+
+	// Validate example YAML against the committed JSON Schema.
+	var rawInstance any
+	if err := yaml.Load(committedExample, &rawInstance); err != nil {
+		t.Fatalf("yaml.Load example into generic value: %v", err)
+	}
+	schemaDoc, err := jsv6.UnmarshalJSON(bytes.NewReader(committedSchema))
+	if err != nil {
+		t.Fatalf("UnmarshalJSON schema: %v", err)
+	}
+	compiler := jsv6.NewCompiler()
+	const schemaURL = "https://github.com/rknightion/hcp2otel/docs/config.schema.json"
+	if err := compiler.AddResource(schemaURL, schemaDoc); err != nil {
+		t.Fatalf("AddResource schema: %v", err)
+	}
+	compiled, err := compiler.Compile(schemaURL)
+	if err != nil {
+		t.Fatalf("Compile schema: %v", err)
+	}
+	if err := compiled.Validate(rawInstance); err != nil {
+		t.Fatalf("committed example YAML does not conform to committed JSON Schema: %v", err)
+	}
+}
+
+func TestLoad_RealTempFile(t *testing.T) {
+	dir := t.TempDir()
+	secFile := filepath.Join(dir, "tf.token")
+	if err := os.WriteFile(secFile, []byte("CANARY_TEMPFILE_TOKEN\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(dir, "config.yaml")
+	content := fmt.Sprintf(`
+terraform:
+  organizations:
+    - name: example
+      token_file: %q
+otlp:
+  endpoint: https://collector.example:4318
+`, secFile)
+	if err := os.WriteFile(cfgFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgFile)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if cfg.Terraform.Organizations[0].Token.Value() != "CANARY_TEMPFILE_TOKEN" {
+		t.Fatalf("unexpected token value")
+	}
+	if _, err := config.Load(""); err == nil {
+		t.Fatalf("expected error for empty config path")
+	}
+	if _, err := config.Load(filepath.Join(dir, "missing.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected ErrNotExist for missing file, got %v", err)
+	}
+}
