@@ -116,6 +116,17 @@ groups:
           summary: "hcp2otel collector {{ $labels.collector }} is {{ $labels.coverage }} for {{ $labels.hcp_organization_id }}"
           description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has coverage state {{ $labels.coverage }} for at least 5m. Inspect /admin or /status for budget cooldowns, permissions, or upstream errors."
 
+      - alert: Hcp2OtelCollectorPartialCoverage
+        expr: |
+          hcp2otel_collection_status{scope="organization",coverage="partial"} == 1
+        for: 15m
+        labels:
+          severity: warning
+          component: exporter
+        annotations:
+          summary: "hcp2otel collector {{ $labels.collector }} has persistent partial coverage for {{ $labels.hcp_organization_id }}"
+          description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has reported coverage=partial for at least 15m, indicating degraded visibility while healthy-only domain alerts stay suppressed. Inspect /admin or /status for denied sub-resources or skipped pages."
+
       - alert: Hcp2OtelCollectionStale
         expr: |
           (

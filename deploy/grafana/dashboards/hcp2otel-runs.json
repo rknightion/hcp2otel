@@ -94,6 +94,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -135,7 +136,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_run_active{scope=\"$scope\",hcp_organization_id=~\"$organization\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_run_active{scope=\"$scope\",hcp_organization_id=~\"$organization\"})",
           "refId": "A",
           "legendFormat": "active",
           "range": true
@@ -156,6 +157,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -197,7 +199,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(hcp_terraform_run_completed_total{scope=\"$scope\",hcp_organization_id=~\"$organization\"}[1h])) or vector(0)",
+          "expr": "sum(increase(hcp_terraform_run_completed_total{scope=\"$scope\",hcp_organization_id=~\"$organization\"}[1h]))",
           "refId": "A",
           "legendFormat": "completed",
           "range": true
@@ -218,6 +220,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -263,7 +266,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(increase(hcp_terraform_run_completed_total{scope=\"$scope\",hcp_organization_id=~\"$organization\",outcome=\"errored\"}[1h])) or vector(0)",
+          "expr": "sum(increase(hcp_terraform_run_completed_total{scope=\"$scope\",hcp_organization_id=~\"$organization\",outcome=\"errored\"}[1h]))",
           "refId": "A",
           "legendFormat": "errored",
           "range": true
@@ -284,6 +287,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [

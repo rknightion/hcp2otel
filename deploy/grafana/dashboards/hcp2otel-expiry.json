@@ -94,6 +94,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -139,7 +140,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_token_count{scope=\"organization\",hcp_organization_id=~\"$organization\",expiry_band=\"expired\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_token_count{scope=\"organization\",hcp_organization_id=~\"$organization\",expiry_band=\"expired\"})",
           "refId": "A",
           "legendFormat": "expired",
           "range": true
@@ -160,6 +161,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -205,7 +207,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_token_count{scope=\"organization\",hcp_organization_id=~\"$organization\",expiry_band=\"0-7d\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_token_count{scope=\"organization\",hcp_organization_id=~\"$organization\",expiry_band=\"0-7d\"})",
           "refId": "A",
           "legendFormat": "0-7d",
           "range": true
@@ -226,6 +228,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -267,7 +270,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_token_count{scope=\"organization\",hcp_organization_id=~\"$organization\",expiry_band=\"7-30d\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_token_count{scope=\"organization\",hcp_organization_id=~\"$organization\",expiry_band=\"7-30d\"})",
           "refId": "A",
           "legendFormat": "7-30d",
           "range": true
@@ -288,6 +291,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -329,7 +333,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_token_revoked_count{scope=\"organization\",hcp_organization_id=~\"$organization\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_token_revoked_count{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
           "refId": "A",
           "legendFormat": "revoked",
           "range": true
@@ -350,6 +354,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -395,7 +400,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_team_count{scope=\"organization\",hcp_organization_id=~\"$organization\",token_access=\"denied\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_team_count{scope=\"organization\",hcp_organization_id=~\"$organization\",token_access=\"denied\"})",
           "refId": "A",
           "legendFormat": "denied",
           "range": true

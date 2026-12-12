@@ -94,6 +94,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -135,7 +136,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"healthy\"} == 1) or vector(0)",
+          "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"healthy\"})",
           "refId": "A",
           "legendFormat": "healthy",
           "range": true
@@ -156,6 +157,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -201,7 +203,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=~\"partial|stale|denied|unavailable|unknown\"} == 1) or vector(0)",
+          "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=~\"partial|stale|denied|unavailable|unknown\"})",
           "refId": "A",
           "legendFormat": "degraded",
           "range": true
@@ -222,6 +224,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -292,6 +295,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -371,6 +375,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -433,6 +438,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -495,6 +501,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -536,7 +543,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_run_active{scope=\"$scope\",hcp_organization_id=~\"$organization\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_run_active{scope=\"$scope\",hcp_organization_id=~\"$organization\"})",
           "refId": "A",
           "legendFormat": "active",
           "range": true
@@ -557,6 +564,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -602,7 +610,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=\"drifted\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=\"drifted\"})",
           "refId": "A",
           "legendFormat": "drifted",
           "range": true

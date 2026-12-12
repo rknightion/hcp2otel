@@ -266,3 +266,33 @@ tests:
             exp_annotations:
               summary: "Expired team authentication tokens present in org-synth-01"
               description: "Organization org-synth-01 has 1 expired team authentication token(s) reported in UTC expiry band expired."
+
+  # 7. Persistent partial collector coverage (e.g. teams readable, team tokens denied) must surface an alert
+  # while healthy coverage must not.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-partial-06",collector="tokens",coverage="partial"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-partial-06",collector="tokens"}'
+        values: '60+0x20'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="tokens",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="tokens",coverage="partial"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: Hcp2OtelCollectorPartialCoverage
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: Hcp2OtelCollectorPartialCoverage
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: exporter
+              scope: organization
+              hcp_organization_id: org-partial-06
+              collector: tokens
+              coverage: partial
+            exp_annotations:
+              summary: "hcp2otel collector tokens has persistent partial coverage for org-partial-06"
+              description: "Collector tokens for organization org-partial-06 has reported coverage=partial for at least 15m, indicating degraded visibility while healthy-only domain alerts stay suppressed. Inspect /admin or /status for denied sub-resources or skipped pages."

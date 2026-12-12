@@ -94,6 +94,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -135,7 +136,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=\"clean\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=\"clean\"})",
           "refId": "A",
           "legendFormat": "clean",
           "range": true
@@ -156,6 +157,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -201,7 +203,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=\"drifted\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=\"drifted\"})",
           "refId": "A",
           "legendFormat": "drifted",
           "range": true
@@ -222,6 +224,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -267,7 +270,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=\"failed_checks\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=\"failed_checks\"})",
           "refId": "A",
           "legendFormat": "failed_checks",
           "range": true
@@ -288,6 +291,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -333,7 +337,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=~\"stale|never_assessed|unknown\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=~\"stale|never_assessed|unknown\"})",
           "refId": "A",
           "legendFormat": "uncovered",
           "range": true
@@ -354,6 +358,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -416,6 +421,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [

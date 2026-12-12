@@ -355,6 +355,11 @@ func TestObservability_GrafanaProvisioningAndDashboards(t *testing.T) {
 			Options struct {
 				Content string `json:"content"`
 			} `json:"options"`
+			FieldConfig struct {
+				Defaults struct {
+					NoValue string `json:"noValue"`
+				} `json:"defaults"`
+			} `json:"fieldConfig"`
 		} `json:"panels"`
 	}
 
@@ -443,6 +448,12 @@ func TestObservability_GrafanaProvisioningAndDashboards(t *testing.T) {
 				}
 				for _, tgt := range p.Targets {
 					validatePromQLAgainstCatalogue(t, spec.file+" / "+p.Title+" ("+tgt.RefID+")", tgt.Expr, entries)
+					if strings.Contains(tgt.Expr, "hcp_terraform_") && strings.Contains(tgt.Expr, "vector(0)") {
+						t.Errorf("%s panel %q must not fabricate 0 with vector(0) on domain metric %q; preserve No data when disabled/denied", spec.file, p.Title, tgt.Expr)
+					}
+				}
+				if p.Type == "stat" && p.FieldConfig.Defaults.NoValue == "" {
+					t.Errorf("%s stat panel %q must configure fieldConfig.defaults.noValue", spec.file, p.Title)
 				}
 			}
 		}
@@ -483,17 +494,18 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 	}
 
 	requiredAlerts := map[string]bool{
-		"Hcp2OtelCollectorUnhealthy":     false,
-		"Hcp2OtelCollectionStale":        false,
-		"Hcp2OtelExportDrops":            false,
-		"Hcp2OtelRunFailureRateHigh":     false,
-		"Hcp2OtelRunErrorsBurst":         false,
-		"Hcp2OtelAgentPoolSaturated":     false,
-		"Hcp2OtelRunsQueuedHigh":         false,
-		"Hcp2OtelAssessmentsStale":       false,
-		"Hcp2OtelWorkspaceDriftDetected": false,
-		"Hcp2OtelTokensExpiringSoon":     false,
-		"Hcp2OtelTokensExpired":          false,
+		"Hcp2OtelCollectorUnhealthy":       false,
+		"Hcp2OtelCollectorPartialCoverage": false,
+		"Hcp2OtelCollectionStale":          false,
+		"Hcp2OtelExportDrops":              false,
+		"Hcp2OtelRunFailureRateHigh":       false,
+		"Hcp2OtelRunErrorsBurst":           false,
+		"Hcp2OtelAgentPoolSaturated":       false,
+		"Hcp2OtelRunsQueuedHigh":           false,
+		"Hcp2OtelAssessmentsStale":         false,
+		"Hcp2OtelWorkspaceDriftDetected":   false,
+		"Hcp2OtelTokensExpiringSoon":       false,
+		"Hcp2OtelTokensExpired":            false,
 	}
 	domainAlerts := map[string]bool{
 		"Hcp2OtelRunFailureRateHigh":     true,

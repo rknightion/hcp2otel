@@ -94,6 +94,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -135,7 +136,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_agent_count{scope=\"organization\",hcp_organization_id=~\"$organization\",status=\"idle\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_agent_count{scope=\"organization\",hcp_organization_id=~\"$organization\",status=\"idle\"})",
           "refId": "A",
           "legendFormat": "idle",
           "range": true
@@ -156,6 +157,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -197,7 +199,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_agent_count{scope=\"organization\",hcp_organization_id=~\"$organization\",status=\"busy\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_agent_count{scope=\"organization\",hcp_organization_id=~\"$organization\",status=\"busy\"})",
           "refId": "A",
           "legendFormat": "busy",
           "range": true
@@ -218,6 +220,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -263,7 +266,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_agent_pool_offline{scope=\"organization\",hcp_organization_id=~\"$organization\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_agent_pool_offline{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
           "refId": "A",
           "legendFormat": "offline",
           "range": true
@@ -284,6 +287,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -325,7 +329,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_agent_pool_queued_runs{scope=\"organization\",hcp_organization_id=~\"$organization\"}) or vector(0)",
+          "expr": "sum(hcp_terraform_agent_pool_queued_runs{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
           "refId": "A",
           "legendFormat": "queued",
           "range": true
@@ -346,6 +350,7 @@
             "mode": "thresholds"
           },
           "mappings": [],
+          "noValue": "No data",
           "thresholds": {
             "mode": "absolute",
             "steps": [

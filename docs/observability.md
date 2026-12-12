@@ -37,7 +37,7 @@ When OTLP logs are ingested into Loki (`service_name="hcp2otel"`), `hcp2otel` at
 
 [`deploy/alerts/hcp2otel-rules.yaml`](../deploy/alerts/hcp2otel-rules.yaml) provides portable Prometheus recording and alert rules across exporter health, runs, agent capacity, drift, and token expiry.
 
-- **Freshness guards**: Domain alerts require both `hcp2otel_collection_status{scope="organization",coverage="healthy"} == 1` and `hcp2otel_collection_age_seconds` within that collector's freshness limit before firing. Exporter outages or stale snapshots trigger `Hcp2OtelCollectorUnhealthy` or `Hcp2OtelCollectionStale` instead of false-positive domain alerts.
+- **Freshness guards**: Domain alerts require both `hcp2otel_collection_status{scope="organization",coverage="healthy"} == 1` and `hcp2otel_collection_age_seconds` within that collector's freshness limit before firing. Exporter outages, stale snapshots, or persistent partial coverage trigger `Hcp2OtelCollectorUnhealthy`, `Hcp2OtelCollectionStale`, or `Hcp2OtelCollectorPartialCoverage` instead of false-positive domain alerts.
 - **Quiet-organisation guard**: `Hcp2OtelRunFailureRateHigh` requires at least `hcp2otel:threshold:run_failure_min_samples` (default `5`) completed runs in 15m so silent or low-volume organisations never trigger failure-rate alerts.
 - **Threshold tuning**: Override recording rules in the `hcp2otel.thresholds` group (`hcp2otel:threshold:*`), or edit the inline fallback `vector(...)` defaults directly in the alert expressions.
 
