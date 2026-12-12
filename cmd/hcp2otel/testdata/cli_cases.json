@@ -1,0 +1,32 @@
+[
+  {
+    "name": "version flag",
+    "args": ["--version"],
+    "want_exit": 0,
+    "want_stdout": "hcp2otel dev"
+  },
+  {
+    "name": "help flag",
+    "args": ["--help"],
+    "want_exit": 0,
+    "want_stderr": "Usage of hcp2otel:"
+  },
+  {
+    "name": "no args not ready",
+    "args": [],
+    "want_exit": 1,
+    "want_stderr": "Collection is not available yet."
+  },
+  {
+    "name": "unexpected positional arg",
+    "args": ["extra"],
+    "want_exit": 2,
+    "want_stderr": "Usage of hcp2otel:"
+  },
+  {
+    "name": "unknown flag",
+    "args": ["--unknown"],
+    "want_exit": 2,
+    "want_stderr": "Usage of hcp2otel:"
+  }
+]
