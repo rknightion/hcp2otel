@@ -1,0 +1,30 @@
+[
+  {
+    "id": "apool-ex-01",
+    "type": "agent-pools",
+    "attributes": {
+      "name": "prod-pool",
+      "created-at": "2025-02-01T09:00:00Z",
+      "organization-scoped": false,
+      "agent-count": 3
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } },
+      "workspaces": { "data": [{ "id": "ws-ex-02", "type": "workspaces" }] }
+    }
+  },
+  {
+    "id": "apool-ex-02",
+    "type": "agent-pools",
+    "attributes": {
+      "name": "shared-pool",
+      "created-at": "2025-03-01T09:00:00Z",
+      "organization-scoped": true,
+      "agent-count": 2
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } },
+      "workspaces": { "data": [] }
+    }
+  }
+]

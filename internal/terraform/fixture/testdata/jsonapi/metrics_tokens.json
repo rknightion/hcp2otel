@@ -1,0 +1,15 @@
+[
+  {
+    "id": "mtok-ex-01",
+    "type": "metrics-tokens",
+    "attributes": {
+      "name": "synthetic-metrics-reader",
+      "token-id": "mtok-ex-01",
+      "created-at": "2026-06-01T10:00:00Z",
+      "expires-at": null
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  }
+]

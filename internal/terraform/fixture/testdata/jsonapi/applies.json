@@ -1,0 +1,18 @@
+[
+  {
+    "id": "apply-ex-01",
+    "type": "applies",
+    "attributes": {
+      "execution-details": { "mode": "remote" },
+      "status": "finished",
+      "status-timestamps": {
+        "started-at": "2026-12-12T11:24:20Z",
+        "finished-at": "2026-12-12T11:30:00Z"
+      },
+      "resource-additions": 2,
+      "resource-changes": 1,
+      "resource-destructions": 0,
+      "resource-imports": 0
+    }
+  }
+]

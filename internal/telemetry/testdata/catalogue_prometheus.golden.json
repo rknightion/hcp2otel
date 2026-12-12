@@ -1,0 +1,571 @@
+[
+  {
+    "otlp_name": "hcp.terraform.workspace.count",
+    "family_name": "hcp_terraform_workspace_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_workspace_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "execution_mode": "execution_mode",
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "lock_state": "lock_state",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "execution_mode",
+        "Value": "remote"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "lock_state",
+        "Value": "locked"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.resource.count",
+    "family_name": "hcp_terraform_resource_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_resource_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.run.active",
+    "family_name": "hcp_terraform_run_active",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_run_active"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "phase": "phase",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "phase",
+        "Value": "pending"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.run.completed",
+    "family_name": "hcp_terraform_run_completed_total",
+    "type": "counter",
+    "series_names": [
+      "hcp_terraform_run_completed_total"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "operation": "operation",
+      "outcome": "outcome",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "operation",
+        "Value": "plan_apply"
+      },
+      {
+        "Key": "outcome",
+        "Value": "applied"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.run.duration",
+    "family_name": "hcp_terraform_run_duration_seconds",
+    "type": "histogram",
+    "series_names": [
+      "hcp_terraform_run_duration_seconds_bucket",
+      "hcp_terraform_run_duration_seconds_sum",
+      "hcp_terraform_run_duration_seconds_count"
+    ],
+    "series_per_point": 14,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "outcome": "outcome",
+      "phase": "phase",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "outcome",
+        "Value": "applied"
+      },
+      {
+        "Key": "phase",
+        "Value": "queue"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ],
+    "cumulative_counts": [
+      0,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      3
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.assessment.count",
+    "family_name": "hcp_terraform_assessment_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_assessment_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "result": "result",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "result",
+        "Value": "clean"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.agent.count",
+    "family_name": "hcp_terraform_agent_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_agent_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "pool": "pool",
+      "scope": "scope",
+      "status": "status"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "pool",
+        "Value": "apool-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      },
+      {
+        "Key": "status",
+        "Value": "idle"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.policy.count",
+    "family_name": "hcp_terraform_policy_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_policy_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "enforcement": "enforcement",
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "result": "result",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "enforcement",
+        "Value": "advisory"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "result",
+        "Value": "passed"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.token.count",
+    "family_name": "hcp_terraform_token_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_token_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "expiry_band": "expiry_band",
+      "hcp.organization.id": "hcp_organization_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "expiry_band",
+        "Value": "expired"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.cost.delta",
+    "family_name": "hcp_terraform_cost_delta",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_cost_delta"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "currency": "currency",
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "currency",
+        "Value": "USD"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp2otel.collection.age",
+    "family_name": "hcp2otel_collection_age_seconds",
+    "type": "gauge",
+    "series_names": [
+      "hcp2otel_collection_age_seconds"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "collector": "collector",
+      "hcp.organization.id": "hcp_organization_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "collector",
+        "Value": "inventory"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp2otel.collection.last_success",
+    "family_name": "hcp2otel_collection_last_success_seconds",
+    "type": "gauge",
+    "series_names": [
+      "hcp2otel_collection_last_success_seconds"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "collector": "collector",
+      "hcp.organization.id": "hcp_organization_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "collector",
+        "Value": "inventory"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp2otel.collection.status",
+    "family_name": "hcp2otel_collection_status",
+    "type": "gauge",
+    "series_names": [
+      "hcp2otel_collection_status"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "collector": "collector",
+      "coverage": "coverage",
+      "hcp.organization.id": "hcp_organization_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "collector",
+        "Value": "inventory"
+      },
+      {
+        "Key": "coverage",
+        "Value": "healthy"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp2otel.request.count",
+    "family_name": "hcp2otel_request_count_total",
+    "type": "counter",
+    "series_names": [
+      "hcp2otel_request_count_total"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "route_template": "route_template",
+      "scope": "scope",
+      "status_class": "status_class"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "route_template",
+        "Value": "explorer_workspaces"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      },
+      {
+        "Key": "status_class",
+        "Value": "2xx"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp2otel.export.dropped",
+    "family_name": "hcp2otel_export_dropped_total",
+    "type": "counter",
+    "series_names": [
+      "hcp2otel_export_dropped_total"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "reason": "reason",
+      "scope": "scope",
+      "signal": "signal"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "reason",
+        "Value": "queue_full"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      },
+      {
+        "Key": "signal",
+        "Value": "metrics"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp2otel.cardinality.excluded",
+    "family_name": "hcp2otel_cardinality_excluded",
+    "type": "gauge",
+    "series_names": [
+      "hcp2otel_cardinality_excluded"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "entity_type": "entity_type",
+      "hcp.organization.id": "hcp_organization_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "entity_type",
+        "Value": "workspace"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ]
+  }
+]

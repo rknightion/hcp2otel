@@ -1,0 +1,102 @@
+[
+  {
+    "id": "aud-ex-005",
+    "version": "0",
+    "type": "organization",
+    "timestamp": "2026-12-12T11:55:00Z",
+    "auth": {
+      "accessor_id": "user-synth-01",
+      "description": "Synthetic User Token",
+      "type": "User",
+      "impersonator_id": null,
+      "organization_id": "org-example-01"
+    },
+    "request": { "id": "req-synth-005" },
+    "resource": {
+      "id": "run-ex-02",
+      "type": "run",
+      "action": "create",
+      "meta": { "status": "planning" }
+    }
+  },
+  {
+    "id": "aud-ex-004",
+    "version": "0",
+    "type": "organization",
+    "timestamp": "2026-12-12T11:50:00Z",
+    "auth": {
+      "accessor_id": "ttok-owners-01",
+      "description": "Synthetic Team Token",
+      "type": "Team",
+      "impersonator_id": null,
+      "organization_id": "org-example-01"
+    },
+    "request": { "id": "req-synth-004" },
+    "resource": {
+      "id": "ws-ex-02",
+      "type": "workspace",
+      "action": "lock",
+      "meta": { "locked": true }
+    }
+  },
+  {
+    "id": "aud-ex-003",
+    "version": "0",
+    "type": "organization",
+    "timestamp": "2026-12-12T11:50:00Z",
+    "auth": {
+      "accessor_id": "ttok-owners-01",
+      "description": "Synthetic Team Token",
+      "type": "Team",
+      "impersonator_id": null,
+      "organization_id": "org-example-01"
+    },
+    "request": { "id": "req-synth-003" },
+    "resource": {
+      "id": "pol-ex-02",
+      "type": "policy",
+      "action": "update",
+      "meta": { "enforcement": "advisory" }
+    }
+  },
+  {
+    "id": "aud-ex-002",
+    "version": "0",
+    "type": "organization",
+    "timestamp": "2026-12-12T11:45:00Z",
+    "auth": {
+      "accessor_id": "user-synth-02",
+      "description": "Synthetic Reviewer",
+      "type": "User",
+      "impersonator_id": null,
+      "organization_id": "org-example-01"
+    },
+    "request": { "id": "req-synth-002" },
+    "resource": {
+      "id": "run-ex-03",
+      "type": "run",
+      "action": "errored",
+      "meta": { "status": "errored" }
+    }
+  },
+  {
+    "id": "aud-ex-001",
+    "version": "0",
+    "type": "organization",
+    "timestamp": "2026-12-12T11:30:00Z",
+    "auth": {
+      "accessor_id": "user-synth-01",
+      "description": "Synthetic User Token",
+      "type": "User",
+      "impersonator_id": null,
+      "organization_id": "org-example-01"
+    },
+    "request": { "id": "req-synth-001" },
+    "resource": {
+      "id": "run-ex-01",
+      "type": "run",
+      "action": "apply",
+      "meta": { "status": "applied" }
+    }
+  }
+]

@@ -1,0 +1,47 @@
+[
+  {
+    "id": "prj-platform-01",
+    "type": "projects",
+    "attributes": {
+      "name": "platform",
+      "description": "Core platform infrastructure",
+      "created-at": "2025-02-01T08:00:00Z",
+      "default-execution-mode": "remote"
+    },
+    "relationships": {
+      "organization": {
+        "data": { "id": "example-org", "type": "organizations" }
+      }
+    }
+  },
+  {
+    "id": "prj-app-02",
+    "type": "projects",
+    "attributes": {
+      "name": "app",
+      "description": "Application workloads",
+      "created-at": "2025-03-10T11:30:00Z",
+      "default-execution-mode": "agent"
+    },
+    "relationships": {
+      "organization": {
+        "data": { "id": "example-org", "type": "organizations" }
+      }
+    }
+  },
+  {
+    "id": "prj-sbx-01",
+    "type": "projects",
+    "attributes": {
+      "name": "sandbox-default",
+      "description": "Sandbox project",
+      "created-at": "2025-06-01T10:15:00Z",
+      "default-execution-mode": "remote"
+    },
+    "relationships": {
+      "organization": {
+        "data": { "id": "sandbox-org", "type": "organizations" }
+      }
+    }
+  }
+]

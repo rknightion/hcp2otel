@@ -1,0 +1,957 @@
+[
+  {
+    "name": "hcp.terraform.workspace.count",
+    "kind": "gauge",
+    "unit": "{workspace}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (workspace read permission; Explorer preferred when permitted).",
+    "dimensions": [
+      {
+        "key": "execution_mode",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "remote",
+          "local",
+          "agent",
+          "unknown"
+        ]
+      },
+      {
+        "key": "lock_state",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "locked",
+          "unlocked",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "execution_mode",
+          "Value": "remote"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "lock_state",
+          "Value": "locked"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.resource.count",
+    "kind": "gauge",
+    "unit": "{resource}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (null Explorer resource counts omitted as unknown).",
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.run.active",
+    "kind": "gauge",
+    "unit": "{run}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "runs",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (run read permission).",
+    "dimensions": [
+      {
+        "key": "phase",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "pending",
+          "queued",
+          "planning",
+          "cost_estimating",
+          "policy_checking",
+          "awaiting_confirmation",
+          "applying",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "phase",
+          "Value": "pending"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.run.completed",
+    "kind": "counter",
+    "unit": "{run}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "runs",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (run read permission).",
+    "dimensions": [
+      {
+        "key": "outcome",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "applied",
+          "planned_and_finished",
+          "planned_and_saved",
+          "errored",
+          "canceled",
+          "discarded",
+          "policy_soft_failed",
+          "unknown"
+        ]
+      },
+      {
+        "key": "operation",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "plan_apply",
+          "plan_only",
+          "refresh_only",
+          "destroy",
+          "save_plan",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "operation",
+          "Value": "plan_apply"
+        },
+        {
+          "Key": "outcome",
+          "Value": "applied"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 7
+    }
+  },
+  {
+    "name": "hcp.terraform.run.duration",
+    "kind": "histogram",
+    "unit": "s",
+    "allowed_scopes": [
+      "organization"
+    ],
+    "collector": "runs",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (computed only from ordered source timestamps; organization scope).",
+    "buckets": [
+      1,
+      5,
+      10,
+      30,
+      60,
+      120,
+      300,
+      600,
+      1200,
+      1800,
+      3600
+    ],
+    "dimensions": [
+      {
+        "key": "phase",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "queue",
+          "plan",
+          "apply",
+          "total",
+          "unknown"
+        ]
+      },
+      {
+        "key": "outcome",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "applied",
+          "planned_and_finished",
+          "planned_and_saved",
+          "errored",
+          "canceled",
+          "discarded",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "outcome",
+          "Value": "applied"
+        },
+        {
+          "Key": "phase",
+          "Value": "queue"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        }
+      ],
+      "histogram_sum": 4047.5,
+      "histogram_count": 3,
+      "bucket_counts": [
+        0,
+        1,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ]
+    }
+  },
+  {
+    "name": "hcp.terraform.assessment.count",
+    "kind": "gauge",
+    "unit": "{workspace}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "assessments",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "Standard or Premium with health assessments enabled (workspace read permission).",
+    "dimensions": [
+      {
+        "key": "result",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "clean",
+          "drifted",
+          "failed_checks",
+          "stale",
+          "never_assessed",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "result",
+          "Value": "clean"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.agent.count",
+    "kind": "gauge",
+    "unit": "{agent}",
+    "allowed_scopes": [
+      "organization"
+    ],
+    "collector": "agents",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "Plan-dependent agent allowance (agent pool read permission).",
+    "dimensions": [
+      {
+        "key": "pool",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "agent_pool"
+      },
+      {
+        "key": "status",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "idle",
+          "busy",
+          "exited",
+          "errored",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "pool",
+          "Value": "apool-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        },
+        {
+          "Key": "status",
+          "Value": "idle"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.policy.count",
+    "kind": "gauge",
+    "unit": "{check}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "policy",
+    "default": "opt-in",
+    "sensitivity": "low",
+    "availability": "Free (limited), Standard or Premium (run read permission).",
+    "dimensions": [
+      {
+        "key": "enforcement",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "advisory",
+          "soft_mandatory",
+          "hard_mandatory",
+          "unknown"
+        ]
+      },
+      {
+        "key": "result",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "passed",
+          "soft_failed",
+          "hard_failed",
+          "overridden",
+          "errored",
+          "canceled",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "enforcement",
+          "Value": "advisory"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "result",
+          "Value": "passed"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.token.count",
+    "kind": "gauge",
+    "unit": "{token}",
+    "allowed_scopes": [
+      "organization"
+    ],
+    "collector": "tokens",
+    "default": "opt-in",
+    "sensitivity": "medium",
+    "availability": "Organization token or explicit team token read grant.",
+    "dimensions": [
+      {
+        "key": "expiry_band",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "expired",
+          "0-7d",
+          "7-30d",
+          "later",
+          "none",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "expiry_band",
+          "Value": "expired"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.cost.delta",
+    "kind": "gauge",
+    "unit": "{currency}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "cost",
+    "default": "opt-in",
+    "sensitivity": "medium",
+    "availability": "Standard or Premium with cost estimation enabled (run read permission).",
+    "dimensions": [
+      {
+        "key": "currency",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "USD",
+          "EUR",
+          "GBP",
+          "CAD",
+          "AUD",
+          "JPY",
+          "CHF",
+          "SEK",
+          "NOK",
+          "DKK",
+          "SGD",
+          "NZD",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "currency",
+          "Value": "USD"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp2otel.collection.age",
+    "kind": "gauge",
+    "unit": "s",
+    "allowed_scopes": [
+      "organization"
+    ],
+    "collector": "exporter",
+    "default": "always",
+    "sensitivity": "low",
+    "availability": "Always emitted by hcp2otel.",
+    "dimensions": [
+      {
+        "key": "collector",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "inventory",
+          "runs",
+          "assessments",
+          "agents",
+          "policy",
+          "tokens",
+          "cost",
+          "audit",
+          "native_metrics",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "collector",
+          "Value": "inventory"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp2otel.collection.last_success",
+    "kind": "gauge",
+    "unit": "s",
+    "allowed_scopes": [
+      "organization"
+    ],
+    "collector": "exporter",
+    "default": "always",
+    "sensitivity": "low",
+    "availability": "Always emitted by hcp2otel.",
+    "dimensions": [
+      {
+        "key": "collector",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "inventory",
+          "runs",
+          "assessments",
+          "agents",
+          "policy",
+          "tokens",
+          "cost",
+          "audit",
+          "native_metrics",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "collector",
+          "Value": "inventory"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp2otel.collection.status",
+    "kind": "gauge",
+    "unit": "{collector}",
+    "allowed_scopes": [
+      "organization"
+    ],
+    "collector": "exporter",
+    "default": "always",
+    "sensitivity": "low",
+    "availability": "Always emitted by hcp2otel.",
+    "dimensions": [
+      {
+        "key": "collector",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "inventory",
+          "runs",
+          "assessments",
+          "agents",
+          "policy",
+          "tokens",
+          "cost",
+          "audit",
+          "native_metrics",
+          "unknown"
+        ]
+      },
+      {
+        "key": "coverage",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "healthy",
+          "partial",
+          "stale",
+          "denied",
+          "unavailable",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "collector",
+          "Value": "inventory"
+        },
+        {
+          "Key": "coverage",
+          "Value": "healthy"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp2otel.request.count",
+    "kind": "counter",
+    "unit": "{request}",
+    "allowed_scopes": [
+      "global",
+      "organization"
+    ],
+    "collector": "exporter",
+    "default": "always",
+    "sensitivity": "low",
+    "availability": "Always emitted by hcp2otel.",
+    "dimensions": [
+      {
+        "key": "route_template",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "explorer_workspaces",
+          "organizations_workspaces",
+          "organizations_projects",
+          "organizations_runs",
+          "workspace_runs",
+          "run_detail",
+          "assessment_result",
+          "policy_checks",
+          "cost_estimate",
+          "agent_pools",
+          "agents",
+          "team_tokens",
+          "audit_trail",
+          "native_metrics",
+          "unknown"
+        ]
+      },
+      {
+        "key": "status_class",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "2xx",
+          "3xx",
+          "4xx",
+          "429",
+          "5xx",
+          "error",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "route_template",
+          "Value": "explorer_workspaces"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        },
+        {
+          "Key": "status_class",
+          "Value": "2xx"
+        }
+      ],
+      "value": 7
+    }
+  },
+  {
+    "name": "hcp2otel.export.dropped",
+    "kind": "counter",
+    "unit": "{record}",
+    "allowed_scopes": [
+      "global",
+      "organization"
+    ],
+    "collector": "exporter",
+    "default": "always",
+    "sensitivity": "low",
+    "availability": "Always emitted by hcp2otel.",
+    "dimensions": [
+      {
+        "key": "signal",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "metrics",
+          "logs",
+          "traces",
+          "unknown"
+        ]
+      },
+      {
+        "key": "reason",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "queue_full",
+          "timeout",
+          "rejected",
+          "partial_rejection",
+          "outbox_full",
+          "invalid",
+          "cardinality_limit",
+          "shutdown",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "reason",
+          "Value": "queue_full"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        },
+        {
+          "Key": "signal",
+          "Value": "metrics"
+        }
+      ],
+      "value": 7
+    }
+  },
+  {
+    "name": "hcp2otel.cardinality.excluded",
+    "kind": "gauge",
+    "unit": "{entity}",
+    "allowed_scopes": [
+      "organization"
+    ],
+    "collector": "exporter",
+    "default": "always",
+    "sensitivity": "low",
+    "availability": "Always emitted by hcp2otel.",
+    "dimensions": [
+      {
+        "key": "entity_type",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "workspace",
+          "project",
+          "agent_pool",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "entity_type",
+          "Value": "workspace"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        }
+      ],
+      "value": 42
+    }
+  }
+]

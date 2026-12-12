@@ -1,0 +1,21 @@
+{
+  "payload_version": 1,
+  "notification_configuration_id": "nc-ex-01",
+  "run_url": "https://app.terraform.example.invalid/app/example-org/workspaces/network-core/runs/run-ex-01",
+  "run_id": "run-ex-01",
+  "run_message": "Apply core route update",
+  "run_created_at": "2026-12-12T11:20:00.000Z",
+  "run_created_by": "synth-operator",
+  "workspace_id": "ws-ex-01",
+  "workspace_name": "network-core",
+  "organization_name": "example-org",
+  "notifications": [
+    {
+      "message": "Run applied in workspace example-org/network-core",
+      "trigger": "run:completed",
+      "run_status": "applied",
+      "run_updated_at": "2026-12-12T11:30:00.000Z",
+      "run_updated_by": "synth-operator"
+    }
+  ]
+}

@@ -1,0 +1,475 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rknightion/hcp2otel/docs/config.schema.json",
+  "$ref": "#/$defs/Config",
+  "$defs": {
+    "AdminConfig": {
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "Host:port for the private admin and health listener (default 127.0.0.1:8080)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "CardinalityConfig": {
+      "properties": {
+        "workspace_limit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum workspace IDs admitted to workspace-scoped metrics per organisation (default 1000, configurable down to 0)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "CheckpointConfig": {
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Local directory for the transactional checkpoint and outbox database (default /var/lib/hcp2otel)."
+        },
+        "max_outbox_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum pending outbox size in bytes before pausing affected log streams (default 67108864)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Config": {
+      "properties": {
+        "terraform": {
+          "$ref": "#/$defs/TerraformConfig",
+          "description": "HCP Terraform / Enterprise source configuration."
+        },
+        "otlp": {
+          "$ref": "#/$defs/OTLPConfig",
+          "description": "OpenTelemetry OTLP export configuration."
+        },
+        "prometheus": {
+          "$ref": "#/$defs/PrometheusConfig",
+          "description": "Prometheus pull endpoint configuration."
+        },
+        "cardinality": {
+          "$ref": "#/$defs/CardinalityConfig",
+          "description": "Metric series cardinality controls."
+        },
+        "scheduler": {
+          "$ref": "#/$defs/SchedulerConfig",
+          "description": "Polling budget, worker, and interval settings."
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointConfig",
+          "description": "Local transactional checkpoint and outbox storage settings."
+        },
+        "admin": {
+          "$ref": "#/$defs/AdminConfig",
+          "description": "Private admin, health, and status listener settings."
+        },
+        "webhook": {
+          "$ref": "#/$defs/WebhookConfig",
+          "description": "Webhook ingress listener settings."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "terraform"
+      ]
+    },
+    "Duration": {
+      "type": "string",
+      "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+      "description": "Go duration string such as \"30s\", \"5m\", or \"1h\"."
+    },
+    "OTLPConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable OTLP export (default true)."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Base OTLP collector endpoint (for example https://collector.example:4318)."
+        },
+        "protocol": {
+          "type": "string",
+          "enum": [
+            "http/protobuf",
+            "grpc"
+          ],
+          "description": "OTLP transport protocol (default http/protobuf)."
+        },
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Secret"
+          },
+          "type": "object",
+          "description": "Additional OTLP request headers (override OTEL_EXPORTER_OTLP_HEADERS)."
+        },
+        "timeout": {
+          "$ref": "#/$defs/Duration",
+          "description": "Per-batch OTLP export timeout (default 10s)."
+        },
+        "compression": {
+          "type": "string",
+          "enum": [
+            "none",
+            "gzip"
+          ],
+          "description": "OTLP payload compression (default none)."
+        },
+        "tls": {
+          "$ref": "#/$defs/OTLPTLSConfig",
+          "description": "OTLP client TLS settings."
+        },
+        "metrics": {
+          "$ref": "#/$defs/OTLPSignalConfig",
+          "description": "Per-signal overrides for OTLP metrics."
+        },
+        "logs": {
+          "$ref": "#/$defs/OTLPSignalConfig",
+          "description": "Per-signal overrides for OTLP logs."
+        },
+        "traces": {
+          "$ref": "#/$defs/OTLPSignalConfig",
+          "description": "Per-signal overrides for OTLP traces."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "OTLPSignalConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable this OTLP signal when OTLP export is enabled (default true)."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Signal-specific OTLP endpoint overriding otlp.endpoint and OTEL_EXPORTER_OTLP_*_ENDPOINT."
+        },
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Secret"
+          },
+          "type": "object",
+          "description": "Signal-specific OTLP headers overriding otlp.headers and environment headers."
+        },
+        "tls": {
+          "$ref": "#/$defs/OTLPTLSConfig",
+          "description": "Signal-specific OTLP TLS overrides."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "OTLPTLSConfig": {
+      "properties": {
+        "insecure": {
+          "type": "boolean",
+          "description": "Disable transport TLS (for http or insecure gRPC endpoints)."
+        },
+        "ca_file": {
+          "type": "string",
+          "description": "PEM CA bundle file path for verifying the collector certificate."
+        },
+        "cert_file": {
+          "type": "string",
+          "description": "PEM client certificate file path for mTLS."
+        },
+        "key_file": {
+          "type": "string",
+          "description": "PEM client private key file path for mTLS."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "OrganizationAuditConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable audit trail polling (requires an enabled OTLP log sink)."
+        },
+        "api_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional audit API origin override; defaults to the organisation Terraform API origin."
+        },
+        "token_env": {
+          "type": "string",
+          "description": "Environment variable holding the dedicated audit trail token."
+        },
+        "token_file": {
+          "type": "string",
+          "description": "File path holding the dedicated audit trail token."
+        },
+        "interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Audit trail polling interval (default 1m)."
+        },
+        "initial_lookback": {
+          "$ref": "#/$defs/Duration",
+          "description": "Initial audit trail lookback window (default 1h)."
+        },
+        "overlap": {
+          "$ref": "#/$defs/Duration",
+          "description": "Audit trail overlap window for deduplication (default 5m)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "OrganizationCollectorsConfig": {
+      "properties": {
+        "inventory": {
+          "type": "boolean",
+          "description": "Collect organisations, projects, and workspaces (default true)."
+        },
+        "runs": {
+          "type": "boolean",
+          "description": "Collect organisation runs (default true)."
+        },
+        "assessments": {
+          "type": "boolean",
+          "description": "Collect workspace assessment and drift results (default true)."
+        },
+        "agents": {
+          "type": "boolean",
+          "description": "Collect agent pools and agents (default true)."
+        },
+        "policies": {
+          "type": "boolean",
+          "description": "Opt in to policy check reads (default false)."
+        },
+        "cost_estimates": {
+          "type": "boolean",
+          "description": "Opt in to cost estimate reads (default false)."
+        },
+        "tokens": {
+          "type": "boolean",
+          "description": "Opt in to team token expiry reads (default false)."
+        },
+        "actor_ids": {
+          "type": "boolean",
+          "description": "Opt in to actor IDs on exported log events (default false)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "OrganizationConfig": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "HCP Terraform organisation name."
+        },
+        "id": {
+          "type": "string",
+          "description": "Optional immutable organisation ID (required when native_metrics is enabled)."
+        },
+        "alias": {
+          "type": "string",
+          "description": "Optional unique display/routing alias for this organisation."
+        },
+        "principal": {
+          "type": "string",
+          "description": "Rate-limit principal bucket name; omitted values share one default bucket."
+        },
+        "api_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional Terraform API origin override for this organisation."
+        },
+        "token_env": {
+          "type": "string",
+          "description": "Environment variable holding the Terraform API bearer token."
+        },
+        "token_file": {
+          "type": "string",
+          "description": "File path holding the Terraform API bearer token."
+        },
+        "collectors": {
+          "$ref": "#/$defs/OrganizationCollectorsConfig",
+          "description": "Per-organisation collector opt-ins."
+        },
+        "audit": {
+          "$ref": "#/$defs/OrganizationAuditConfig",
+          "description": "Optional organisation audit trail configuration."
+        },
+        "native_metrics": {
+          "$ref": "#/$defs/OrganizationNativeMetricsConfig",
+          "description": "Optional HCP native metrics feed configuration."
+        },
+        "webhook": {
+          "$ref": "#/$defs/OrganizationWebhookConfig",
+          "description": "Optional Terraform notification webhook verification settings."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name"
+      ]
+    },
+    "OrganizationNativeMetricsConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable scraping the HCP native metrics feed (requires organization id)."
+        },
+        "api_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Native metrics API origin (defaults to https://api.cloud.hashicorp.com)."
+        },
+        "token_env": {
+          "type": "string",
+          "description": "Environment variable holding the native metrics bearer token."
+        },
+        "token_file": {
+          "type": "string",
+          "description": "File path holding the native metrics bearer token."
+        },
+        "interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Native metrics polling interval (default 1m)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "OrganizationWebhookConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable Terraform notification webhook verification for this organisation."
+        },
+        "path": {
+          "type": "string",
+          "description": "HTTP path on the webhook listener (defaults to /webhooks/terraform/\u003corg\u003e)."
+        },
+        "secret_env": {
+          "type": "string",
+          "description": "Environment variable holding the HMAC-SHA512 webhook shared secret."
+        },
+        "secret_file": {
+          "type": "string",
+          "description": "File path holding the HMAC-SHA512 webhook shared secret."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "PrometheusConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable Prometheus /metrics scrape listener (default false)."
+        },
+        "listen": {
+          "type": "string",
+          "description": "Host:port for the Prometheus scrape listener (default 127.0.0.1:9464)."
+        },
+        "path": {
+          "type": "string",
+          "description": "HTTP path serving Prometheus metrics (default /metrics)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "SchedulerConfig": {
+      "properties": {
+        "requests_per_second": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Rolling request rate limit per principal (default 10)."
+        },
+        "organization_runs_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Organisation runs list rate limit per minute (default 20)."
+        },
+        "workers": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of scheduler worker goroutines (default 4)."
+        },
+        "inventory_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Inventory collection interval (default 5m)."
+        },
+        "runs_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Run collection interval (default 1m)."
+        },
+        "runs_initial_lookback": {
+          "$ref": "#/$defs/Duration",
+          "description": "Initial run history lookback window (default 1h)."
+        },
+        "runs_overlap": {
+          "$ref": "#/$defs/Duration",
+          "description": "Run polling overlap window (default 5m)."
+        },
+        "assessments_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Assessment collection interval (default 15m)."
+        },
+        "agents_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Agent pool and agent collection interval (default 2m)."
+        },
+        "tokens_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Team token expiry collection interval (default 1h)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Secret": {
+      "type": "string"
+    },
+    "TerraformConfig": {
+      "properties": {
+        "api_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Default Terraform API origin URL (defaults to https://app.terraform.io)."
+        },
+        "organizations": {
+          "items": {
+            "$ref": "#/$defs/OrganizationConfig"
+          },
+          "type": "array",
+          "minItems": 1,
+          "description": "Target HCP Terraform or Terraform Enterprise organisations."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "organizations"
+      ]
+    },
+    "WebhookConfig": {
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "Host:port for the webhook ingress listener when any organisation enables webhooks (default 127.0.0.1:8081)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  },
+  "title": "hcp2otel configuration",
+  "description": "Strict configuration schema for hcp2otel generated from internal/config."
+}

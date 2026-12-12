@@ -1,0 +1,72 @@
+[
+  {
+    "id": "agent-ex-01",
+    "type": "agents",
+    "attributes": {
+      "name": "agent-prod-01",
+      "status": "busy",
+      "ip-address": "192.0.2.11",
+      "last-ping-at": "2026-12-12T11:59:30Z",
+      "created-at": "2026-12-01T08:00:00Z"
+    },
+    "relationships": {
+      "agent-pool": { "data": { "id": "apool-ex-01", "type": "agent-pools" } }
+    }
+  },
+  {
+    "id": "agent-ex-02",
+    "type": "agents",
+    "attributes": {
+      "name": "agent-prod-02",
+      "status": "idle",
+      "ip-address": "192.0.2.12",
+      "last-ping-at": "2026-12-12T11:59:45Z",
+      "created-at": "2026-12-01T08:00:00Z"
+    },
+    "relationships": {
+      "agent-pool": { "data": { "id": "apool-ex-01", "type": "agent-pools" } }
+    }
+  },
+  {
+    "id": "agent-ex-03",
+    "type": "agents",
+    "attributes": {
+      "name": "agent-prod-03",
+      "status": "errored",
+      "ip-address": "192.0.2.13",
+      "last-ping-at": "2026-12-12T11:40:00Z",
+      "created-at": "2026-12-01T08:00:00Z"
+    },
+    "relationships": {
+      "agent-pool": { "data": { "id": "apool-ex-01", "type": "agent-pools" } }
+    }
+  },
+  {
+    "id": "agent-ex-04",
+    "type": "agents",
+    "attributes": {
+      "name": "agent-shared-01",
+      "status": "unknown",
+      "ip-address": "192.0.2.21",
+      "last-ping-at": null,
+      "created-at": "2026-12-05T08:00:00Z"
+    },
+    "relationships": {
+      "agent-pool": { "data": { "id": "apool-ex-02", "type": "agent-pools" } }
+    }
+  },
+  {
+    "id": "agent-ex-05",
+    "type": "agents",
+    "attributes": {
+      "name": "agent-shared-02",
+      "status": "exited",
+      "ip-address": "192.0.2.22",
+      "last-ping-at": "2026-12-12T10:00:00Z",
+      "created-at": "2026-12-05T08:00:00Z"
+    },
+    "relationships": {
+      "agent-pool": { "data": { "id": "apool-ex-02", "type": "agent-pools" } }
+    }
+  }
+]

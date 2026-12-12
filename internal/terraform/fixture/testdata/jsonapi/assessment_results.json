@@ -1,0 +1,62 @@
+[
+  {
+    "id": "asmt-ex-01",
+    "type": "assessment-results",
+    "attributes": {
+      "succeeded": true,
+      "all-checks-succeeded": true,
+      "checks-errored": 0,
+      "checks-failed": 0,
+      "checks-passed": 4,
+      "checks-unknown": 0,
+      "created-at": "2026-12-12T11:00:00Z",
+      "drifted": true,
+      "error-message": null,
+      "resources-drifted": 2,
+      "resources-undrifted": 40
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-ex-01", "type": "workspaces" } }
+    }
+  },
+  {
+    "id": "asmt-ex-02",
+    "type": "assessment-results",
+    "attributes": {
+      "succeeded": true,
+      "all-checks-succeeded": true,
+      "checks-errored": 0,
+      "checks-failed": 0,
+      "checks-passed": 6,
+      "checks-unknown": 0,
+      "created-at": "2026-12-12T11:15:00Z",
+      "drifted": false,
+      "error-message": null,
+      "resources-drifted": 0,
+      "resources-undrifted": 118
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-ex-02", "type": "workspaces" } }
+    }
+  },
+  {
+    "id": "asmt-ex-03",
+    "type": "assessment-results",
+    "attributes": {
+      "succeeded": false,
+      "all-checks-succeeded": false,
+      "checks-errored": 1,
+      "checks-failed": 1,
+      "checks-passed": 2,
+      "checks-unknown": 1,
+      "created-at": "2026-12-12T10:30:00Z",
+      "drifted": false,
+      "error-message": "Synthetic provider timeout during drift check",
+      "resources-drifted": 0,
+      "resources-undrifted": 0
+    },
+    "relationships": {
+      "workspace": { "data": { "id": "ws-ex-04", "type": "workspaces" } }
+    }
+  }
+]
