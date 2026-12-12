@@ -51,7 +51,17 @@ var (
 
 	WorkspaceTransferStatuses = []string{"queued", "in_progress", "paused", "completed", "failed", "canceled", telemetry.ValueUnknown}
 
-	HYOKStatuses = []string{"available", "testing", "test_failed", "revoking", "revoked", telemetry.ValueUnknown}
+	HYOKStatuses = []string{
+		"untested",
+		"available",
+		"testing",
+		"test_failed",
+		"errored",
+		"revoking",
+		"revoked",
+		"revocation_failed",
+		telemetry.ValueUnknown,
+	}
 
 	HYOKPrimaryStates = []string{"true", "false", telemetry.ValueUnknown}
 )

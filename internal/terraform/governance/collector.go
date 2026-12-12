@@ -1363,7 +1363,7 @@ func (c *Collector) normalizeHYOKStatus(raw string) string {
 		norm = "available"
 	case "pending_revocation":
 		norm = "revoking"
-	case "errored", "failed":
+	case "failed":
 		norm = "test_failed"
 	}
 	return c.hyokStatusSpec.Normalize(norm)

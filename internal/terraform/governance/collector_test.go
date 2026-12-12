@@ -1486,6 +1486,30 @@ func TestRecoverableItemsTransfersAndHYOK(t *testing.T) {
 				"workspaces-secured": 0,
 			},
 		},
+		{
+			"id":   "hkcv-4",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "revocation_failed",
+				"workspaces-secured": 1,
+			},
+		},
+		{
+			"id":   "hkcv-5",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "errored",
+				"workspaces-secured": 0,
+			},
+		},
+		{
+			"id":   "hkcv-6",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "untested",
+				"workspaces-secured": 0,
+			},
+		},
 	}
 
 	ts := httptest.NewServer(mock)
@@ -1523,8 +1547,8 @@ func TestRecoverableItemsTransfersAndHYOK(t *testing.T) {
 		t.Fatalf("RecoverableUnmanagedTotal = %v, want 16", res.RecoverableUnmanagedTotal)
 	}
 	if res.HYOKConfigurationsTotal == nil || *res.HYOKConfigurationsTotal != 2 ||
-		res.HYOKKeyVersionsTotal == nil || *res.HYOKKeyVersionsTotal != 3 ||
-		res.HYOKWorkspacesSecuredTotal == nil || *res.HYOKWorkspacesSecuredTotal != 16 {
+		res.HYOKKeyVersionsTotal == nil || *res.HYOKKeyVersionsTotal != 6 ||
+		res.HYOKWorkspacesSecuredTotal == nil || *res.HYOKWorkspacesSecuredTotal != 17 {
 		t.Fatalf("unexpected HYOK totals: cfg=%v kv=%v ws=%v",
 			res.HYOKConfigurationsTotal, res.HYOKKeyVersionsTotal, res.HYOKWorkspacesSecuredTotal)
 	}
@@ -1566,8 +1590,16 @@ func TestRecoverableItemsTransfersAndHYOK(t *testing.T) {
 		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "revoked"}}, 1)
 	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
 		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "test_failed"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "revocation_failed"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "errored"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "untested"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: telemetry.ValueUnknown}}, 0)
 	assertGauge(t, rv.Gauges, governance.MetricHYOKWorkspacesSecuredCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
-		nil, 16)
+		nil, 17)
 
 	// Verify Prometheus exposition and series budget checks pass.
 	promColl, err := promexporter.NewCollector(store)
