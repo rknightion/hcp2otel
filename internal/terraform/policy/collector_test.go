@@ -3245,3 +3245,140 @@ func TestOverriddenParentDoesNotMisclassifyPassingOverridableSet(t *testing.T) {
 		t.Errorf("explicit overridden=false soft_failed outcome count = (%v, %v), want (1, true)", v, ok)
 	}
 }
+
+func TestOverriddenEvaluationRestartsOutcomePaginationFromPageOne(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	_, store := newExtendedStore(t, clk.Now)
+	cp := openTestCheckpoints(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	srv.tfEvaluations["tpe-pag-ovr"] = fixture.Resource{
+		ID:   "tpe-pag-ovr",
+		Type: "tf-policy-evaluations",
+		Attributes: map[string]any{
+			"status":       "failed",
+			"stage-type":   "post_plan",
+			"overridable":  true,
+			"result-count": map[string]any{"mandatory-failed": 1},
+			"updated-at":   "2026-12-12T11:55:00Z",
+		},
+		Relationships: map[string]any{
+			"run": map[string]any{"data": map[string]any{"id": "run-pag-ovr", "type": "runs"}},
+			"tf-policy-set-outcomes": map[string]any{"data": []any{
+				map[string]any{"id": "tfpso-p1", "type": "tf-policy-set-outcomes"},
+				map[string]any{"id": "tfpso-p2", "type": "tf-policy-set-outcomes"},
+			}},
+		},
+	}
+	srv.tfPolicySetOutcomes["tpe-pag-ovr"] = []fixture.Resource{
+		{
+			ID:   "tfpso-p1",
+			Type: "tf-policy-set-outcomes",
+			Attributes: map[string]any{
+				"overridable":  true,
+				"result-count": map[string]any{"mandatory-failed": 1},
+			},
+		},
+		{
+			ID:   "tfpso-p2",
+			Type: "tf-policy-set-outcomes",
+			Attributes: map[string]any{
+				"overridable":  true,
+				"result-count": map[string]any{"soft-failed": 1},
+			},
+		},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	// PageSize=1 forces 2 outcome pages; MaxFetchesPerTick=2 allows parent eval (1) + outcome page 1 (2).
+	coll, err := policy.NewCollector(policy.Config{
+		Writer:            store,
+		Checkpoints:       cp,
+		PageSize:          1,
+		MaxFetchesPerTick: 2,
+		Clock:             clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	// Tick 1: soft-failed non-terminal evaluation fetches page 1 and hits cap before page 2.
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeTransition,
+			Run: runs.RunRecord{
+				ID:                    "run-pag-ovr",
+				OrganizationID:        "org-ex-01",
+				WorkspaceID:           "ws-1",
+				Status:                "policy_override",
+				Terminal:              false,
+				TFPolicyEvaluationIDs: []string{"tpe-pag-ovr"},
+			},
+		},
+	})
+	res1, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 1: %v", err)
+	}
+	if !res1.Capped || res1.FetchesUsed != 2 {
+		t.Fatalf("expected tick 1 capped at 2 fetches, got capped=%v fetches=%d", res1.Capped, res1.FetchesUsed)
+	}
+
+	// Evaluation is overridden between ticks and run completes.
+	srv.mu.Lock()
+	tpe := srv.tfEvaluations["tpe-pag-ovr"]
+	tpe.Attributes["status"] = "overridden"
+	tpe.Attributes["updated-at"] = "2026-12-12T12:01:00Z"
+	srv.tfEvaluations["tpe-pag-ovr"] = tpe
+	srv.mu.Unlock()
+
+	clk.Advance(1 * time.Minute)
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:                    "run-pag-ovr",
+				OrganizationID:        "org-ex-01",
+				WorkspaceID:           "ws-1",
+				Status:                "applied",
+				Terminal:              true,
+				TFPolicyEvaluationIDs: []string{"tpe-pag-ovr"},
+			},
+		},
+	})
+
+	// Drain remaining ticks (tick 2 fetches updated eval + page 1; tick 3 finishes page 2).
+	for step := range 4 {
+		res, collectErr := coll.Collect(context.Background(), org, client)
+		if collectErr != nil {
+			t.Fatalf("Collect step %d: %v", step, collectErr)
+		}
+		if !res.Capped && res.PendingRunsRemaining == 0 {
+			break
+		}
+		clk.Advance(10 * time.Second)
+	}
+
+	view := store.ReadAt(clk.Now())
+	// Both page 1 (tfpso-p1) AND page 2 (tfpso-p2) must receive their overridden outcome counters!
+	if v, ok := findCounterValue(t, view, policy.MetricPolicySetOutcomeCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "soft_mandatory",
+		telemetry.AttrResult:      "overridden",
+		policy.AttrOverridable:    "true",
+	}); !ok || v != 2 {
+		t.Errorf("overridden outcome count across both pages = (%v, %v), want (2, true)", v, ok)
+	}
+}

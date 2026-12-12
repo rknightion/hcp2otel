@@ -2020,7 +2020,14 @@ func (c *Collector) processPolicyEvaluationOutcomes(
 		outcomeSource = "policy_set_outcome"
 	}
 
-	items, listHitCap, fetchErr := c.collectBoundedPages(ctx, client, path, out)
+	cursorKey := fmt.Sprintf("%s#result=%s:overridden=%t", path, chk.Result, chk.Overridden)
+	for k := range out.listCursors {
+		if k != cursorKey && (k == path || strings.HasPrefix(k, path+"#")) {
+			delete(out.listCursors, k)
+		}
+	}
+
+	items, listHitCap, fetchErr := c.collectBoundedPagesWithCursor(ctx, client, path, cursorKey, out)
 	if fetchErr == nil {
 		out.succeededFetches++
 	}
@@ -2051,6 +2058,7 @@ func (c *Collector) processPolicyEvaluationOutcomes(
 		}
 		// 403/404 or non-retryable failure: degrade cleanly without fabricating zeros
 		// and retire terminal evaluation so we do not re-probe forever.
+		delete(out.listCursors, cursorKey)
 		delete(out.pendingEvalOutcomes, checkKey(chk.Source, chk.ID))
 		if chk.Terminal {
 			c.retireTerminalEval(chk, dedup, out)
@@ -2952,13 +2960,23 @@ func (c *Collector) collectBoundedPages(
 	path string,
 	out *workQueueOutcome,
 ) ([]transport.Resource, bool, error) {
+	return c.collectBoundedPagesWithCursor(ctx, client, path, path, out)
+}
+
+func (c *Collector) collectBoundedPagesWithCursor(
+	ctx context.Context,
+	client *transport.Client,
+	path string,
+	cursorKey string,
+	out *workQueueOutcome,
+) ([]transport.Resource, bool, error) {
 	if out.fetchesUsed >= c.maxFetchesPerTick {
 		return nil, true, nil
 	}
 
 	startPage := 1
 	if out.listCursors != nil {
-		if saved := out.listCursors[path]; saved > 1 {
+		if saved := out.listCursors[cursorKey]; saved > 1 {
 			startPage = saved
 		}
 	}
@@ -2982,7 +3000,7 @@ func (c *Collector) collectBoundedPages(
 			if out.listCursors == nil {
 				out.listCursors = make(map[string]int)
 			}
-			out.listCursors[path] = nextPage
+			out.listCursors[cursorKey] = nextPage
 			hitCap = true
 			return errStopDetailCap
 		}
@@ -2999,7 +3017,7 @@ func (c *Collector) collectBoundedPages(
 		return items, false, sanitizeTransportError(err)
 	}
 	if out.listCursors != nil {
-		delete(out.listCursors, path)
+		delete(out.listCursors, cursorKey)
 	}
 	return items, false, nil
 }
