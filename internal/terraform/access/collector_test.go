@@ -69,8 +69,8 @@ func TestExtraInstrumentsCompatibleWithCatalogueAndPrometheus(t *testing.T) {
 	cat, store := newExtendedStore(t, clk)
 
 	extra := access.ExtraInstruments()
-	if len(extra) != 4 {
-		t.Fatalf("len(ExtraInstruments()) = %d, want 4", len(extra))
+	if len(extra) != 7 {
+		t.Fatalf("len(ExtraInstruments()) = %d, want 7", len(extra))
 	}
 	// Mutate returned slice to confirm defensive copy.
 	extra[0].Dimensions[0].AllowedValues[0] = "mutated"
@@ -101,6 +101,13 @@ func TestExtraInstrumentsCompatibleWithCatalogueAndPrometheus(t *testing.T) {
 				telemetry.Attribute{Key: access.AttrMemberType, Value: "user"}),
 			telemetry.NewGauge(access.MetricGrantCount, telemetry.ScopeOrganization, "org-synth-01", 4,
 				telemetry.Attribute{Key: access.AttrGrantType, Value: "organization_access"}),
+			telemetry.NewGauge(access.MetricTypedTokenCount, telemetry.ScopeOrganization, "org-synth-01", 2,
+				telemetry.Attribute{Key: access.AttrTokenType, Value: "agent"},
+				telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "7-30d"}),
+			telemetry.NewGauge(access.MetricTokenTTLPolicyCount, telemetry.ScopeOrganization, "org-synth-01", 1,
+				telemetry.Attribute{Key: access.AttrTokenType, Value: "team"}),
+			telemetry.NewGauge(access.MetricTokenTTLMaxSeconds, telemetry.ScopeOrganization, "org-synth-01", 86400,
+				telemetry.Attribute{Key: access.AttrTokenType, Value: "team"}),
 		},
 	}); err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -129,6 +136,9 @@ func TestExtraInstrumentsCompatibleWithCatalogueAndPrometheus(t *testing.T) {
 		access.MetricTeamCount,
 		access.MetricMembershipCount,
 		access.MetricGrantCount,
+		access.MetricTypedTokenCount,
+		access.MetricTokenTTLPolicyCount,
+		access.MetricTokenTTLMaxSeconds,
 	} {
 		tr, ok := cat.Prometheus(otlpName)
 		if !ok {
@@ -936,20 +946,44 @@ type syntheticToken struct {
 	ExtraAttributes map[string]any
 }
 
+type syntheticTTLPolicy struct {
+	ID        string
+	TokenType string
+	MaxTTLMs  *int64
+}
+
+type syntheticAgentPool struct {
+	ID   string
+	Name string
+}
+
 type syntheticAccessServer struct {
-	mu               sync.RWMutex
-	teamsListStatus  int
-	teamTokensStatus int
-	teams            []syntheticTeam
-	orgTokenPages    [][]syntheticToken
-	errorDetail      string
+	mu                    sync.RWMutex
+	teamsListStatus       int
+	teamTokensStatus      int
+	ttlPoliciesStatus     int
+	orgTokenStatus        int
+	agentPoolsStatus      int
+	agentPoolTokensStatus map[string]int
+	teams                 []syntheticTeam
+	orgTokenPages         [][]syntheticToken
+	ttlPolicies           []syntheticTTLPolicy
+	orgAuthToken          *syntheticToken
+	agentPoolPages        [][]syntheticAgentPool
+	agentTokenPagesByPool map[string][][]syntheticToken
+	errorDetail           string
 }
 
 func newSyntheticAccessServer() *syntheticAccessServer {
 	return &syntheticAccessServer{
-		teamsListStatus:  http.StatusOK,
-		teamTokensStatus: http.StatusOK,
-		errorDetail:      "Access denied by test server",
+		teamsListStatus:       http.StatusOK,
+		teamTokensStatus:      http.StatusOK,
+		ttlPoliciesStatus:     http.StatusOK,
+		orgTokenStatus:        http.StatusOK,
+		agentPoolsStatus:      http.StatusOK,
+		agentPoolTokensStatus: make(map[string]int),
+		agentTokenPagesByPool: make(map[string][][]syntheticToken),
+		errorDetail:           "Access denied by test server",
 	}
 }
 
@@ -1116,6 +1150,134 @@ func (s *syntheticAccessServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if r.URL.Path == "/api/v2/organizations/synth-org/token-ttl-policies" {
+		if s.ttlPoliciesStatus != http.StatusOK {
+			w.WriteHeader(s.ttlPoliciesStatus)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"status": fmt.Sprintf("%d", s.ttlPoliciesStatus), "title": "Error", "detail": s.errorDetail}},
+			})
+			return
+		}
+		items := make([]map[string]any, 0, len(s.ttlPolicies))
+		for _, pol := range s.ttlPolicies {
+			attrs := map[string]any{
+				"token-type": pol.TokenType,
+			}
+			if pol.MaxTTLMs != nil {
+				attrs["max-ttl-ms"] = *pol.MaxTTLMs
+			} else {
+				attrs["max-ttl-ms"] = nil
+			}
+			items = append(items, map[string]any{
+				"id":         pol.ID,
+				"type":       "organization-token-ttl-policies",
+				"attributes": attrs,
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
+		return
+	}
+
+	if r.URL.Path == "/api/v2/organizations/synth-org/authentication-token" {
+		if s.orgTokenStatus != http.StatusOK {
+			w.WriteHeader(s.orgTokenStatus)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"status": fmt.Sprintf("%d", s.orgTokenStatus), "title": "Error", "detail": s.errorDetail}},
+			})
+			return
+		}
+		if s.orgAuthToken == nil {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"status": "404", "title": "Not Found", "detail": s.errorDetail}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": encodeSyntheticToken(*s.orgAuthToken)})
+		return
+	}
+
+	if r.URL.Path == "/api/v2/organizations/synth-org/agent-pools" {
+		if s.agentPoolsStatus != http.StatusOK {
+			w.WriteHeader(s.agentPoolsStatus)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"status": fmt.Sprintf("%d", s.agentPoolsStatus), "title": "Error", "detail": s.errorDetail}},
+			})
+			return
+		}
+		pages := s.agentPoolPages
+		if len(pages) == 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+			return
+		}
+		pageIdx := pageIndexFromRequest(r)
+		if pageIdx >= len(pages) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+			return
+		}
+		items := make([]map[string]any, 0, len(pages[pageIdx]))
+		for _, pool := range pages[pageIdx] {
+			items = append(items, map[string]any{
+				"id":   pool.ID,
+				"type": "agent-pools",
+				"attributes": map[string]any{
+					"name": pool.Name,
+				},
+			})
+		}
+		resp := map[string]any{"data": items}
+		if pageIdx+1 < len(pages) {
+			resp["meta"] = map[string]any{
+				"pagination": map[string]any{
+					"current-page": pageIdx + 1,
+					"page-size":    len(items),
+					"next-page":    pageIdx + 2,
+					"total-pages":  len(pages),
+				},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+
+	if strings.HasPrefix(r.URL.Path, "/api/v2/agent-pools/") && strings.HasSuffix(r.URL.Path, "/authentication-tokens") {
+		poolID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/agent-pools/"), "/authentication-tokens")
+		if code := s.agentPoolTokensStatus[poolID]; code != 0 && code != http.StatusOK {
+			w.WriteHeader(code)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"status": fmt.Sprintf("%d", code), "title": "Error", "detail": s.errorDetail}},
+			})
+			return
+		}
+		pages := s.agentTokenPagesByPool[poolID]
+		if len(pages) == 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+			return
+		}
+		pageIdx := pageIndexFromRequest(r)
+		if pageIdx >= len(pages) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+			return
+		}
+		items := make([]map[string]any, 0, len(pages[pageIdx]))
+		for _, tok := range pages[pageIdx] {
+			items = append(items, encodeSyntheticToken(tok))
+		}
+		resp := map[string]any{"data": items}
+		if pageIdx+1 < len(pages) {
+			resp["meta"] = map[string]any{
+				"pagination": map[string]any{
+					"current-page": pageIdx + 1,
+					"page-size":    len(items),
+					"next-page":    pageIdx + 2,
+					"total-pages":  len(pages),
+				},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+
 	w.WriteHeader(http.StatusNotFound)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"errors": []map[string]any{{"status": "404", "title": "Not Found"}},
@@ -1131,4 +1293,399 @@ func parseInt(s string) int {
 		n = n*10 + int(r-'0')
 	}
 	return n
+}
+
+func pageIndexFromRequest(r *http.Request) int {
+	if rawPage := r.URL.Query().Get("page[number]"); rawPage != "" {
+		if n := parseInt(rawPage); n > 0 {
+			return n - 1
+		}
+	}
+	return 0
+}
+
+func encodeSyntheticToken(tok syntheticToken) map[string]any {
+	attrs := map[string]any{}
+	if tok.Description != "" {
+		attrs["description"] = tok.Description
+	}
+	if tok.TokenValue != "" {
+		attrs["token"] = tok.TokenValue
+	}
+	if tok.CreatedAt != "" {
+		attrs["created-at"] = tok.CreatedAt
+	}
+	if tok.HasExpiredAt {
+		if tok.ExpiredAt == nil {
+			attrs["expired-at"] = nil
+		} else {
+			attrs["expired-at"] = *tok.ExpiredAt
+		}
+	}
+	if tok.Revoked != nil {
+		attrs["revoked"] = *tok.Revoked
+	}
+	if tok.RevokedAt != nil {
+		attrs["revoked-at"] = *tok.RevokedAt
+	}
+	for k, v := range tok.ExtraAttributes {
+		attrs[k] = v
+	}
+	item := map[string]any{
+		"id":         tok.ID,
+		"type":       "authentication-tokens",
+		"attributes": attrs,
+	}
+	rels := map[string]any{}
+	if tok.TeamID != "" {
+		rels["team"] = map[string]any{
+			"data": map[string]any{"id": tok.TeamID, "type": "teams"},
+		}
+	}
+	if tok.CreatedByID != "" {
+		rels["created-by"] = map[string]any{
+			"data": map[string]any{"id": tok.CreatedByID, "type": "users"},
+		}
+	}
+	if len(rels) > 0 {
+		item["relationships"] = rels
+	}
+	return item
+}
+
+func int64Ptr(v int64) *int64 { return &v }
+
+func TestTokenTTLPoliciesAndOrgAndAgentTokens(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	srv := newSyntheticAccessServer()
+	srv.teams = []syntheticTeam{
+		{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)},
+	}
+	srv.orgTokenPages = [][]syntheticToken{
+		{{ID: "ttok-1", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(48 * time.Hour).Format(time.RFC3339))}},
+	}
+	srv.ttlPolicies = []syntheticTTLPolicy{
+		{ID: "ttl-org", TokenType: "ORGANIZATION", MaxTTLMs: int64Ptr(30 * 24 * 3600 * 1000)},
+		{ID: "ttl-team", TokenType: "team", MaxTTLMs: int64Ptr(7 * 24 * 3600 * 1000)},
+		{ID: "ttl-audit", TokenType: "audit-trails", MaxTTLMs: int64Ptr(90 * 24 * 3600 * 1000)},
+		{ID: "ttl-unset", TokenType: "user", MaxTTLMs: nil},
+		{ID: "ttl-weird", TokenType: "service-mesh", MaxTTLMs: int64Ptr(60000)},
+	}
+	srv.orgAuthToken = &syntheticToken{
+		ID:           "orgtok-1",
+		HasExpiredAt: true,
+		ExpiredAt:    strPtr(now.Add(5 * 24 * time.Hour).Format(time.RFC3339)),
+	}
+	srv.agentPoolPages = [][]syntheticAgentPool{
+		{{ID: "apool-1", Name: "pool-one"}},
+		{{ID: "apool-2", Name: "pool-two"}},
+	}
+	srv.agentTokenPagesByPool["apool-1"] = [][]syntheticToken{
+		{
+			{ID: "atok-1", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(-time.Hour).Format(time.RFC3339))},
+			{ID: "atok-dup", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(15 * 24 * time.Hour).Format(time.RFC3339))},
+		},
+		{
+			{ID: "atok-dup", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(15 * 24 * time.Hour).Format(time.RFC3339))},
+			{ID: "atok-revoked", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(24 * time.Hour).Format(time.RFC3339)), Revoked: boolPtr(true)},
+		},
+	}
+	srv.agentTokenPagesByPool["apool-2"] = [][]syntheticToken{
+		{
+			{ID: "atok-2", HasExpiredAt: true, ExpiredAt: nil},
+		},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	_, store := newExtendedStore(t, clk)
+	coll, err := access.NewCollector(access.Config{
+		Writer:                   store,
+		Clock:                    clk.Now,
+		CollectTokenTTLPolicies:  true,
+		CollectOrganizationToken: true,
+		CollectAgentTokens:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-1", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	summary, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if summary.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("Coverage = %q, want healthy", summary.Coverage)
+	}
+	if summary.AgentPoolsScanned != 2 || summary.AccessibleAgentTokenPools != 2 || summary.RevokedAgentTokens != 1 {
+		t.Fatalf("unexpected agent pool summary: %+v", summary)
+	}
+
+	rv := store.ReadAt(now)
+	// Team token still on built-in MetricTokenCount.
+	assertGauge(t, rv.Gauges, telemetry.MetricTokenCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "0-7d"})
+
+	// Organization token on MetricTypedTokenCount (token_type="organization").
+	assertGauge(t, rv.Gauges, access.MetricTypedTokenCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "organization"},
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "0-7d"})
+	assertGauge(t, rv.Gauges, access.MetricTypedTokenCount, "org-synth-1", 0,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "organization"},
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "expired"})
+
+	// Agent pool tokens across 2 pools & multi-page dedup on MetricTypedTokenCount (token_type="agent").
+	assertGauge(t, rv.Gauges, access.MetricTypedTokenCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "agent"},
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "expired"})
+	assertGauge(t, rv.Gauges, access.MetricTypedTokenCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "agent"},
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "7-30d"})
+	assertGauge(t, rv.Gauges, access.MetricTypedTokenCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "agent"},
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "none"})
+	assertGauge(t, rv.Gauges, access.MetricTypedTokenCount, "org-synth-1", 0,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "agent"},
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "0-7d"})
+
+	// TTL policy counts & max seconds.
+	assertGauge(t, rv.Gauges, access.MetricTokenTTLPolicyCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "organization"})
+	assertGauge(t, rv.Gauges, access.MetricTokenTTLPolicyCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "team"})
+	assertGauge(t, rv.Gauges, access.MetricTokenTTLPolicyCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "audit"})
+	assertGauge(t, rv.Gauges, access.MetricTokenTTLPolicyCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "user"})
+	assertGauge(t, rv.Gauges, access.MetricTokenTTLPolicyCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: telemetry.ValueUnknown})
+
+	assertGauge(t, rv.Gauges, access.MetricTokenTTLMaxSeconds, "org-synth-1", float64(30*24*3600),
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "organization"})
+	assertGauge(t, rv.Gauges, access.MetricTokenTTLMaxSeconds, "org-synth-1", float64(7*24*3600),
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "team"})
+	assertGauge(t, rv.Gauges, access.MetricTokenTTLMaxSeconds, "org-synth-1", float64(90*24*3600),
+		telemetry.Attribute{Key: access.AttrTokenType, Value: "audit"})
+	assertGauge(t, rv.Gauges, access.MetricTokenTTLMaxSeconds, "org-synth-1", 60,
+		telemetry.Attribute{Key: access.AttrTokenType, Value: telemetry.ValueUnknown})
+	// Null max-ttl-ms on "user" policy must NOT fabricate 0s on MetricTokenTTLMaxSeconds.
+	for _, g := range rv.Gauges {
+		if g.Instrument == access.MetricTokenTTLMaxSeconds &&
+			slices.Contains(g.Attributes, telemetry.Attribute{Key: access.AttrTokenType, Value: "user"}) {
+			t.Fatalf("unexpected MetricTokenTTLMaxSeconds for nil max-ttl-ms: %+v", g)
+		}
+	}
+}
+
+func TestExtendedTokenEndpoints403And404CleanDegradation(t *testing.T) {
+	for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(fmt.Sprintf("status_%d", code), func(t *testing.T) {
+			now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+			clk := scheduler.NewFakeClock(now)
+
+			srv := newSyntheticAccessServer()
+			srv.teams = []syntheticTeam{
+				{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)},
+			}
+			srv.orgTokenPages = [][]syntheticToken{
+				{{ID: "ttok-1", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(48 * time.Hour).Format(time.RFC3339))}},
+			}
+			srv.ttlPoliciesStatus = code
+			srv.orgTokenStatus = code
+			srv.agentPoolsStatus = code
+
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+
+			_, store := newExtendedStore(t, clk)
+			coll, err := access.NewCollector(access.Config{
+				Writer:                   store,
+				Clock:                    clk.Now,
+				CollectTokenTTLPolicies:  true,
+				CollectOrganizationToken: true,
+				CollectAgentTokens:       true,
+			})
+			if err != nil {
+				t.Fatalf("NewCollector: %v", err)
+			}
+
+			org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-1", APIURL: ts.URL}
+			client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+			summary, err := coll.Collect(context.Background(), org, client)
+			if err != nil {
+				t.Fatalf("Collect should not fail when extended endpoints return %d: %v", code, err)
+			}
+			if !summary.TokenTTLPoliciesDenied || !summary.OrgTokenDenied || !summary.AgentTokensDenied || summary.Coverage != snapshot.CoveragePartial {
+				t.Fatalf("unexpected degradation summary: %+v", summary)
+			}
+
+			rv := store.ReadAt(now)
+			// Team tokens still collected!
+			assertGauge(t, rv.Gauges, telemetry.MetricTokenCount, "org-synth-1", 1,
+				telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "0-7d"})
+			assertCollectionStatus(t, rv.Gauges, "org-synth-1", "tokens", snapshot.CoveragePartial, 1)
+
+			// No fabricated zeros for denied extended instruments.
+			for _, g := range rv.Gauges {
+				switch g.Instrument {
+				case access.MetricTypedTokenCount, access.MetricTokenTTLPolicyCount, access.MetricTokenTTLMaxSeconds:
+					t.Fatalf("fabricated metric %s when endpoint returned %d: %+v", g.Instrument, code, g)
+				}
+			}
+		})
+	}
+
+	// Partial agent-pool token denial: pool-1 accessible, pool-2 returns 403 -> CoveragePartial + visible agent tokens counted.
+	t.Run("partial_agent_pool_denial", func(t *testing.T) {
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(now)
+		srv := newSyntheticAccessServer()
+		srv.teams = []syntheticTeam{{ID: "team-a", Visibility: "organization", UsersCount: intPtr(1), AllowMemberTokenManagement: boolPtr(true)}}
+		srv.agentPoolPages = [][]syntheticAgentPool{{{ID: "apool-ok"}, {ID: "apool-denied"}}}
+		srv.agentTokenPagesByPool["apool-ok"] = [][]syntheticToken{{{ID: "atok-ok", HasExpiredAt: true, ExpiredAt: nil}}}
+		srv.agentPoolTokensStatus["apool-denied"] = http.StatusForbidden
+
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+		_, store := newExtendedStore(t, clk)
+		coll, _ := access.NewCollector(access.Config{Writer: store, Clock: clk.Now, CollectAgentTokens: true})
+		org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-1", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+		summary, err := coll.Collect(context.Background(), org, client)
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if summary.Coverage != snapshot.CoveragePartial || summary.AccessibleAgentTokenPools != 1 || summary.InaccessibleAgentTokenPools != 1 {
+			t.Fatalf("unexpected partial pool summary: %+v", summary)
+		}
+		rv := store.ReadAt(now)
+		assertGauge(t, rv.Gauges, access.MetricTypedTokenCount, "org-synth-1", 1,
+			telemetry.Attribute{Key: access.AttrTokenType, Value: "agent"},
+			telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "none"})
+	})
+}
+
+func TestExtendedTokenCanaryPrivacyExclusions(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	canaries := []string{
+		"CANARY_ORG_TOKEN_SECRET_VALUE",
+		"CANARY_ORG_TOKEN_DESC",
+		"CANARY_AGENT_TOKEN_SECRET_VALUE",
+		"CANARY_AGENT_TOKEN_DESC",
+		"CANARY_AGENT_POOL_NAME",
+		"canary-creator@example.invalid",
+		"CANARY_CREATOR_USERNAME",
+		"user-canary-creator-99",
+		"CANARY_TTL_UPSTREAM_ERR_TEXT",
+	}
+
+	srv := newSyntheticAccessServer()
+	srv.teams = []syntheticTeam{{ID: "team-a", Visibility: "organization", UsersCount: intPtr(1), AllowMemberTokenManagement: boolPtr(true)}}
+	srv.ttlPolicies = []syntheticTTLPolicy{{ID: "ttl-1", TokenType: "organization", MaxTTLMs: int64Ptr(86400000)}}
+	srv.orgAuthToken = &syntheticToken{
+		ID:           "orgtok-canary",
+		TokenValue:   canaries[0],
+		Description:  canaries[1],
+		CreatedByID:  canaries[7],
+		HasExpiredAt: true,
+		ExpiredAt:    strPtr(now.Add(48 * time.Hour).Format(time.RFC3339)),
+		ExtraAttributes: map[string]any{
+			"created-by-email": canaries[5],
+			"username":         canaries[6],
+		},
+	}
+	srv.agentPoolPages = [][]syntheticAgentPool{{{ID: "apool-canary", Name: canaries[4]}}}
+	srv.agentTokenPagesByPool["apool-canary"] = [][]syntheticToken{{
+		{
+			ID:           "atok-canary",
+			TokenValue:   canaries[2],
+			Description:  canaries[3],
+			CreatedByID:  canaries[7],
+			HasExpiredAt: true,
+			ExpiredAt:    nil,
+			ExtraAttributes: map[string]any{
+				"email":    canaries[5],
+				"username": canaries[6],
+			},
+		},
+	}}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	cat, store := newExtendedStore(t, clk)
+	coll, err := access.NewCollector(access.Config{
+		Writer:                   store,
+		Catalogue:                cat,
+		Clock:                    clk.Now,
+		CollectTokenTTLPolicies:  true,
+		CollectOrganizationToken: true,
+		CollectAgentTokens:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-1", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	summary, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	assertNoCanaries(t, fmt.Sprintf("%+v", summary), canaries)
+
+	rv := store.ReadAt(now)
+	for _, g := range rv.Gauges {
+		if err := cat.ValidateObservation(g); err != nil {
+			t.Fatalf("observation failed catalogue validation: %v", err)
+		}
+		for _, a := range g.AllAttributes() {
+			if telemetry.IsForbiddenAttributeKey(a.Key) {
+				t.Fatalf("forbidden attribute %q on %s", a.Key, g.Instrument)
+			}
+			assertNoCanaries(t, a.Key+"="+a.Value, canaries)
+		}
+		promLabels, err := g.PrometheusLabels()
+		if err != nil {
+			t.Fatalf("PrometheusLabels: %v", err)
+		}
+		for _, a := range promLabels {
+			if telemetry.IsForbiddenAttributeKey(a.Key) {
+				t.Fatalf("forbidden Prometheus label %q on %s", a.Key, g.Instrument)
+			}
+			assertNoCanaries(t, a.Key+"="+a.Value, canaries)
+		}
+		assertNoCanaries(t, fmt.Sprintf("%+v", g), canaries)
+	}
+
+	// Verify 500 error body with canary is scrubbed when all enabled surfaces fail.
+	srv.setTeamsListStatus(http.StatusForbidden)
+	srv.setTeamTokensStatus(http.StatusForbidden)
+	srv.mu.Lock()
+	srv.ttlPoliciesStatus = http.StatusInternalServerError
+	srv.orgTokenStatus = http.StatusForbidden
+	srv.agentPoolsStatus = http.StatusForbidden
+	srv.errorDetail = canaries[8]
+	srv.mu.Unlock()
+
+	t2 := now.Add(time.Hour)
+	clk.Set(t2)
+	_, err = coll.Collect(context.Background(), org, client)
+	if err == nil {
+		t.Fatal("expected error when all enabled surfaces failed/denied")
+	}
+	assertNoCanaries(t, err.Error(), canaries)
+	for _, ps := range store.ReadAt(t2).Partitions {
+		assertNoCanaries(t, ps.LastError, canaries)
+	}
 }

@@ -41,16 +41,26 @@ type Collector struct {
 	capabilityRecheckInterval time.Duration
 	pageSize                  int
 	clock                     func() time.Time
+	collectTokenTTLPolicies   bool
+	collectOrganizationToken  bool
+	collectAgentTokens        bool
 
-	expiryBandSpec   telemetry.DimensionSpec
-	hasTeamMetric    bool
-	visibilitySpec   telemetry.DimensionSpec
-	tokenAccessSpec  telemetry.DimensionSpec
-	hasMemberMetric  bool
-	memberTypeSpec   telemetry.DimensionSpec
-	hasGrantMetric   bool
-	grantTypeSpec    telemetry.DimensionSpec
-	hasRevokedMetric bool
+	expiryBandSpec          telemetry.DimensionSpec
+	hasTeamMetric           bool
+	visibilitySpec          telemetry.DimensionSpec
+	tokenAccessSpec         telemetry.DimensionSpec
+	hasMemberMetric         bool
+	memberTypeSpec          telemetry.DimensionSpec
+	hasGrantMetric          bool
+	grantTypeSpec           telemetry.DimensionSpec
+	hasRevokedMetric        bool
+	hasTypedTokenMetric     bool
+	typedTokenTypeSpec      telemetry.DimensionSpec
+	typedTokenBandSpec      telemetry.DimensionSpec
+	hasTTLPolicyCountMetric bool
+	ttlPolicyTypeSpec       telemetry.DimensionSpec
+	hasTTLMaxMetric         bool
+	ttlMaxTypeSpec          telemetry.DimensionSpec
 
 	mu       sync.RWMutex
 	orgState map[string]*orgRuntimeState
@@ -104,6 +114,9 @@ func NewCollector(cfg Config) (*Collector, error) {
 		capabilityRecheckInterval: recheck,
 		pageSize:                  cfg.PageSize,
 		clock:                     clk,
+		collectTokenTTLPolicies:   cfg.CollectTokenTTLPolicies,
+		collectOrganizationToken:  cfg.CollectOrganizationToken,
+		collectAgentTokens:        cfg.CollectAgentTokens,
 		expiryBandSpec:            expiryBandSpec,
 		orgState:                  make(map[string]*orgRuntimeState),
 	}
@@ -139,6 +152,35 @@ func NewCollector(cfg Config) (*Collector, error) {
 	}
 	if _, ok := cat.Lookup(MetricRevokedTokenCount); ok {
 		c.hasRevokedMetric = true
+	}
+	if _, ok := cat.Lookup(MetricTypedTokenCount); ok {
+		typeSpec, err := lookupDimensionSpec(cat, MetricTypedTokenCount, AttrTokenType)
+		if err != nil {
+			return nil, err
+		}
+		bandSpec, err := lookupDimensionSpec(cat, MetricTypedTokenCount, telemetry.AttrExpiryBand)
+		if err != nil {
+			return nil, err
+		}
+		c.hasTypedTokenMetric = true
+		c.typedTokenTypeSpec = typeSpec
+		c.typedTokenBandSpec = bandSpec
+	}
+	if _, ok := cat.Lookup(MetricTokenTTLPolicyCount); ok {
+		typeSpec, err := lookupDimensionSpec(cat, MetricTokenTTLPolicyCount, AttrTokenType)
+		if err != nil {
+			return nil, err
+		}
+		c.hasTTLPolicyCountMetric = true
+		c.ttlPolicyTypeSpec = typeSpec
+	}
+	if _, ok := cat.Lookup(MetricTokenTTLMaxSeconds); ok {
+		typeSpec, err := lookupDimensionSpec(cat, MetricTokenTTLMaxSeconds, AttrTokenType)
+		if err != nil {
+			return nil, err
+		}
+		c.hasTTLMaxMetric = true
+		c.ttlMaxTypeSpec = typeSpec
 	}
 
 	return c, nil
@@ -224,32 +266,78 @@ func (c *Collector) CollectAt(
 		return OrgAccessSummary{}, safeErr
 	}
 
-	summary := OrgAccessSummary{
-		OrganizationName:   org.Name,
-		OrganizationID:     orgID,
-		Host:               host,
-		CollectedAt:        collectedAt,
-		TeamsDenied:        teamsDenied,
-		TokensDenied:       tokensDenied,
-		VisibleTeams:       len(teams),
-		TeamsByVisibility:  make(map[string]int),
-		MembershipsByType:  make(map[string]int),
-		GrantsByType:       make(map[string]int),
-		ActiveTokensByBand: newBandCounter(),
+	var (
+		ttlRes   ttlPoliciesFetchResult
+		orgTok   orgTokenFetchResult
+		agentRes agentTokensFetchResult
+	)
+	if c.collectTokenTTLPolicies {
+		ttlRes, err = c.fetchTokenTTLPolicies(ctx, org.Name, client)
+		if err != nil {
+			safeErr := sanitizeUpstreamError(err)
+			c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+			return OrgAccessSummary{}, safeErr
+		}
+	}
+	if c.collectOrganizationToken {
+		orgTok, err = c.fetchOrgAuthToken(ctx, org.Name, client)
+		if err != nil {
+			safeErr := sanitizeUpstreamError(err)
+			c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+			return OrgAccessSummary{}, safeErr
+		}
+	}
+	if c.collectAgentTokens {
+		agentRes, err = c.fetchAgentPoolsAndTokens(ctx, org.Name, client)
+		if err != nil {
+			safeErr := sanitizeUpstreamError(err)
+			c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+			return OrgAccessSummary{}, safeErr
+		}
 	}
 
-	if teamsDenied && tokensDenied {
+	summary := OrgAccessSummary{
+		OrganizationName:            org.Name,
+		OrganizationID:              orgID,
+		Host:                        host,
+		CollectedAt:                 collectedAt,
+		TeamsDenied:                 teamsDenied,
+		TokensDenied:                tokensDenied,
+		VisibleTeams:                len(teams),
+		TeamsByVisibility:           make(map[string]int),
+		MembershipsByType:           make(map[string]int),
+		GrantsByType:                make(map[string]int),
+		ActiveTokensByBand:          newBandCounter(),
+		TokenTTLPoliciesDenied:      ttlRes.denied,
+		OrgTokenDenied:              orgTok.denied,
+		AgentTokensDenied:           agentRes.denied,
+		AgentPoolsScanned:           agentRes.poolsScanned,
+		AccessibleAgentTokenPools:   agentRes.accessiblePools,
+		InaccessibleAgentTokenPools: agentRes.inaccessiblePools,
+	}
+
+	coreSucceeded := !teamsDenied || !tokensDenied
+	ttlSucceeded := c.collectTokenTTLPolicies && ttlRes.available
+	orgTokSucceeded := c.collectOrganizationToken && orgTok.available
+	agentTokSucceeded := c.collectAgentTokens && agentRes.available
+
+	if !coreSucceeded && !ttlSucceeded && !orgTokSucceeded && !agentTokSucceeded {
 		summary.Coverage = snapshot.CoverageDenied
-		deniedErr := &transport.Error{
-			Class:         transport.ClassDenied,
-			AuthScope:     transport.AuthScopeAPI,
-			RouteTemplate: "team_tokens",
-			PathTemplate:  "/api/v2/organizations/{organization_name}/team-tokens",
-			StatusCode:    http.StatusForbidden,
-			Message:       "teams and team authentication token reads denied or hidden",
+		failErr := firstNonNilError(ttlRes.err, orgTok.err, agentRes.err)
+		if failErr == nil {
+			failErr = &transport.Error{
+				Class:         transport.ClassDenied,
+				AuthScope:     transport.AuthScopeAPI,
+				RouteTemplate: "team_tokens",
+				PathTemplate:  "/api/v2/organizations/{organization_name}/team-tokens",
+				StatusCode:    http.StatusForbidden,
+				Message:       "teams and team authentication token reads denied or hidden",
+			}
+		} else {
+			failErr = sanitizeUpstreamError(failErr)
 		}
-		c.recordFailure(ctx, partKey, interval, collectedAt, deniedErr)
-		return summary.Clone(), deniedErr
+		c.recordFailure(ctx, partKey, interval, collectedAt, failErr)
+		return summary.Clone(), failErr
 	}
 
 	type teamKey struct {
@@ -330,8 +418,52 @@ func (c *Collector) CollectAt(
 		}
 	}
 
+	if c.collectTokenTTLPolicies && ttlRes.available {
+		summary.TokenTTLPoliciesByType = make(map[string]int)
+		summary.TokenTTLMaxSecondsByType = make(map[string]float64)
+		for _, pol := range ttlRes.policies {
+			tt := normalizeTokenType(pol.tokenType)
+			if c.hasTTLPolicyCountMetric {
+				tt = c.ttlPolicyTypeSpec.Normalize(tt)
+			}
+			summary.TokenTTLPoliciesByType[tt]++
+			if pol.hasMaxTTL {
+				if prev, ok := summary.TokenTTLMaxSecondsByType[tt]; !ok || pol.maxTTLSeconds > prev {
+					summary.TokenTTLMaxSecondsByType[tt] = pol.maxTTLSeconds
+				}
+			}
+		}
+	}
+
+	if c.collectOrganizationToken && orgTok.available {
+		summary.OrgTokensByBand = newBandCounter()
+		if orgTok.token != nil {
+			if orgTok.token.revoked {
+				summary.RevokedOrgTokens++
+			} else {
+				band := classifyExpiryBand(orgTok.token.expiredAt, collectedAt)
+				summary.OrgTokensByBand[c.expiryBandSpec.Normalize(band)]++
+			}
+		}
+	}
+
+	if c.collectAgentTokens && agentRes.available {
+		summary.AgentTokensByBand = newBandCounter()
+		for _, tok := range agentRes.tokens {
+			if tok.revoked {
+				summary.RevokedAgentTokens++
+				continue
+			}
+			band := classifyExpiryBand(tok.expiredAt, collectedAt)
+			summary.AgentTokensByBand[c.expiryBandSpec.Normalize(band)]++
+		}
+	}
+
 	coverage := snapshot.CoverageHealthy
-	if teamsDenied || tokensDenied || summary.UnknownMembershipTeams > 0 || summary.UnknownGrantTeams > 0 || partialGrantVisibility || partialTeamVisibility {
+	if teamsDenied || tokensDenied || summary.UnknownMembershipTeams > 0 || summary.UnknownGrantTeams > 0 || partialGrantVisibility || partialTeamVisibility ||
+		ttlRes.denied || ttlRes.unavailable ||
+		orgTok.denied || orgTok.unavailable ||
+		agentRes.denied || agentRes.unavailable || agentRes.partial {
 		coverage = snapshot.CoveragePartial
 	}
 	summary.Coverage = coverage
@@ -460,6 +592,72 @@ func (c *Collector) CollectAt(
 					float64(summary.GrantsByType["token_management"]),
 					telemetry.Attribute{Key: AttrGrantType, Value: c.grantTypeSpec.Normalize("token_management")},
 				).WithObservedAt(collectedAt))
+			}
+		}
+	}
+
+	if c.hasTypedTokenMetric {
+		if c.collectOrganizationToken && orgTok.available {
+			for _, band := range telemetry.TokenExpiryBands {
+				observations = append(observations, telemetry.NewGauge(
+					MetricTypedTokenCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					float64(summary.OrgTokensByBand[band]),
+					telemetry.Attribute{Key: AttrTokenType, Value: c.typedTokenTypeSpec.Normalize("organization")},
+					telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: c.typedTokenBandSpec.Normalize(band)},
+				).WithObservedAt(collectedAt))
+			}
+		}
+		if c.collectAgentTokens && agentRes.available {
+			for _, band := range telemetry.TokenExpiryBands {
+				observations = append(observations, telemetry.NewGauge(
+					MetricTypedTokenCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					float64(summary.AgentTokensByBand[band]),
+					telemetry.Attribute{Key: AttrTokenType, Value: c.typedTokenTypeSpec.Normalize("agent")},
+					telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: c.typedTokenBandSpec.Normalize(band)},
+				).WithObservedAt(collectedAt))
+			}
+		}
+	}
+
+	if c.collectTokenTTLPolicies && ttlRes.available {
+		if c.hasTTLPolicyCountMetric {
+			if len(summary.TokenTTLPoliciesByType) == 0 {
+				observations = append(observations, telemetry.NewGauge(
+					MetricTokenTTLPolicyCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					0,
+					telemetry.Attribute{Key: AttrTokenType, Value: telemetry.ValueUnknown},
+				).WithObservedAt(collectedAt))
+			} else {
+				for _, tt := range TokenTypes {
+					if cnt, ok := summary.TokenTTLPoliciesByType[tt]; ok {
+						observations = append(observations, telemetry.NewGauge(
+							MetricTokenTTLPolicyCount,
+							telemetry.ScopeOrganization,
+							orgID,
+							float64(cnt),
+							telemetry.Attribute{Key: AttrTokenType, Value: c.ttlPolicyTypeSpec.Normalize(tt)},
+						).WithObservedAt(collectedAt))
+					}
+				}
+			}
+		}
+		if c.hasTTLMaxMetric && len(summary.TokenTTLMaxSecondsByType) > 0 {
+			for _, tt := range TokenTypes {
+				if maxSec, ok := summary.TokenTTLMaxSecondsByType[tt]; ok {
+					observations = append(observations, telemetry.NewGauge(
+						MetricTokenTTLMaxSeconds,
+						telemetry.ScopeOrganization,
+						orgID,
+						maxSec,
+						telemetry.Attribute{Key: AttrTokenType, Value: c.ttlMaxTypeSpec.Normalize(tt)},
+					).WithObservedAt(collectedAt))
+				}
 			}
 		}
 	}
@@ -873,6 +1071,329 @@ func (c *Collector) fetchOrgTeamTokens(
 	}
 
 	return tokens, false, nil
+}
+
+// tokenTTLPolicyAttributes decodes only bounded token-type and max-ttl-ms metadata.
+type tokenTTLPolicyAttributes struct {
+	TokenType string `json:"token-type"`
+	MaxTTLMs  *int64 `json:"max-ttl-ms"`
+}
+
+type tokenTTLPolicyRecord struct {
+	tokenType     string
+	hasMaxTTL     bool
+	maxTTLSeconds float64
+}
+
+type ttlPoliciesFetchResult struct {
+	policies    []tokenTTLPolicyRecord
+	available   bool
+	denied      bool
+	unavailable bool
+	err         error
+}
+
+func (c *Collector) fetchTokenTTLPolicies(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) (ttlPoliciesFetchResult, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return ttlPoliciesFetchResult{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "invalid organization name",
+		}
+	}
+
+	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	seen := make(map[string]struct{})
+	var policies []tokenTTLPolicyRecord
+
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg+"/token-ttl-policies",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs tokenTTLPolicyAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: "decode token-ttl-policy attributes",
+					}
+				}
+
+				rec := tokenTTLPolicyRecord{
+					tokenType: normalizeTokenType(attrs.TokenType),
+				}
+				if attrs.MaxTTLMs != nil && *attrs.MaxTTLMs >= 0 {
+					rec.hasMaxTTL = true
+					rec.maxTTLSeconds = float64(*attrs.MaxTTLMs) / 1000.0
+				}
+				policies = append(policies, rec)
+			}
+			return nil
+		},
+		opts...,
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return ttlPoliciesFetchResult{}, err
+		}
+		if transport.IsDeniedOrHidden(err) {
+			var te *transport.Error
+			if errors.As(err, &te) && te.StatusCode == http.StatusUnauthorized {
+				return ttlPoliciesFetchResult{}, err
+			}
+			return ttlPoliciesFetchResult{denied: true, err: err}, nil
+		}
+		return ttlPoliciesFetchResult{unavailable: true, err: err}, nil
+	}
+
+	return ttlPoliciesFetchResult{policies: policies, available: true}, nil
+}
+
+type orgTokenFetchResult struct {
+	token       *tokenRecord
+	available   bool
+	denied      bool
+	unavailable bool
+	err         error
+}
+
+func (c *Collector) fetchOrgAuthToken(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) (orgTokenFetchResult, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return orgTokenFetchResult{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "invalid organization name",
+		}
+	}
+
+	res, err := client.GetJSONAPIResource(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg+"/authentication-token",
+		transport.WithNotFoundAsHidden(),
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return orgTokenFetchResult{}, err
+		}
+		if transport.IsDeniedOrHidden(err) {
+			var te *transport.Error
+			if errors.As(err, &te) && te.StatusCode == http.StatusUnauthorized {
+				return orgTokenFetchResult{}, err
+			}
+			return orgTokenFetchResult{denied: true, err: err}, nil
+		}
+		return orgTokenFetchResult{unavailable: true, err: err}, nil
+	}
+
+	var attrs teamTokenAttributes
+	if decErr := res.Data.DecodeAttributes(&attrs); decErr != nil {
+		return orgTokenFetchResult{
+			unavailable: true,
+			err: &transport.Error{
+				Class:   transport.ClassMalformed,
+				Message: "decode organization authentication token attributes",
+			},
+		}, nil
+	}
+
+	revoked := attrs.Revoked != nil && *attrs.Revoked
+	if !revoked && attrs.RevokedAt != nil && strings.TrimSpace(*attrs.RevokedAt) != "" {
+		revoked = true
+	}
+
+	return orgTokenFetchResult{
+		token: &tokenRecord{
+			id:        res.Data.ID,
+			revoked:   revoked,
+			expiredAt: attrs.ExpiredAt,
+		},
+		available: true,
+	}, nil
+}
+
+type agentTokensFetchResult struct {
+	tokens            []tokenRecord
+	poolsScanned      int
+	accessiblePools   int
+	inaccessiblePools int
+	available         bool
+	denied            bool
+	unavailable       bool
+	partial           bool
+	err               error
+}
+
+func (c *Collector) fetchAgentPoolsAndTokens(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) (agentTokensFetchResult, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return agentTokensFetchResult{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "invalid organization name",
+		}
+	}
+
+	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	seenPools := make(map[string]struct{})
+	var poolIDs []string
+
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg+"/agent-pools",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if item.ID == "" {
+					continue
+				}
+				if _, dup := seenPools[item.ID]; dup {
+					continue
+				}
+				seenPools[item.ID] = struct{}{}
+				poolIDs = append(poolIDs, item.ID)
+			}
+			return nil
+		},
+		opts...,
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return agentTokensFetchResult{}, err
+		}
+		if transport.IsDeniedOrHidden(err) {
+			var te *transport.Error
+			if errors.As(err, &te) && te.StatusCode == http.StatusUnauthorized {
+				return agentTokensFetchResult{}, err
+			}
+			return agentTokensFetchResult{denied: true, err: err}, nil
+		}
+		return agentTokensFetchResult{unavailable: true, err: err}, nil
+	}
+
+	slices.Sort(poolIDs)
+	res := agentTokensFetchResult{
+		poolsScanned: len(poolIDs),
+	}
+	if len(poolIDs) == 0 {
+		res.available = true
+		return res, nil
+	}
+
+	seenTokens := make(map[string]struct{})
+	for _, poolID := range poolIDs {
+		escapedPool, escErr := transport.EscapePathSegment(poolID)
+		if escErr != nil {
+			res.partial = true
+			continue
+		}
+
+		var poolTokens []tokenRecord
+		tokErr := client.IterateJSONAPI(
+			ctx,
+			"/api/v2/agent-pools/"+escapedPool+"/authentication-tokens",
+			func(page *transport.JSONAPIPage) error {
+				for _, item := range page.Data {
+					if _, dup := seenTokens[item.ID]; dup {
+						continue
+					}
+					seenTokens[item.ID] = struct{}{}
+
+					var attrs teamTokenAttributes
+					if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+						return &transport.Error{
+							Class:   transport.ClassMalformed,
+							Message: "decode agent authentication token attributes",
+						}
+					}
+					revoked := attrs.Revoked != nil && *attrs.Revoked
+					if !revoked && attrs.RevokedAt != nil && strings.TrimSpace(*attrs.RevokedAt) != "" {
+						revoked = true
+					}
+					poolTokens = append(poolTokens, tokenRecord{
+						id:        item.ID,
+						revoked:   revoked,
+						expiredAt: attrs.ExpiredAt,
+					})
+				}
+				return nil
+			},
+			opts...,
+		)
+		if tokErr != nil {
+			if errors.Is(tokErr, context.Canceled) || errors.Is(tokErr, context.DeadlineExceeded) {
+				return agentTokensFetchResult{}, tokErr
+			}
+			if transport.IsDeniedOrHidden(tokErr) {
+				var te *transport.Error
+				if errors.As(tokErr, &te) && te.StatusCode == http.StatusUnauthorized {
+					return agentTokensFetchResult{}, tokErr
+				}
+				res.inaccessiblePools++
+				res.partial = true
+				if res.err == nil {
+					res.err = tokErr
+				}
+				continue
+			}
+			res.unavailable = true
+			if res.err == nil {
+				res.err = tokErr
+			}
+			continue
+		}
+
+		res.accessiblePools++
+		res.tokens = append(res.tokens, poolTokens...)
+	}
+
+	if res.accessiblePools > 0 {
+		res.available = true
+	} else if res.inaccessiblePools > 0 && !res.unavailable {
+		res.denied = true
+	}
+	return res, nil
+}
+
+func normalizeTokenType(raw string) string {
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "_")
+	switch norm {
+	case "organization", "organization_token", "org", "org_token":
+		return "organization"
+	case "team", "team_token":
+		return "team"
+	case "user", "user_token":
+		return "user"
+	case "agent", "agent_token", "agent_pool", "agent_pool_token":
+		return "agent"
+	case "audit", "audit_token", "audit_trail", "audit_trails", "audit_trail_token":
+		return "audit"
+	default:
+		return telemetry.ValueUnknown
+	}
+}
+
+func firstNonNilError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // classifyExpiryBand maps expired-at strictly against now in UTC without ever
