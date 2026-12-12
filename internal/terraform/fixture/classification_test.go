@@ -1,6 +1,7 @@
 package fixture_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -305,5 +306,67 @@ func TestNativeMetricsAllowlistMatchesFixture(t *testing.T) {
 		if !allowSet[fam] {
 			t.Errorf("fixture native metric family %q missing from native-metrics allowlisted fields", fam)
 		}
+	}
+}
+
+func TestExplorerAllowlistMatchesFixture(t *testing.T) {
+	sc, err := fixture.LoadSurfaceClassification()
+	if err != nil {
+		t.Fatalf("LoadSurfaceClassification: %v", err)
+	}
+
+	rawExplorer, err := os.ReadFile(filepath.Join("testdata", "explorer", "workspaces.json"))
+	if err != nil {
+		t.Fatalf("read explorer/workspaces.json: %v", err)
+	}
+	var records []fixture.Resource
+	if err := json.Unmarshal(rawExplorer, &records); err != nil {
+		t.Fatalf("unmarshal explorer/workspaces.json: %v", err)
+	}
+	if len(records) == 0 {
+		t.Fatal("no records in explorer/workspaces.json")
+	}
+
+	fixtureFields := map[string]bool{"id": true}
+	for _, rec := range records {
+		for k := range rec.Attributes {
+			fixtureFields[k] = true
+		}
+		for k := range rec.Relationships {
+			fixtureFields["rel:"+k] = true
+		}
+	}
+
+	var explorerOp *fixture.OperationClassification
+	for i := range sc.Operations {
+		if sc.Operations[i].Path == "/organizations/{organization_name}/explorer" {
+			explorerOp = &sc.Operations[i]
+			break
+		}
+	}
+	if explorerOp == nil {
+		t.Fatal("explorer operation missing from classification")
+	}
+
+	seen := make(map[string]bool)
+	for _, f := range explorerOp.SafeFields.Allowlisted {
+		seen[f] = true
+		if !fixtureFields[f] {
+			t.Errorf("allowlisted explorer field %q absent from testdata/explorer/workspaces.json", f)
+		}
+	}
+	for _, f := range explorerOp.SafeFields.ExcludedSensitive {
+		seen[f] = true
+		if !fixtureFields[f] {
+			t.Errorf("excluded explorer field %q absent from testdata/explorer/workspaces.json", f)
+		}
+	}
+	for f := range fixtureFields {
+		if !seen[f] {
+			t.Errorf("fixture explorer field %q unaccounted for in explorer safe_fields", f)
+		}
+	}
+	if !slices.Contains(explorerOp.SafeFields.Allowlisted, "all-checks-succeeded") {
+		t.Errorf("explorer allowlist must include all-checks-succeeded to validate drift results")
 	}
 }

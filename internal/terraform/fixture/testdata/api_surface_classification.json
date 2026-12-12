@@ -8374,20 +8374,26 @@
         "allowlisted": [
           "id",
           "workspace-name",
-          "project-id",
-          "project-name",
+          "workspace-created-at",
+          "workspace-updated-at",
+          "workspace-terraform-version",
+          "state-version-terraform-version",
           "current-rum-count",
-          "terraform-version",
-          "execution-mode",
+          "current-run-external-id",
           "current-run-status",
+          "current-run-applied-at",
           "drifted",
+          "resources-drifted",
+          "resources-undrifted",
+          "all-checks-succeeded",
           "checks-passed",
           "checks-failed",
           "checks-errored",
           "checks-unknown",
-          "updated-at"
+          "rel:organization"
         ],
         "excluded_sensitive": [
+          "providers",
           "tags",
           "vcs-repo-identifier"
         ]
