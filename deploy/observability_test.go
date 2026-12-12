@@ -730,7 +730,7 @@ func TestObservability_DualExportPathAgreement(t *testing.T) {
 	var sawRunTransition bool
 	for _, lr := range logs {
 		if lr.GetEventName() == "hcp.terraform.run.transition" {
-			if otlpAttr(lr.Attributes, "hcp.organization.id") != "" && otlpAttr(lr.Attributes, "action") == "run_transition" {
+			if obsOTLPAttr(lr.Attributes, "hcp.organization.id") != "" && obsOTLPAttr(lr.Attributes, "action") == "run_transition" {
 				sawRunTransition = true
 			}
 		}
@@ -884,10 +884,10 @@ func sumOTLPMetricOrgScope(req *collectormetricspb.ExportMetricsServiceRequest, 
 					dps = data.Sum.GetDataPoints()
 				}
 				for _, dp := range dps {
-					if otlpAttr(dp.Attributes, telemetry.AttrScope) != string(telemetry.ScopeOrganization) {
+					if obsOTLPAttr(dp.Attributes, telemetry.AttrScope) != string(telemetry.ScopeOrganization) {
 						continue
 					}
-					if otlpAttr(dp.Attributes, telemetry.AttrOrganizationID) != orgID {
+					if obsOTLPAttr(dp.Attributes, telemetry.AttrOrganizationID) != orgID {
 						continue
 					}
 					found = true
@@ -912,10 +912,10 @@ func sumPromOrgScope(fams map[string]*dto.MetricFamily, familyName, orgID string
 	var total float64
 	found := false
 	for _, m := range mf.GetMetric() {
-		if promLabel(m, "scope") != string(telemetry.ScopeOrganization) {
+		if obsPromLabel(m, "scope") != string(telemetry.ScopeOrganization) {
 			continue
 		}
-		if promLabel(m, "hcp_organization_id") != orgID {
+		if obsPromLabel(m, "hcp_organization_id") != orgID {
 			continue
 		}
 		found = true
@@ -929,7 +929,7 @@ func sumPromOrgScope(fams map[string]*dto.MetricFamily, familyName, orgID string
 	return total, found
 }
 
-func otlpAttr(attrs []*commonpb.KeyValue, key string) string {
+func obsOTLPAttr(attrs []*commonpb.KeyValue, key string) string {
 	for _, kv := range attrs {
 		if kv.GetKey() == key {
 			return kv.GetValue().GetStringValue()
@@ -955,10 +955,10 @@ func sumOTLPHistogramCountOrgScope(req *collectormetricspb.ExportMetricsServiceR
 					continue
 				}
 				for _, dp := range hist.Histogram.GetDataPoints() {
-					if otlpAttr(dp.Attributes, telemetry.AttrScope) != string(telemetry.ScopeOrganization) {
+					if obsOTLPAttr(dp.Attributes, telemetry.AttrScope) != string(telemetry.ScopeOrganization) {
 						continue
 					}
-					if otlpAttr(dp.Attributes, telemetry.AttrOrganizationID) != orgID {
+					if obsOTLPAttr(dp.Attributes, telemetry.AttrOrganizationID) != orgID {
 						continue
 					}
 					found = true
@@ -978,10 +978,10 @@ func sumPromHistogramCountOrgScope(fams map[string]*dto.MetricFamily, familyName
 	var total uint64
 	found := false
 	for _, m := range mf.GetMetric() {
-		if promLabel(m, "scope") != string(telemetry.ScopeOrganization) {
+		if obsPromLabel(m, "scope") != string(telemetry.ScopeOrganization) {
 			continue
 		}
-		if promLabel(m, "hcp_organization_id") != orgID {
+		if obsPromLabel(m, "hcp_organization_id") != orgID {
 			continue
 		}
 		if m.GetHistogram() == nil {
@@ -993,7 +993,7 @@ func sumPromHistogramCountOrgScope(fams map[string]*dto.MetricFamily, familyName
 	return total, found
 }
 
-func promLabel(m *dto.Metric, name string) string {
+func obsPromLabel(m *dto.Metric, name string) string {
 	for _, lp := range m.GetLabel() {
 		if lp.GetName() == name {
 			return lp.GetValue()
