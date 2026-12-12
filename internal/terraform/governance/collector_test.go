@@ -1,0 +1,1135 @@
+package governance_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/scheduler"
+	"github.com/rknightion/hcp2otel/internal/snapshot"
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/governance"
+	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
+	"github.com/rknightion/hcp2otel/internal/terraform/transport"
+)
+
+func newTestClient(t *testing.T, origin, orgName string, clk *scheduler.FakeClock) *transport.Client {
+	t.Helper()
+	c, err := transport.NewClient(transport.ClientConfig{
+		Origin:       origin,
+		Organization: orgName,
+		Principal:    "governance-reader",
+		AuthScope:    transport.AuthScopeAPI,
+		Token:        config.NewSecret("synthetic-governance-token"),
+		Clock:        clk,
+		Sleep:        clk.Sleep,
+		Retry: transport.RetryPolicy{
+			MaxAttempts:       1,
+			DisableRetryOn429: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient(%s): %v", orgName, err)
+	}
+	return c
+}
+
+func newTestStore(t *testing.T, clk *scheduler.FakeClock) (*snapshot.Store, *telemetry.Catalogue) {
+	t.Helper()
+	cat, err := governance.ExtendCatalogue(telemetry.DefaultCatalogue())
+	if err != nil {
+		t.Fatalf("ExtendCatalogue: %v", err)
+	}
+	store, err := snapshot.NewStore(
+		snapshot.WithClock(clk.Now),
+		snapshot.WithCatalogue(cat),
+	)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	return store, cat
+}
+
+type mockGovernanceServer struct {
+	mu                 sync.RWMutex
+	orgID              string
+	orgName            string
+	workspaces         []map[string]any
+	inboundTriggers    map[string][]map[string]any
+	outboundTriggers   map[string][]map[string]any
+	varsets            []map[string]any
+	pageSize           int
+	statusOverrides    map[string]int
+	workspaceListError int
+	recordedPaths      []string
+}
+
+func newMockGovernanceServer(orgName, orgID string) *mockGovernanceServer {
+	return &mockGovernanceServer{
+		orgID:            orgID,
+		orgName:          orgName,
+		inboundTriggers:  make(map[string][]map[string]any),
+		outboundTriggers: make(map[string][]map[string]any),
+		statusOverrides:  make(map[string]int),
+	}
+}
+
+func (m *mockGovernanceServer) setStatus(path string, status int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if status == 0 {
+		delete(m.statusOverrides, path)
+		return
+	}
+	m.statusOverrides[path] = status
+}
+
+func (m *mockGovernanceServer) paths() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.Clone(m.recordedPaths)
+}
+
+func (m *mockGovernanceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	m.recordedPaths = append(m.recordedPaths, r.URL.Path)
+	if status, ok := m.statusOverrides[r.URL.Path]; ok {
+		m.mu.Unlock()
+		writeErr(w, status, "Injected Fault")
+		return
+	}
+	orgName := m.orgName
+	orgID := m.orgID
+	workspaces := slices.Clone(m.workspaces)
+	inbound := m.inboundTriggers
+	outbound := m.outboundTriggers
+	varsets := slices.Clone(m.varsets)
+	pageSize := m.pageSize
+	wsListErr := m.workspaceListError
+	m.mu.Unlock()
+
+	if r.URL.Path == "/api/v2/organizations/"+orgName {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"id":   orgName,
+				"type": "organizations",
+				"attributes": map[string]any{
+					"external-id": orgID,
+				},
+			},
+		})
+		return
+	}
+
+	if r.URL.Path == "/api/v2/organizations/"+orgName+"/workspaces" {
+		if wsListErr != 0 {
+			writeErr(w, wsListErr, "Workspaces Error")
+			return
+		}
+		writePaginated(w, r, workspaces, pageSize)
+		return
+	}
+
+	if r.URL.Path == "/api/v2/organizations/"+orgName+"/varsets" {
+		writePaginated(w, r, varsets, pageSize)
+		return
+	}
+
+	if strings.HasPrefix(r.URL.Path, "/api/v2/workspaces/") && strings.HasSuffix(r.URL.Path, "/run-triggers") {
+		wsID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/workspaces/"), "/run-triggers")
+		switch r.URL.Query().Get("filter[run-trigger][type]") {
+		case "inbound":
+			writePaginated(w, r, inbound[wsID], pageSize)
+		case "outbound":
+			writePaginated(w, r, outbound[wsID], pageSize)
+		default:
+			writeErr(w, http.StatusBadRequest, "Missing filter[run-trigger][type]")
+		}
+		return
+	}
+
+	writeErr(w, http.StatusNotFound, "Not Found")
+}
+
+func writeErr(w http.ResponseWriter, status int, title string) {
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"errors": []map[string]any{{
+			"status": strconv.Itoa(status),
+			"title":  title,
+			"detail": title,
+		}},
+	})
+}
+
+func writePaginated(w http.ResponseWriter, r *http.Request, items []map[string]any, defaultPageSize int) {
+	size := defaultPageSize
+	if raw := r.URL.Query().Get("page[size]"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			size = n
+		}
+	}
+	if size <= 0 {
+		size = 20
+	}
+	page := 1
+	if raw := r.URL.Query().Get("page[number]"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			page = n
+		}
+	}
+
+	total := len(items)
+	totalPages := 1
+	if total > 0 {
+		totalPages = (total + size - 1) / size
+	}
+	start := (page - 1) * size
+	var slice []map[string]any
+	if start < total {
+		end := min(start+size, total)
+		slice = items[start:end]
+	} else {
+		slice = []map[string]any{}
+	}
+
+	var nextPage *int
+	if page < totalPages {
+		np := page + 1
+		nextPage = &np
+	}
+	var prevPage *int
+	if page > 1 {
+		pp := page - 1
+		prevPage = &pp
+	}
+
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"data": slice,
+		"meta": map[string]any{
+			"pagination": map[string]any{
+				"current-page": page,
+				"page-size":    size,
+				"prev-page":    prevPage,
+				"next-page":    nextPage,
+				"total-pages":  totalPages,
+				"total-count":  total,
+			},
+		},
+	})
+}
+
+func makeWorkspace(id, projectID string, attrs map[string]any, rels map[string]any) map[string]any {
+	r := map[string]any{
+		"organization": map[string]any{"data": map[string]any{"id": "synth-org", "type": "organizations"}},
+	}
+	if projectID != "" {
+		r["project"] = map[string]any{"data": map[string]any{"id": projectID, "type": "projects"}}
+	}
+	for k, v := range rels {
+		r[k] = v
+	}
+	return map[string]any{
+		"id":            id,
+		"type":          "workspaces",
+		"attributes":    attrs,
+		"relationships": r,
+	}
+}
+
+func TestDisconnectedVCSAndSafeLabels(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	mock := newMockGovernanceServer("synth-org", "org-synth-01")
+
+	canaryRepoIDs := []string{
+		"canary-org/connected-repo",
+		"canary-org/missing-token-repo",
+		"canary-org/orphaned-repo",
+		"canary-org/revoked-repo",
+		"canary-org/flag-disconnected-repo",
+		"ot-canary-secret-123",
+		"gh-app-canary-456",
+		"https://vcs.example.invalid/canary/repo.git",
+		"https://hooks.example.invalid/canary/webhook",
+	}
+
+	mock.workspaces = []map[string]any{
+		// 1. Connected VCS repo (oauth-token-id present + identifier present).
+		makeWorkspace("ws-conn", "prj-a", map[string]any{
+			"execution-mode":      "remote",
+			"auto-apply":          false,
+			"assessments-enabled": true,
+			"vcs-repo-identifier": "canary-org/connected-repo",
+			"vcs-repo": map[string]any{
+				"identifier":          "canary-org/connected-repo",
+				"oauth-token-id":      "ot-canary-secret-123",
+				"repository-http-url": "https://vcs.example.invalid/canary/repo.git",
+				"webhook-url":         "https://hooks.example.invalid/canary/webhook",
+			},
+		}, nil),
+		// 2. Disconnected VCS repo: identifier present, oauth-token-id & github-app-installation-id missing.
+		makeWorkspace("ws-disc-notok", "prj-a", map[string]any{
+			"execution-mode":      "remote",
+			"auto-apply":          true,
+			"assessments-enabled": true,
+			"vcs-repo-identifier": "canary-org/missing-token-repo",
+			"vcs-repo": map[string]any{
+				"identifier":                 "canary-org/missing-token-repo",
+				"oauth-token-id":             "",
+				"github-app-installation-id": "",
+			},
+		}, nil),
+		// 3. Disconnected VCS repo: vcs-repo is null while vcs-repo-identifier remains set.
+		makeWorkspace("ws-disc-orphan", "prj-a", map[string]any{
+			"execution-mode":      "agent",
+			"auto-apply":          false,
+			"assessments-enabled": false,
+			"vcs-repo-identifier": "canary-org/orphaned-repo",
+			"vcs-repo":            nil,
+		}, nil),
+		// 4. Disconnected VCS repo: explicit status="disconnected".
+		makeWorkspace("ws-disc-status", "prj-b", map[string]any{
+			"execution-mode":      "local",
+			"auto-apply":          false,
+			"assessments-enabled": false,
+			"vcs-repo": map[string]any{
+				"identifier":                 "canary-org/revoked-repo",
+				"github-app-installation-id": "gh-app-canary-456",
+				"status":                     "disconnected",
+			},
+		}, nil),
+		// 5. Disconnected VCS repo: explicit disconnected=true.
+		makeWorkspace("ws-disc-flag", "prj-b", map[string]any{
+			"execution-mode":      "remote",
+			"auto-apply":          false,
+			"assessments-enabled": true,
+			"vcs-repo": map[string]any{
+				"identifier":     "canary-org/flag-disconnected-repo",
+				"oauth-token-id": "ot-canary-secret-123",
+				"disconnected":   true,
+			},
+		}, nil),
+		// 6. Unconfigured VCS (explicitly null).
+		makeWorkspace("ws-unconf", "prj-b", map[string]any{
+			"execution-mode":      "remote",
+			"auto-apply":          false,
+			"assessments-enabled": false,
+			"vcs-repo":            nil,
+			"vcs-repo-identifier": nil,
+		}, nil),
+		// 7. Unknown VCS (omitted).
+		makeWorkspace("ws-unk", "prj-b", map[string]any{
+			"execution-mode": "remote",
+		}, nil),
+	}
+
+	ts := httptest.NewServer(mock)
+	defer ts.Close()
+
+	store, cat := newTestStore(t, clk)
+	coll, err := governance.NewCollector(governance.Config{
+		Writer:    store,
+		Catalogue: cat,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	res, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	wantStates := map[string]string{
+		"ws-conn":        "connected",
+		"ws-disc-notok":  "disconnected",
+		"ws-disc-orphan": "disconnected",
+		"ws-disc-status": "disconnected",
+		"ws-disc-flag":   "disconnected",
+		"ws-unconf":      "unconfigured",
+		"ws-unk":         telemetry.ValueUnknown,
+	}
+	for id, want := range wantStates {
+		if got := res.Workspaces[id].VCSState; got != want {
+			t.Errorf("workspace %s VCSState = %q, want %q", id, got, want)
+		}
+	}
+
+	rv := store.ReadAt(start)
+	assertGauge(t, rv.Gauges, governance.MetricVCSCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrVCSState, Value: "connected"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricVCSCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrVCSState, Value: "disconnected"}}, 4)
+	assertGauge(t, rv.Gauges, governance.MetricVCSCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrVCSState, Value: "unconfigured"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricVCSCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrVCSState, Value: telemetry.ValueUnknown}}, 1)
+
+	// Disconnected workspace must emit vcs_state="disconnected" at workspace scope, never "connected".
+	assertGauge(t, rv.Gauges, governance.MetricVCSCount, telemetry.ScopeWorkspace, "org-synth-01", "prj-a", "ws-disc-notok",
+		[]telemetry.Attribute{{Key: governance.AttrVCSState, Value: "disconnected"}}, 1)
+
+	// Verify repo identifiers, token IDs, and URLs are completely absent from all observations and returned summary.
+	assertNoCanariesInTelemetry(t, cat, rv.Gauges, canaryRepoIDs)
+	serialized, _ := json.Marshal(res)
+	for _, canary := range canaryRepoIDs {
+		if strings.Contains(string(serialized), canary) {
+			t.Fatalf("canary %q leaked into OrgGovernance result", canary)
+		}
+	}
+}
+
+func TestInaccessibleSettingsPublishPartialWithoutFabricatedZeros(t *testing.T) {
+	t.Run("403 on all run-triggers publishes CoveragePartial with zero run_trigger observations", func(t *testing.T) {
+		start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(start)
+		mock := newMockGovernanceServer("synth-org", "org-synth-01")
+		mock.workspaces = []map[string]any{
+			makeWorkspace("ws-1", "prj-a", map[string]any{"execution-mode": "remote", "auto-apply": false, "assessments-enabled": true}, nil),
+			makeWorkspace("ws-2", "prj-a", map[string]any{"execution-mode": "local", "auto-apply": false, "assessments-enabled": false}, nil),
+		}
+		mock.setStatus("/api/v2/workspaces/ws-1/run-triggers", http.StatusForbidden)
+		mock.setStatus("/api/v2/workspaces/ws-2/run-triggers", http.StatusForbidden)
+
+		ts := httptest.NewServer(mock)
+		defer ts.Close()
+
+		store, cat := newTestStore(t, clk)
+		coll, err := governance.NewCollector(governance.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+		res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if res.Coverage != snapshot.CoveragePartial {
+			t.Fatalf("Coverage = %q, want partial", res.Coverage)
+		}
+		if res.RunTriggersStatus != governance.SurfaceDenied {
+			t.Fatalf("RunTriggersStatus = %q, want denied", res.RunTriggersStatus)
+		}
+		if res.Workspaces["ws-1"].InboundRunTriggerCount != nil || res.Workspaces["ws-1"].OutboundRunTriggerCount != nil {
+			t.Fatalf("expected nil run-trigger counts on 403, got %+v", res.Workspaces["ws-1"])
+		}
+
+		rv := store.ReadAt(start)
+		if got := filterMetric(rv.Gauges, governance.MetricRunTriggerCount); len(got) != 0 {
+			t.Fatalf("expected 0 run_trigger observations (no fabricated zeros) on 403, got %+v", got)
+		}
+		if len(rv.Partitions) != 1 || rv.Partitions[0].Coverage != snapshot.CoveragePartial {
+			t.Fatalf("expected CoveragePartial partition, got %+v", rv.Partitions)
+		}
+		// Accessible varsets still published explicit 0.
+		assertGauge(t, rv.Gauges, governance.MetricVarsetAttachmentCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+			[]telemetry.Attribute{{Key: governance.AttrAttachmentScope, Value: "workspace"}}, 0)
+	})
+
+	t.Run("403 on subset of workspace run-triggers omits denied workspace without fabricating zero", func(t *testing.T) {
+		start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(start)
+		mock := newMockGovernanceServer("synth-org", "org-synth-01")
+		mock.workspaces = []map[string]any{
+			makeWorkspace("ws-denied", "prj-a", map[string]any{"execution-mode": "remote"}, nil),
+			makeWorkspace("ws-ok", "prj-a", map[string]any{"execution-mode": "remote"}, nil),
+		}
+		mock.setStatus("/api/v2/workspaces/ws-denied/run-triggers", http.StatusForbidden)
+		mock.inboundTriggers["ws-ok"] = []map[string]any{{"id": "rt-1", "type": "run-triggers"}, {"id": "rt-2", "type": "run-triggers"}}
+		mock.outboundTriggers["ws-ok"] = []map[string]any{{"id": "rt-3", "type": "run-triggers"}}
+
+		ts := httptest.NewServer(mock)
+		defer ts.Close()
+
+		store, cat := newTestStore(t, clk)
+		coll, err := governance.NewCollector(governance.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+		res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if res.Coverage != snapshot.CoveragePartial || res.RunTriggersStatus != governance.SurfacePartial {
+			t.Fatalf("unexpected status: coverage=%q rt=%q", res.Coverage, res.RunTriggersStatus)
+		}
+		if res.Workspaces["ws-denied"].InboundRunTriggerCount != nil {
+			t.Fatalf("expected nil count for ws-denied, got %v", res.Workspaces["ws-denied"].InboundRunTriggerCount)
+		}
+
+		rv := store.ReadAt(start)
+		for _, g := range filterMetric(rv.Gauges, governance.MetricRunTriggerCount) {
+			if g.WorkspaceID == "ws-denied" {
+				t.Fatalf("denied workspace ws-denied must not emit fabricated 0 run_trigger metric: %+v", g)
+			}
+		}
+		assertGauge(t, rv.Gauges, governance.MetricRunTriggerCount, telemetry.ScopeWorkspace, "org-synth-01", "prj-a", "ws-ok",
+			[]telemetry.Attribute{{Key: governance.AttrDirection, Value: "inbound"}}, 2)
+		assertGauge(t, rv.Gauges, governance.MetricRunTriggerCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+			[]telemetry.Attribute{{Key: governance.AttrDirection, Value: "inbound"}}, 2)
+	})
+
+	t.Run("403 on varsets publishes CoveragePartial with zero varset observations", func(t *testing.T) {
+		start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(start)
+		mock := newMockGovernanceServer("synth-org", "org-synth-01")
+		mock.workspaces = []map[string]any{
+			makeWorkspace("ws-1", "prj-a", map[string]any{"execution-mode": "remote"}, nil),
+		}
+		mock.setStatus("/api/v2/organizations/synth-org/varsets", http.StatusForbidden)
+
+		ts := httptest.NewServer(mock)
+		defer ts.Close()
+
+		store, cat := newTestStore(t, clk)
+		coll, err := governance.NewCollector(governance.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+		res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if res.Coverage != snapshot.CoveragePartial || res.VarsetsStatus != governance.SurfaceDenied {
+			t.Fatalf("unexpected status: coverage=%q vs=%q", res.Coverage, res.VarsetsStatus)
+		}
+		if res.Workspaces["ws-1"].GlobalVarsetCount != nil || res.Workspaces["ws-1"].WorkspaceVarsetCount != nil {
+			t.Fatalf("expected nil varset counts on 403, got %+v", res.Workspaces["ws-1"])
+		}
+
+		rv := store.ReadAt(start)
+		if got := filterMetric(rv.Gauges, governance.MetricVarsetAttachmentCount); len(got) != 0 {
+			t.Fatalf("expected 0 varset_attachment observations (no fabricated zeros) on 403, got %+v", got)
+		}
+		if len(rv.Partitions) != 1 || rv.Partitions[0].Coverage != snapshot.CoveragePartial {
+			t.Fatalf("expected CoveragePartial partition, got %+v", rv.Partitions)
+		}
+	})
+}
+
+func TestEmptyAttachmentsPublishExplicitZeroWhenAccessible(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	mock := newMockGovernanceServer("synth-org", "org-synth-01")
+
+	mock.workspaces = []map[string]any{
+		makeWorkspace("ws-empty", "prj-empty", map[string]any{
+			"execution-mode":      "remote",
+			"auto-apply":          false,
+			"assessments-enabled": false,
+			"vcs-repo":            nil,
+			"vcs-repo-identifier": nil,
+		}, map[string]any{
+			"data-retention-policy": map[string]any{"data": nil},
+		}),
+	}
+	// Varset exists in org, attached to a different project/workspace, so ws-empty has 0 attachments.
+	mock.varsets = []map[string]any{
+		{
+			"id":   "vs-other",
+			"type": "varsets",
+			"attributes": map[string]any{
+				"global": false,
+			},
+			"relationships": map[string]any{
+				"projects":   map[string]any{"data": []map[string]any{{"id": "prj-other", "type": "projects"}}},
+				"workspaces": map[string]any{"data": []map[string]any{{"id": "ws-other", "type": "workspaces"}}},
+			},
+		},
+	}
+
+	ts := httptest.NewServer(mock)
+	defer ts.Close()
+
+	store, cat := newTestStore(t, clk)
+	coll, err := governance.NewCollector(governance.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+	res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if res.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("Coverage = %q, want healthy", res.Coverage)
+	}
+
+	rv := store.ReadAt(start)
+	for _, dir := range []string{"inbound", "outbound"} {
+		assertGauge(t, rv.Gauges, governance.MetricRunTriggerCount, telemetry.ScopeWorkspace, "org-synth-01", "prj-empty", "ws-empty",
+			[]telemetry.Attribute{{Key: governance.AttrDirection, Value: dir}}, 0)
+		assertGauge(t, rv.Gauges, governance.MetricRunTriggerCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+			[]telemetry.Attribute{{Key: governance.AttrDirection, Value: dir}}, 0)
+	}
+	for _, sc := range []string{"global", "project", "workspace"} {
+		assertGauge(t, rv.Gauges, governance.MetricVarsetAttachmentCount, telemetry.ScopeWorkspace, "org-synth-01", "prj-empty", "ws-empty",
+			[]telemetry.Attribute{{Key: governance.AttrAttachmentScope, Value: sc}}, 0)
+		assertGauge(t, rv.Gauges, governance.MetricVarsetAttachmentCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+			[]telemetry.Attribute{{Key: governance.AttrAttachmentScope, Value: sc}}, 0)
+	}
+
+	// Also verify empty organization (0 workspaces) emits explicit 0 org rollups.
+	mock.mu.Lock()
+	mock.workspaces = nil
+	mock.varsets = nil
+	mock.mu.Unlock()
+
+	t2 := start.Add(30 * time.Minute)
+	clk.Set(t2)
+	if _, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk)); err != nil {
+		t.Fatalf("Collect(empty org): %v", err)
+	}
+	rvEmpty := store.ReadAt(t2)
+	assertGauge(t, rvEmpty.Gauges, governance.MetricRunTriggerCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrDirection, Value: "inbound"}}, 0)
+	assertGauge(t, rvEmpty.Gauges, governance.MetricVarsetAttachmentCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrAttachmentScope, Value: "global"}}, 0)
+}
+
+func TestSafeEndpointGuardRejectsUnsafeEndpointsBeforeHTTP(t *testing.T) {
+	// 1. Direct guard assertions across variable values, secret URLs, and configuration payloads.
+	unsafeCases := []struct {
+		path  string
+		query url.Values
+	}{
+		{"/api/v2/workspaces/ws-1/vars", nil},
+		{"/api/v2/workspaces/ws-1/all-vars", nil},
+		{"/api/v2/varsets/vs-1/relationships/vars", nil},
+		{"/api/v2/workspaces/ws-1/varsets/vs-1/relationships/vars", nil},
+		{"/api/v2/vars/var-1", nil},
+		{"/api/v2/organizations/synth-org/varsets", url.Values{"include": {"vars"}}},
+		{"/api/v2/workspaces/ws-1/notification-configurations", nil},
+		{"/api/v2/projects/prj-1/notification-configurations", nil},
+		{"/api/v2/notification-configurations/nc-1", nil},
+		{"/api/v2/organizations/synth-org/oauth-tokens", nil},
+		{"/api/v2/organizations/synth-org/ssh-keys", nil},
+		{"/api/v2/configuration-versions/cv-1", nil},
+		{"/api/v2/configuration-versions/cv-1/download", nil},
+		{"/api/v2/state-versions/sv-1/outputs", nil},
+		{"/api/v2/workspaces/ws-1/current-state-version-outputs", nil},
+		{"/api/v2/plans/plan-1/json-output", nil},
+		{"/api/v2/applies/apply-1/errored-state", nil},
+		{"/api/v2/organizations/synth-org/workspaces", url.Values{"include": {"outputs"}}},
+		{"/api/v2/organizations/synth-org/workspaces", url.Values{"include": {"current_configuration_version"}}},
+		{"/api/v2/organizations/synth-org/workspaces", url.Values{"include[]": {"vars"}}},
+		{"https://upstream.example.invalid/api/v2/workspaces/ws-1/vars", nil},
+	}
+	for _, tc := range unsafeCases {
+		err := governance.ValidateSafeEndpoint(tc.path, tc.query)
+		if !errors.Is(err, governance.ErrUnsafeEndpoint) {
+			t.Fatalf("ValidateSafeEndpoint(%q, %v) = %v, want ErrUnsafeEndpoint", tc.path, tc.query, err)
+		}
+	}
+
+	// 2. Full Collect against an adversarial mock carrying canary vars, webhook URLs, and download links:
+	// prove 0 HTTP calls hit excluded endpoints and 0 canary strings appear in telemetry.
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	mock := newMockGovernanceServer("synth-org", "org-synth-01")
+
+	canarySecrets := []string{
+		"CANARY_SECRET_VAR_VALUE",
+		"https://webhook-secret.example.invalid/hook?token=abc",
+		"canary-varset-name",
+		"canary-varset-desc",
+		"canary-ws-desc",
+		"https://download-secret.example.invalid/config.tar.gz",
+	}
+
+	mock.workspaces = []map[string]any{
+		{
+			"id":   "ws-1",
+			"type": "workspaces",
+			"attributes": map[string]any{
+				"name":                "ws-one",
+				"description":         "canary-ws-desc",
+				"execution-mode":      "remote",
+				"auto-apply":          false,
+				"assessments-enabled": true,
+			},
+			"relationships": map[string]any{
+				"project": map[string]any{"data": map[string]any{"id": "prj-a", "type": "projects"}},
+				"vars":    map[string]any{"links": map[string]any{"related": "/api/v2/workspaces/ws-1/vars"}},
+				"current-configuration-version": map[string]any{
+					"links": map[string]any{"related": "/api/v2/configuration-versions/cv-1/download"},
+				},
+			},
+			"links": map[string]any{
+				"download": "https://download-secret.example.invalid/config.tar.gz",
+			},
+		},
+	}
+	mock.varsets = []map[string]any{
+		{
+			"id":   "vs-1",
+			"type": "varsets",
+			"attributes": map[string]any{
+				"name":        "canary-varset-name",
+				"description": "canary-varset-desc",
+				"global":      true,
+				"var-count":   2,
+			},
+			"relationships": map[string]any{
+				"vars": map[string]any{
+					"data":  []map[string]any{{"id": "var-canary", "type": "vars"}},
+					"links": map[string]any{"related": "/api/v2/varsets/vs-1/relationships/vars"},
+				},
+			},
+		},
+	}
+
+	var forbiddenHits atomic.Int32
+	guardedHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if strings.HasSuffix(p, "/vars") || strings.Contains(p, "/vars/") ||
+			strings.HasSuffix(p, "/all-vars") || strings.Contains(p, "/notification-configurations") ||
+			strings.Contains(p, "/download") || strings.Contains(p, "/configuration-versions") ||
+			strings.Contains(p, "/outputs") {
+			forbiddenHits.Add(1)
+			writeErr(w, http.StatusForbidden, "Forbidden Canary")
+			return
+		}
+		mock.ServeHTTP(w, r)
+	})
+	ts := httptest.NewServer(guardedHandler)
+	defer ts.Close()
+
+	store, cat := newTestStore(t, clk)
+	coll, err := governance.NewCollector(governance.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+	res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if forbiddenHits.Load() != 0 {
+		t.Fatalf("expected 0 hits to excluded endpoints, got %d", forbiddenHits.Load())
+	}
+	for _, p := range mock.paths() {
+		if strings.HasSuffix(p, "/vars") || strings.Contains(p, "/vars/") ||
+			strings.HasSuffix(p, "/all-vars") || strings.Contains(p, "/notification-configurations") ||
+			strings.Contains(p, "/download") {
+			t.Fatalf("collector hit excluded path %q", p)
+		}
+	}
+	if res.NotificationDeliveryStatus != governance.SurfaceExcluded {
+		t.Fatalf("NotificationDeliveryStatus = %q, want excluded", res.NotificationDeliveryStatus)
+	}
+
+	rv := store.ReadAt(start)
+	assertNoCanariesInTelemetry(t, cat, rv.Gauges, canarySecrets)
+	assertGauge(t, rv.Gauges, governance.MetricNotificationDeliveryCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrDeliveryStatus, Value: "excluded"}}, 1)
+}
+
+func TestGovernanceSettingsAndVarsetRollups(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	mock := newMockGovernanceServer("synth-org", "org-synth-01")
+	mock.pageSize = 2
+
+	mock.workspaces = []map[string]any{
+		makeWorkspace("ws-1", "prj-a", map[string]any{
+			"execution-mode":      "remote",
+			"auto-apply":          true,
+			"assessments-enabled": true,
+			"vcs-repo":            map[string]any{"identifier": "org/r1", "oauth-token-id": "ot-1"},
+		}, map[string]any{
+			"data-retention-policy": map[string]any{"data": map[string]any{"id": "drp-1", "type": "data-retention-policy-delete-olders"}},
+		}),
+		makeWorkspace("ws-2", "prj-a", map[string]any{
+			"execution-mode":      "agent",
+			"auto-apply":          false,
+			"assessments-enabled": false,
+			"vcs-repo":            nil,
+		}, map[string]any{
+			"data-retention-policy": map[string]any{"data": map[string]any{"id": "drp-2", "type": "data-retention-policy-dont-deletes"}},
+		}),
+		makeWorkspace("ws-3", "prj-b", map[string]any{
+			"execution-mode":                    "local",
+			"auto-apply":                        false,
+			"assessments-enabled":               true,
+			"parent-data-retention-policy-info": map[string]any{"delete-older-than-n-days": 90},
+		}, map[string]any{
+			"data-retention-policy": map[string]any{"data": nil},
+		}),
+	}
+
+	mock.inboundTriggers["ws-1"] = []map[string]any{{"id": "rt-1", "type": "run-triggers"}, {"id": "rt-2", "type": "run-triggers"}, {"id": "rt-3", "type": "run-triggers"}}
+	mock.outboundTriggers["ws-1"] = []map[string]any{{"id": "rt-4", "type": "run-triggers"}}
+	mock.inboundTriggers["ws-2"] = []map[string]any{{"id": "rt-5", "type": "run-triggers"}}
+
+	mock.varsets = []map[string]any{
+		{
+			"id":         "vs-global",
+			"type":       "varsets",
+			"attributes": map[string]any{"global": true},
+		},
+		{
+			"id":         "vs-prj-a",
+			"type":       "varsets",
+			"attributes": map[string]any{"global": false},
+			"relationships": map[string]any{
+				"projects": map[string]any{"data": []map[string]any{{"id": "prj-a", "type": "projects"}}},
+			},
+		},
+		{
+			"id":         "vs-ws-1",
+			"type":       "varsets",
+			"attributes": map[string]any{"global": false},
+			"relationships": map[string]any{
+				"workspaces": map[string]any{"data": []map[string]any{{"id": "ws-1", "type": "workspaces"}}},
+			},
+		},
+	}
+
+	ts := httptest.NewServer(mock)
+	defer ts.Close()
+
+	store, cat := newTestStore(t, clk)
+	coll, err := governance.NewCollector(governance.Config{
+		Writer:    store,
+		Catalogue: cat,
+		PageSize:  2,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "synth-org", APIURL: ts.URL}
+	res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	if res.OrganizationID != "org-synth-01" {
+		t.Fatalf("OrganizationID = %q, want org-synth-01", res.OrganizationID)
+	}
+	if res.Workspaces["ws-1"].RetentionMode != "delete_older" ||
+		res.Workspaces["ws-2"].RetentionMode != "dont_delete" ||
+		res.Workspaces["ws-3"].RetentionMode != "inherited" {
+		t.Fatalf("unexpected retention modes: %+v", res.Workspaces)
+	}
+
+	rv := store.ReadAt(start)
+	// Execution + auto-apply
+	assertGauge(t, rv.Gauges, governance.MetricExecutionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExecutionMode, Value: "remote"}, {Key: governance.AttrAutoApply, Value: "enabled"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricExecutionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExecutionMode, Value: "agent"}, {Key: governance.AttrAutoApply, Value: "disabled"}}, 1)
+
+	// Assessments setting
+	assertGauge(t, rv.Gauges, governance.MetricAssessmentsCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrSetting, Value: "enabled"}}, 2)
+	assertGauge(t, rv.Gauges, governance.MetricAssessmentsCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrSetting, Value: "disabled"}}, 1)
+
+	// Run triggers (3+1=4 inbound, 1 outbound)
+	assertGauge(t, rv.Gauges, governance.MetricRunTriggerCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrDirection, Value: "inbound"}}, 4)
+	assertGauge(t, rv.Gauges, governance.MetricRunTriggerCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrDirection, Value: "outbound"}}, 1)
+
+	// Varset attachments:
+	// global: 1 per workspace -> 3 org, 2 prj-a, 1 prj-b
+	// project: prj-a has 1 varset -> ws-1=1, ws-2=1 -> 2 org, 2 prj-a, 0 prj-b
+	// workspace: ws-1=1 -> 1 org, 1 prj-a, 0 prj-b
+	assertGauge(t, rv.Gauges, governance.MetricVarsetAttachmentCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrAttachmentScope, Value: "global"}}, 3)
+	assertGauge(t, rv.Gauges, governance.MetricVarsetAttachmentCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrAttachmentScope, Value: "project"}}, 2)
+	assertGauge(t, rv.Gauges, governance.MetricVarsetAttachmentCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: governance.AttrAttachmentScope, Value: "workspace"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricVarsetAttachmentCount, telemetry.ScopeProject, "org-synth-01", "prj-a", "",
+		[]telemetry.Attribute{{Key: governance.AttrAttachmentScope, Value: "project"}}, 2)
+	assertGauge(t, rv.Gauges, governance.MetricVarsetAttachmentCount, telemetry.ScopeWorkspace, "org-synth-01", "prj-a", "ws-1",
+		[]telemetry.Attribute{{Key: governance.AttrAttachmentScope, Value: "workspace"}}, 1)
+
+	// Series budget report must accept ExtraInstruments without error.
+	profile := telemetry.DefaultBudgetProfile()
+	profile.IncludeOptIn = true
+	if _, err := cat.EstimateSeries(profile); err != nil {
+		t.Fatalf("EstimateSeries: %v", err)
+	}
+}
+
+type stubInventoryProvider struct {
+	inv inventory.OrgInventory
+	ok  bool
+}
+
+func (s stubInventoryProvider) Snapshot(string) (inventory.OrgInventory, bool) {
+	if !s.ok {
+		return inventory.OrgInventory{}, false
+	}
+	return s.inv.Clone(), true
+}
+
+func TestInventoryIntegrationSchedulerAndFailurePreservation(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	mock := newMockGovernanceServer("synth-org", "org-synth-01")
+	mock.workspaces = []map[string]any{
+		makeWorkspace("ws-1", "prj-a", map[string]any{"execution-mode": "remote", "auto-apply": false, "assessments-enabled": true}, nil),
+		makeWorkspace("ws-2", "prj-a", map[string]any{"execution-mode": "remote", "auto-apply": true, "assessments-enabled": true}, nil),
+		makeWorkspace("ws-3", "prj-b", map[string]any{"execution-mode": "local", "auto-apply": false, "assessments-enabled": false}, nil),
+	}
+	ts := httptest.NewServer(mock)
+	defer ts.Close()
+
+	limit := 2
+	admitter, err := telemetry.NewEntityAdmitter(limit)
+	if err != nil {
+		t.Fatalf("NewEntityAdmitter: %v", err)
+	}
+	admission, err := admitter.Admit("org-synth-01", []string{"ws-1", "ws-2", "ws-3"})
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+
+	invProv := stubInventoryProvider{
+		ok: true,
+		inv: inventory.OrgInventory{
+			OrganizationName: "synth-org",
+			OrganizationID:   "org-synth-01",
+			Workspaces: map[string]inventory.WorkspaceRecord{
+				"ws-1": {ID: "ws-1", ProjectID: "prj-a"},
+				"ws-2": {ID: "ws-2", ProjectID: "prj-a"},
+				"ws-3": {ID: "ws-3", ProjectID: "prj-b"},
+			},
+			Admission: admission,
+		},
+	}
+
+	store, cat := newTestStore(t, clk)
+	coll, err := governance.NewCollector(governance.Config{
+		Writer:         store,
+		Inventory:      invProv,
+		Catalogue:      cat,
+		WorkspaceLimit: &limit,
+		Clock:          clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "synth-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	job := coll.Job(org, client, governance.WithJobMaxJitter(scheduler.NoJitter))
+	if job.Class != scheduler.ClassDetail {
+		t.Fatalf("job.Class = %q, want detail", job.Class)
+	}
+	if job.Interval != 30*time.Minute {
+		t.Fatalf("job.Interval = %v, want 30m", job.Interval)
+	}
+
+	sched, err := scheduler.New(scheduler.Config{
+		Workers:       2,
+		InitialJitter: scheduler.NoJitter,
+		Clock:         clk,
+		Rand:          scheduler.ZeroRand,
+		ClassifyError: schedule.ClassifyError,
+	})
+	if err != nil {
+		t.Fatalf("scheduler.New: %v", err)
+	}
+	if err := sched.Register(job); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sched.Start(ctx); err != nil {
+		t.Fatalf("sched.Start: %v", err)
+	}
+	defer sched.Stop()
+
+	waitUntil(t, ctx, func() bool {
+		st := sched.Stats()
+		return len(st.Jobs) == 1 && st.Jobs[0].TotalSuccesses == 1
+	})
+
+	// Because Inventory provided orgID, /api/v2/organizations/synth-org did not need to be called.
+	if slices.Contains(mock.paths(), "/api/v2/organizations/synth-org") {
+		t.Fatalf("expected inventory OrganizationID reuse without extra /organizations call, paths=%v", mock.paths())
+	}
+
+	rv1 := store.ReadAt(clk.Now())
+	var wsExecutionSeries int
+	var excludedVal float64
+	for _, g := range rv1.Gauges {
+		if g.Instrument == governance.MetricExecutionCount && g.Scope == telemetry.ScopeWorkspace {
+			wsExecutionSeries++
+			if !admission.IsAdmitted(g.WorkspaceID) {
+				t.Fatalf("unadmitted workspace %q emitted", g.WorkspaceID)
+			}
+		}
+		if g.Instrument == telemetry.MetricCardinalityExcluded {
+			excludedVal = g.Value
+		}
+	}
+	if wsExecutionSeries != 2 || excludedVal != 1 {
+		t.Fatalf("wsExecutionSeries=%d excludedVal=%v, want 2 and 1", wsExecutionSeries, excludedVal)
+	}
+
+	// Inject 503 on varsets and advance 30m: prior generation must stay intact with CoverageUnavailable.
+	mock.setStatus("/api/v2/organizations/synth-org/varsets", http.StatusServiceUnavailable)
+	clk.Advance(30 * time.Minute)
+	waitUntil(t, ctx, func() bool {
+		st := sched.Stats()
+		return st.Jobs[0].TotalFailures >= 1
+	})
+
+	rv2 := store.ReadAt(clk.Now())
+	if len(rv2.Partitions) != 1 || rv2.Partitions[0].Coverage != snapshot.CoverageUnavailable || rv2.Partitions[0].Generation != 1 {
+		t.Fatalf("expected preserved generation=1 and CoverageUnavailable, got %+v", rv2.Partitions)
+	}
+	// Previous remote+disabled count (1) and remote+enabled count (1) are preserved intact.
+	assertGauge(t, rv2.Gauges, governance.MetricExecutionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExecutionMode, Value: "remote"}, {Key: governance.AttrAutoApply, Value: "disabled"}}, 1)
+	assertGauge(t, rv2.Gauges, governance.MetricExecutionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExecutionMode, Value: "remote"}, {Key: governance.AttrAutoApply, Value: "enabled"}}, 1)
+}
+
+func assertNoCanariesInTelemetry(t *testing.T, cat *telemetry.Catalogue, obs []telemetry.Observation, canaries []string) {
+	t.Helper()
+	for _, o := range obs {
+		if err := cat.ValidateObservation(o); err != nil {
+			t.Fatalf("ValidateObservation(%s): %v", o.Instrument, err)
+		}
+		for _, a := range o.AllAttributes() {
+			if telemetry.IsForbiddenAttributeKey(a.Key) {
+				t.Fatalf("forbidden attribute key %q on %s", a.Key, o.Instrument)
+			}
+			for _, c := range canaries {
+				if strings.Contains(a.Key, c) || strings.Contains(a.Value, c) {
+					t.Fatalf("canary %q leaked into OTLP attribute %s=%q on %s", c, a.Key, a.Value, o.Instrument)
+				}
+			}
+		}
+		promLabels, err := o.PrometheusLabels()
+		if err != nil {
+			t.Fatalf("PrometheusLabels(%s): %v", o.Instrument, err)
+		}
+		for _, a := range promLabels {
+			if telemetry.IsForbiddenAttributeKey(a.Key) {
+				t.Fatalf("forbidden Prometheus label %q on %s", a.Key, o.Instrument)
+			}
+			for _, c := range canaries {
+				if strings.Contains(a.Key, c) || strings.Contains(a.Value, c) {
+					t.Fatalf("canary %q leaked into Prometheus label %s=%q on %s", c, a.Key, a.Value, o.Instrument)
+				}
+			}
+		}
+	}
+}
+
+func filterMetric(obs []telemetry.Observation, instrument string) []telemetry.Observation {
+	var out []telemetry.Observation
+	for _, o := range obs {
+		if o.Instrument == instrument {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+func assertGauge(
+	t *testing.T,
+	obs []telemetry.Observation,
+	instrument string,
+	scope telemetry.Scope,
+	orgID, projectID, workspaceID string,
+	attrs []telemetry.Attribute,
+	want float64,
+) {
+	t.Helper()
+	for _, o := range obs {
+		if o.Instrument != instrument || o.Scope != scope || o.OrganizationID != orgID || o.ProjectID != projectID || o.WorkspaceID != workspaceID {
+			continue
+		}
+		if attrsMatch(o.Attributes, attrs) {
+			if o.Value != want {
+				t.Fatalf("%s(%s org=%s proj=%s ws=%s attrs=%v) = %v, want %v",
+					instrument, scope, orgID, projectID, workspaceID, attrs, o.Value, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing observation %s(%s org=%s proj=%s ws=%s attrs=%v); got %s",
+		instrument, scope, orgID, projectID, workspaceID, attrs, formatInstruments(obs, instrument))
+}
+
+func attrsMatch(got, want []telemetry.Attribute) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for _, w := range want {
+		found := false
+		for _, g := range got {
+			if g.Key == w.Key && g.Value == w.Value {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func formatInstruments(obs []telemetry.Observation, instrument string) string {
+	var parts []string
+	for _, o := range obs {
+		if o.Instrument == instrument {
+			parts = append(parts, fmt.Sprintf("{scope=%s org=%s proj=%s ws=%s attrs=%v val=%v}", o.Scope, o.OrganizationID, o.ProjectID, o.WorkspaceID, o.Attributes, o.Value))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func waitUntil(t *testing.T, ctx context.Context, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			t.Fatalf("condition not met before timeout")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
