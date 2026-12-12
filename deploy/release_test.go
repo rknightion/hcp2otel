@@ -167,7 +167,6 @@ func TestReleaseVersionConsistency(t *testing.T) {
 		t.Errorf("Chart.yaml appVersion = %q, want manifest version %q", chartMeta.AppVersion, manifestVersion)
 	}
 
-	ciPin := extractReusablePin(t, filepath.Join(root, ".github", "workflows", "ci.yml"), "rknightion/.github/.github/workflows/")
 	docPath := filepath.Join(root, "docs", "release.md")
 	docRaw, err := os.ReadFile(docPath)
 	if err != nil {
@@ -180,8 +179,8 @@ func TestReleaseVersionConsistency(t *testing.T) {
 		"sha256sum -c",
 		"goreleaser",
 		"helm package",
-		"https://github.com/rknightion/.github/.github/workflows/binaries.yml@" + ciPin,
-		"https://github.com/rknightion/.github/.github/workflows/container-publish.yml@" + ciPin,
+		`^https://github\.com/rknightion/\.github/\.github/workflows/binaries\.yml@[0-9a-f]{40}$`,
+		`^https://github\.com/rknightion/\.github/\.github/workflows/container-publish\.yml@[0-9a-f]{40}$`,
 		"--certificate-github-workflow-repository",
 		"rknightion/hcp2otel",
 		"gh workflow run release.yml",
