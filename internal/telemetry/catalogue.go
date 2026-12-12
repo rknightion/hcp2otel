@@ -17,7 +17,7 @@ const (
 	MetricAssessmentCount       = "hcp.terraform.assessment.count"
 	MetricAgentCount            = "hcp.terraform.agent.count"
 	MetricPolicyCount           = "hcp.terraform.policy.count"
-	MetricTokenCount            = "hcp.terraform.token.count"
+	MetricTokenCount            = "hcp.terraform.token.count" //nolint:gosec // metric instrument name, not a credential
 	MetricCostDelta             = "hcp.terraform.cost.delta"
 	MetricCollectionAge         = "hcp2otel.collection.age"
 	MetricCollectionLastSuccess = "hcp2otel.collection.last_success"
