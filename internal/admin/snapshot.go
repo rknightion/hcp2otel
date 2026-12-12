@@ -444,6 +444,7 @@ func extractDropsAndExportFailures(
 		return drops, failures
 	}
 
+	var lastFailureAt time.Time
 	for _, cp := range view.Counters {
 		if cp.Observation.Instrument != telemetry.MetricExportDropped {
 			continue
@@ -469,8 +470,11 @@ func extractDropsAndExportFailures(
 
 		if fc != FailureNone && rawReason != "cardinality_limit" {
 			failures.TotalFailures += count
-			if failures.LastFailureClass == FailureNone {
+			if failures.LastFailureClass == FailureNone ||
+				cp.UpdatedAt.After(lastFailureAt) ||
+				(cp.UpdatedAt.Equal(lastFailureAt) && string(fc) < string(failures.LastFailureClass)) {
 				failures.LastFailureClass = fc
+				lastFailureAt = cp.UpdatedAt
 			}
 			failures.BySignal = append(failures.BySignal, ExportFailureEntry{
 				Exporter:       "otlp",

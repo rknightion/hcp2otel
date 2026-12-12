@@ -559,6 +559,111 @@ func TestHandler_DisabledMode_Methods_And_FatalReadiness(t *testing.T) {
 	}
 }
 
+func TestHandler_ExportFailures_SelectsLatestByUpdatedAt(t *testing.T) {
+	t1 := time.Date(2026, 12, 12, 11, 55, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(t1)
+
+	snapStore, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("snapshot.NewStore: %v", err)
+	}
+
+	// Record an older failure whose signal ("logs") and failure class
+	// ("partial_rejection") sort earlier than the subsequent failure.
+	if err := snapStore.AddCounter(telemetry.NewCounter(
+		telemetry.MetricExportDropped,
+		telemetry.ScopeGlobal,
+		"",
+		2,
+		telemetry.Attribute{Key: telemetry.AttrSignal, Value: "logs"},
+		telemetry.Attribute{Key: telemetry.AttrReason, Value: "partial_rejection"},
+	)); err != nil {
+		t.Fatalf("AddCounter older failure: %v", err)
+	}
+
+	// Advance clock and record a newer failure with alphabetically later class ("timeout").
+	clk.Advance(4 * time.Minute)
+	if err := snapStore.AddCounter(telemetry.NewCounter(
+		telemetry.MetricExportDropped,
+		telemetry.ScopeGlobal,
+		"",
+		5,
+		telemetry.Attribute{Key: telemetry.AttrSignal, Value: "metrics"},
+		telemetry.Attribute{Key: telemetry.AttrReason, Value: "timeout"},
+	)); err != nil {
+		t.Fatalf("AddCounter newer failure: %v", err)
+	}
+
+	handler := admin.NewHandler(admin.Config{
+		StatusPageEnabled: true,
+		Clock:             clk.Now,
+		SnapshotReader:    snapStore,
+		SchedulerReader:   staticSchedulerReader{stats: scheduler.SchedulerStats{Running: true}},
+		RuntimeProvider: func() admin.RuntimeState {
+			return admin.RuntimeState{Version: "test", Started: true}
+		},
+	})
+
+	// JSON status must report the more recent "timeout" failure class.
+	jsonRec := httptest.NewRecorder()
+	handler.ServeHTTP(jsonRec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	jsonResp := jsonRec.Result()
+	jsonBytes := readAllClose(t, jsonResp)
+	if jsonResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /status = %d, want 200", jsonResp.StatusCode)
+	}
+	var report admin.StatusReport
+	if err := json.Unmarshal(jsonBytes, &report); err != nil {
+		t.Fatalf("decode StatusReport: %v", err)
+	}
+	if report.ExportFailures.LastFailureClass != admin.FailureTimeout {
+		t.Fatalf("JSON last_failure_class = %q, want %q", report.ExportFailures.LastFailureClass, admin.FailureTimeout)
+	}
+
+	// HTML status page must also show "timeout" as the last failure class.
+	htmlRec := httptest.NewRecorder()
+	handler.ServeHTTP(htmlRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	htmlResp := htmlRec.Result()
+	html := string(readAllClose(t, htmlResp))
+	if htmlResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", htmlResp.StatusCode)
+	}
+	if !strings.Contains(html, `class <span class="mono">timeout</span>`) {
+		t.Fatalf("HTML missing latest failure class \"timeout\" in summary card:\n%s", html)
+	}
+
+	// Equal-timestamp tie-breaking must be deterministic by class name ("partial_rejection" < "timeout").
+	tieSnap, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("snapshot.NewStore tie: %v", err)
+	}
+	for _, tc := range []struct {
+		signal string
+		reason string
+	}{
+		{signal: "metrics", reason: "timeout"},
+		{signal: "logs", reason: "partial_rejection"},
+	} {
+		if err := tieSnap.AddCounter(telemetry.NewCounter(
+			telemetry.MetricExportDropped,
+			telemetry.ScopeGlobal,
+			"",
+			1,
+			telemetry.Attribute{Key: telemetry.AttrSignal, Value: tc.signal},
+			telemetry.Attribute{Key: telemetry.AttrReason, Value: tc.reason},
+		)); err != nil {
+			t.Fatalf("AddCounter tie %s/%s: %v", tc.signal, tc.reason, err)
+		}
+	}
+	tieReport := admin.BuildStatusReport(admin.Config{
+		SnapshotReader: tieSnap,
+		Clock:          clk.Now,
+	}, clk.Now())
+	if tieReport.ExportFailures.LastFailureClass != admin.FailurePartialRejection {
+		t.Fatalf("tie-break last_failure_class = %q, want %q", tieReport.ExportFailures.LastFailureClass, admin.FailurePartialRejection)
+	}
+}
+
 func readAllClose(t *testing.T, resp *http.Response) []byte {
 	t.Helper()
 	defer func() { _ = resp.Body.Close() }()
