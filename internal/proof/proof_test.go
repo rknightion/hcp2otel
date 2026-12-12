@@ -111,10 +111,12 @@ scheduler:
   requests_per_second: 500
   organization_runs_per_minute: 1000
   workers: 4
-  inventory_interval: 4s
+  # Keep inventory/assessments intervals >= 30s so 3*interval stale expiry
+  # never drops gauges while a loaded -race CI runner finishes a 10k sweep.
+  inventory_interval: 30s
   runs_interval: 500ms
   runs_initial_lookback: 24h
-  assessments_interval: 4s
+  assessments_interval: 30s
   agents_interval: 500ms
   tokens_interval: 500ms
 checkpoint:
@@ -148,11 +150,12 @@ webhook:
 	for time.Now().Before(sweepDeadline) {
 		latest := otlpRecv.LatestMetrics()
 		ws, ok := SumOTLPScope(latest, telemetry.MetricWorkspaceCount, telemetry.ScopeOrganization, "org-proof-01")
+		oAsmt, oAOK := SumOTLPScope(latest, telemetry.MetricAssessmentCount, telemetry.ScopeOrganization, "org-proof-01")
 		logsN := len(otlpRecv.AllLogs())
 		spansN := len(otlpRecv.AllSpans())
 		fams, _, pErr := ScrapeProm(promURL)
 		if pErr != nil {
-			lastDiag = fmt.Sprintf("otlp_ws=(%v,%v) logs=%d spans=%d promErr=%v", ws, ok, logsN, spansN, pErr)
+			lastDiag = fmt.Sprintf("otlp_ws=(%v,%v) otlp_asmt=(%v,%v) logs=%d spans=%d promErr=%v", ws, ok, oAsmt, oAOK, logsN, spansN, pErr)
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
@@ -160,9 +163,9 @@ webhook:
 		pAsmt, pAOK := SumPromScope(fams, "hcp_terraform_assessment_count", telemetry.ScopeOrganization, "org-proof-01")
 		_, promWSIDs := CountPromSeries(fams)
 		_, otlpWSIDs := CountOTLPDataPoints(latest)
-		lastDiag = fmt.Sprintf("otlp_ws=(%v,%v) logs=%d spans=%d prom_ws=(%v,%v) prom_asmt=(%v,%v) promWSIDs=%d otlpWSIDs=%d",
-			ws, ok, logsN, spansN, pWS, pOK, pAsmt, pAOK, len(promWSIDs), len(otlpWSIDs))
-		if ok && ws == 10000 && logsN > 0 && spansN > 0 &&
+		lastDiag = fmt.Sprintf("otlp_ws=(%v,%v) otlp_asmt=(%v,%v) logs=%d spans=%d prom_ws=(%v,%v) prom_asmt=(%v,%v) promWSIDs=%d otlpWSIDs=%d",
+			ws, ok, oAsmt, oAOK, logsN, spansN, pWS, pOK, pAsmt, pAOK, len(promWSIDs), len(otlpWSIDs))
+		if ok && ws == 10000 && oAOK && oAsmt == 10000 && logsN > 0 && spansN > 0 &&
 			pOK && pAOK && pWS == 10000 && pAsmt == 10000 &&
 			len(promWSIDs) == 1000 && len(otlpWSIDs) == 1000 {
 			sweepReady = true
