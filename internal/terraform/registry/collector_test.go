@@ -393,6 +393,7 @@ func TestCollectPrivatePublicPrereleasesUnavailableRepeatedAndLabelHygiene(t *te
 				OrganizationName: "example-org",
 				OrganizationID:   "org-example-01",
 				Host:             "127.0.0.1",
+				CollectedAt:      start,
 				Workspaces: map[string]inventory.WorkspaceRecord{
 					"ws-1": {ID: "ws-1", TerraformVersion: "1.9.8"},
 					"ws-2": {ID: "ws-2", TerraformVersion: "1.9.8"},
@@ -912,6 +913,7 @@ func TestConfigValidationUnderscoredExplorerAndRegistry403(t *testing.T) {
 				OrganizationName: "example-org",
 				OrganizationID:   "org-example-01",
 				Host:             "127.0.0.1",
+				CollectedAt:      start,
 				Workspaces: map[string]inventory.WorkspaceRecord{
 					"ws-1": {ID: "ws-1", TerraformVersion: "1.9.8"},
 				},
@@ -960,6 +962,332 @@ func TestConfigValidationUnderscoredExplorerAndRegistry403(t *testing.T) {
 	for _, obs := range rv.Gauges {
 		if obs.Instrument == registry.MetricRegistryCount {
 			t.Fatalf("expected no MetricRegistryCount when registry endpoints returned 403, got %+v", obs)
+		}
+	}
+}
+
+func TestPublicAndPrivateSameCoordinatesIsolationAndPrecedence(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		switch r.URL.Path {
+		case "/api/v2/organizations/example-org":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"id":         "example-org",
+					"type":       "organizations",
+					"attributes": map[string]any{"external-id": "org-example-01"},
+				},
+			})
+		case "/api/v2/organizations/example-org/registry-modules":
+			// Only the PRIVATE package example/vpc/aws has metadata (2.0.0).
+			writeJSONAPIPage(w, []map[string]any{
+				{
+					"id":   "mod-priv-shared",
+					"type": "registry-modules",
+					"attributes": map[string]any{
+						"name":          "vpc",
+						"namespace":     "example",
+						"provider":      "aws",
+						"registry-name": "private",
+						"status":        "setup_complete",
+						"version-statuses": []map[string]any{
+							{"version": "2.0.0", "status": "ok"},
+						},
+					},
+				},
+			}, nil, 1, 20, nil)
+		case "/api/v2/organizations/example-org/registry-providers":
+			writeJSONAPIPage(w, []map[string]any{}, nil, 1, 20, nil)
+		case "/api/v2/organizations/example-org/explorer":
+			if r.URL.Query().Get("type") == "modules" {
+				writeJSONAPIPage(w, []map[string]any{
+					{
+						"id":   "exp-pub-shared",
+						"type": "explorer-results",
+						"attributes": map[string]any{
+							"name":       "vpc",
+							"source":     "example/vpc/aws", // public registry
+							"version":    "1.0.0",
+							"workspaces": "ws-1",
+						},
+					},
+					{
+						"id":   "exp-priv-shared",
+						"type": "explorer-results",
+						"attributes": map[string]any{
+							"name":       "vpc",
+							"source":     "app.terraform.io/example/vpc/aws", // private org registry
+							"version":    "1.0.0",
+							"workspaces": "ws-2",
+						},
+					},
+				}, nil, 1, 20, nil)
+				return
+			}
+			writeJSONAPIPage(w, []map[string]any{}, nil, 1, 20, nil)
+		}
+	}))
+	defer ts.Close()
+
+	org := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	// Subtest 1: Without configured public reference, public example/vpc/aws@1.0.0 MUST stay unavailable
+	// and MUST NOT be marked outdated by private example/vpc/aws@2.0.0.
+	store1, cat := newExtendedStore(t, clk)
+	coll1, err := registry.NewCollector(registry.Config{
+		Writer:    store1,
+		Catalogue: cat,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector(1): %v", err)
+	}
+	snap1, err := coll1.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect(1): %v", err)
+	}
+	if snap1.ModuleAdoption[registry.DependencyBucket{SourceType: registry.SourcePublic, VersionStatus: registry.StatusUnavailable}] != 1 {
+		t.Fatalf("expected public example/vpc/aws@1.0.0 to be unavailable, got %+v", snap1.ModuleAdoption)
+	}
+	if snap1.ModuleAdoption[registry.DependencyBucket{SourceType: registry.SourcePublic, VersionStatus: registry.StatusOutdated}] != 0 {
+		t.Fatalf("public example/vpc/aws must not be marked outdated by private metadata: %+v", snap1.ModuleAdoption)
+	}
+	if snap1.ModuleAdoption[registry.DependencyBucket{SourceType: registry.SourcePrivate, VersionStatus: registry.StatusOutdated}] != 1 {
+		t.Fatalf("expected private app.terraform.io/example/vpc/aws@1.0.0 to be outdated against 2.0.0, got %+v", snap1.ModuleAdoption)
+	}
+
+	// Subtest 2: Host-qualified configured reference takes precedence over unqualified fallback and
+	// applies strictly within its own registry host.
+	store2, _ := newExtendedStore(t, clk)
+	coll2, err := registry.NewCollector(registry.Config{
+		Writer:    store2,
+		Catalogue: cat,
+		Clock:     clk.Now,
+		LatestModuleVersions: map[string]string{
+			"registry.terraform.io/example/vpc/aws": "1.0.0",
+			"example/vpc/aws":                       "3.0.0",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCollector(2): %v", err)
+	}
+	snap2, err := coll2.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect(2): %v", err)
+	}
+	if snap2.ModuleAdoption[registry.DependencyBucket{SourceType: registry.SourcePublic, VersionStatus: registry.StatusCurrent}] != 1 {
+		t.Fatalf("expected host-qualified public reference 1.0.0 to win and classify as current, got %+v", snap2.ModuleAdoption)
+	}
+	if snap2.ModuleAdoption[registry.DependencyBucket{SourceType: registry.SourcePrivate, VersionStatus: registry.StatusOutdated}] != 1 {
+		t.Fatalf("expected private module to stay outdated against org registry 2.0.0, got %+v", snap2.ModuleAdoption)
+	}
+}
+
+func TestDistinctPrivateRegistryHostsNotCollapsed(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	store, cat := newExtendedStore(t, clk)
+
+	const (
+		hostOne = "one.example.com"
+		hostTwo = "two.example.com"
+	)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		switch r.URL.Path {
+		case "/api/v2/organizations/example-org":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"id":         "example-org",
+					"type":       "organizations",
+					"attributes": map[string]any{"external-id": "org-example-01"},
+				},
+			})
+		case "/api/v2/organizations/example-org/registry-modules":
+			// Org's own registry has team/module/aws at 3.0.0; must NOT apply to one.example.com / two.example.com.
+			writeJSONAPIPage(w, []map[string]any{
+				{
+					"id":   "mod-org-own",
+					"type": "registry-modules",
+					"attributes": map[string]any{
+						"name":          "module",
+						"namespace":     "team",
+						"provider":      "aws",
+						"registry-name": "private",
+						"status":        "setup_complete",
+						"version-statuses": []map[string]any{
+							{"version": "3.0.0", "status": "ok"},
+						},
+					},
+				},
+			}, nil, 1, 20, nil)
+		case "/api/v2/organizations/example-org/registry-providers":
+			writeJSONAPIPage(w, []map[string]any{}, nil, 1, 20, nil)
+		case "/api/v2/organizations/example-org/explorer":
+			if r.URL.Query().Get("type") == "modules" {
+				writeJSONAPIPage(w, []map[string]any{
+					{
+						"id":   "exp-host-1",
+						"type": "explorer-results",
+						"attributes": map[string]any{
+							"name":       "module",
+							"source":     hostOne + "/team/module/aws",
+							"version":    "1.0.0",
+							"workspaces": "ws-1",
+						},
+					},
+					{
+						"id":   "exp-host-2",
+						"type": "explorer-results",
+						"attributes": map[string]any{
+							"name":       "module",
+							"source":     hostTwo + "/team/module/aws",
+							"version":    "1.0.0",
+							"workspaces": "ws-1",
+						},
+					},
+				}, nil, 1, 20, nil)
+				return
+			}
+			writeJSONAPIPage(w, []map[string]any{}, nil, 1, 20, nil)
+		}
+	}))
+	defer ts.Close()
+
+	coll, err := registry.NewCollector(registry.Config{
+		Writer:    store,
+		Catalogue: cat,
+		Clock:     clk.Now,
+		LatestModuleVersions: map[string]string{
+			hostOne + "/team/module/aws": "1.0.0",
+			hostTwo + "/team/module/aws": "2.0.0",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	snap, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	if snap.ModuleAdoption[registry.DependencyBucket{SourceType: registry.SourcePrivate, VersionStatus: registry.StatusCurrent}] != 1 ||
+		snap.ModuleAdoption[registry.DependencyBucket{SourceType: registry.SourcePrivate, VersionStatus: registry.StatusOutdated}] != 1 {
+		t.Fatalf("expected 2 distinct private adoptions (1 current, 1 outdated), got %+v", snap.ModuleAdoption)
+	}
+	if snap.OutdatedCounts[registry.OutdatedBucket{Kind: registry.KindModule, SourceType: registry.SourcePrivate}] != 1 {
+		t.Fatalf("expected 1 outdated private module, got %+v", snap.OutdatedCounts)
+	}
+
+	rv := store.ReadAt(clk.Now())
+	for _, obs := range rv.Gauges {
+		for _, a := range obs.AllAttributes() {
+			if strings.Contains(a.Value, hostOne) || strings.Contains(a.Value, hostTwo) || strings.Contains(a.Value, "team/module") {
+				t.Fatalf("host/coordinate leaked into OTLP attribute %s=%q", a.Key, a.Value)
+			}
+		}
+		promLabels, err := obs.PrometheusLabels()
+		if err != nil {
+			t.Fatalf("PrometheusLabels: %v", err)
+		}
+		for _, a := range promLabels {
+			if strings.Contains(a.Value, hostOne) || strings.Contains(a.Value, hostTwo) || strings.Contains(a.Value, "team/module") {
+				t.Fatalf("host/coordinate leaked into Prometheus label %s=%q", a.Key, a.Value)
+			}
+		}
+	}
+}
+
+func TestStaleInventoryOmitsTerraformVersionsAndDegradesCoverage(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	store, cat := newExtendedStore(t, clk)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		switch r.URL.Path {
+		case "/api/v2/organizations/example-org/registry-modules",
+			"/api/v2/organizations/example-org/registry-providers":
+			writeJSONAPIPage(w, []map[string]any{}, nil, 1, 20, nil)
+		case "/api/v2/organizations/example-org/explorer":
+			writeJSONAPIPage(w, []map[string]any{}, nil, 1, 20, nil)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	inv := &stubInventory{
+		snapshots: map[string]inventory.OrgInventory{
+			"example-org": {
+				OrganizationName: "example-org",
+				OrganizationID:   "org-example-01",
+				Host:             "127.0.0.1",
+				CollectedAt:      start,
+				Workspaces: map[string]inventory.WorkspaceRecord{
+					"ws-1": {ID: "ws-1", TerraformVersion: "1.9.8"},
+					"ws-2": {ID: "ws-2", TerraformVersion: "1.8.5"},
+				},
+			},
+		},
+	}
+
+	coll, err := registry.NewCollector(registry.Config{
+		Writer:          store,
+		Catalogue:       cat,
+		Inventory:       inv,
+		InventoryMaxAge: 15 * time.Minute,
+		Clock:           clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	// Fresh inventory at t=0 -> healthy coverage with Terraform version gauges emitted.
+	snap1, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect(fresh): %v", err)
+	}
+	if snap1.Coverage != snapshot.CoverageHealthy || !snap1.InventoryAvailable || snap1.InventoryStale {
+		t.Fatalf("unexpected fresh snapshot: %+v", snap1)
+	}
+	if snap1.TerraformVersions[registry.StatusOutdated] != 1 {
+		t.Fatalf("expected 1 outdated Terraform version while fresh, got %+v", snap1.TerraformVersions)
+	}
+
+	// Advance clock past InventoryMaxAge (15m) without refreshing inventory.
+	clk.Advance(16 * time.Minute)
+	snap2, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect(stale inventory): %v", err)
+	}
+	if snap2.Coverage != snapshot.CoveragePartial || snap2.InventoryAvailable || !snap2.InventoryStale {
+		t.Fatalf("expected CoveragePartial and InventoryStale=true when inventory expired, got %+v", snap2)
+	}
+	if len(snap2.TerraformVersions) != 0 {
+		t.Fatalf("expected stale TerraformVersions to be omitted, got %+v", snap2.TerraformVersions)
+	}
+
+	rv := store.ReadAt(clk.Now())
+	for _, obs := range rv.Gauges {
+		if obs.Instrument == registry.MetricVersionCount {
+			t.Fatalf("expected stale MetricVersionCount to be omitted from store, got %+v", obs)
+		}
+		for _, a := range obs.Attributes {
+			if a.Key == registry.AttrDependencyKind && a.Value == registry.KindTerraform {
+				t.Fatalf("expected stale KindTerraform gauge to be omitted from store, got %+v", obs)
+			}
 		}
 	}
 }

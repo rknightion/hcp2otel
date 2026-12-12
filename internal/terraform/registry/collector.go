@@ -25,6 +25,10 @@ import (
 const (
 	productName   = "terraform"
 	collectorName = "registry"
+
+	// DefaultInventoryMaxAge bounds how long an inventory snapshot remains valid
+	// for derived Terraform version adoption metrics before expiring (3 * 5m = 15m).
+	DefaultInventoryMaxAge = time.Duration(snapshot.DefaultStaleMultiplier) * config.DefaultInventoryInterval
 )
 
 type orgRuntimeState struct {
@@ -51,6 +55,7 @@ type Collector struct {
 	writer                    snapshot.Writer
 	catalogue                 *telemetry.Catalogue
 	inventory                 inventory.Provider
+	inventoryMaxAge           time.Duration
 	interval                  time.Duration
 	capabilityRecheckInterval time.Duration
 	pageSize                  int
@@ -93,6 +98,10 @@ func NewCollector(cfg Config) (*Collector, error) {
 	if interval <= 0 {
 		interval = DefaultInterval
 	}
+	invMaxAge := cfg.InventoryMaxAge
+	if invMaxAge <= 0 {
+		invMaxAge = DefaultInventoryMaxAge
+	}
 	recheck := cfg.CapabilityRecheckInterval
 	if recheck <= 0 {
 		recheck = scheduler.DefaultCapabilityRecheckInterval
@@ -127,6 +136,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		writer:                    cfg.Writer,
 		catalogue:                 cat,
 		inventory:                 cfg.Inventory,
+		inventoryMaxAge:           invMaxAge,
 		interval:                  interval,
 		capabilityRecheckInterval: recheck,
 		pageSize:                  cfg.PageSize,
@@ -248,9 +258,10 @@ func (c *Collector) CollectAt(
 	}
 
 	// If every upstream registry/Explorer surface was denied (or suspended) and we
-	// have no inventory snapshot to contribute Terraform versions, record CoverageDenied
+	// have no fresh inventory snapshot to contribute Terraform versions, record CoverageDenied
 	// and return the underlying denied error so the scheduler suspends the job.
-	if httpSucceeded == 0 && !hasInv {
+	invFresh := isInventoryFresh(inv, hasInv, collectedAt, c.inventoryMaxAge)
+	if httpSucceeded == 0 && !invFresh {
 		deniedErr := firstNonNilError(regModsErr, regProvsErr, expModsErr, expProvsErr)
 		if deniedErr == nil {
 			deniedErr = &transport.Error{
@@ -263,12 +274,12 @@ func (c *Collector) CollectAt(
 	}
 
 	tfCounts := map[string]int{}
-	if hasInv {
+	if invFresh {
 		tfCounts = c.classifyTerraformVersions(inv.Workspaces)
 	}
 
-	regModCounts, modLatestBySource, modLatestAny := summarizeRegistryModules(regMods)
-	regProvCounts, provLatestBySource, provLatestAny := summarizeRegistryProviders(regProvs)
+	regModCounts, modLatestBySource := summarizeRegistryModules(regMods)
+	regProvCounts, provLatestBySource := summarizeRegistryProviders(regProvs)
 
 	modAdoption := map[DependencyBucket]int{}
 	if !expModsDenied {
@@ -277,7 +288,6 @@ func (c *Collector) CollectAt(
 			host,
 			expModRows,
 			modLatestBySource,
-			modLatestAny,
 			c.latestModuleVersions,
 		)
 	}
@@ -289,17 +299,16 @@ func (c *Collector) CollectAt(
 			host,
 			expProvRows,
 			provLatestBySource,
-			provLatestAny,
 			c.latestProviderVersions,
 		)
 	}
 
-	outdatedCounts := buildOutdatedCounts(hasInv, tfCounts, !expModsDenied, modAdoption, !expProvsDenied, provAdoption)
+	outdatedCounts := buildOutdatedCounts(invFresh, tfCounts, !expModsDenied, modAdoption, !expProvsDenied, provAdoption)
 
 	observations, err := c.buildObservations(
 		orgID,
 		collectedAt,
-		hasInv,
+		invFresh,
 		tfCounts,
 		!regModsDenied,
 		regModCounts,
@@ -317,7 +326,7 @@ func (c *Collector) CollectAt(
 	}
 
 	coverage := snapshot.CoverageHealthy
-	if regModsDenied || regProvsDenied || expModsDenied || expProvsDenied || (c.inventory != nil && !hasInv) {
+	if regModsDenied || regProvsDenied || expModsDenied || expProvsDenied || (c.inventory != nil && !invFresh) {
 		coverage = snapshot.CoveragePartial
 	}
 
@@ -354,7 +363,8 @@ func (c *Collector) CollectAt(
 		ModuleAdoption:          maps.Clone(modAdoption),
 		ProviderAdoption:        maps.Clone(provAdoption),
 		OutdatedCounts:          maps.Clone(outdatedCounts),
-		InventoryAvailable:      hasInv,
+		InventoryAvailable:      invFresh,
+		InventoryStale:          hasInv && !invFresh,
 		RegistryModulesDenied:   regModsDenied,
 		RegistryProvidersDenied: regProvsDenied,
 		ExplorerModulesDenied:   expModsDenied,
@@ -829,10 +839,16 @@ func (c *Collector) classifyTerraformVersions(workspaces map[string]inventory.Wo
 	return counts
 }
 
-func summarizeRegistryModules(pkgs map[string]registryPackage) (map[string]int, map[string]SemVer, map[string]SemVer) {
+func isInventoryFresh(inv inventory.OrgInventory, hasInv bool, collectedAt time.Time, maxAge time.Duration) bool {
+	if !hasInv || inv.CollectedAt.IsZero() {
+		return false
+	}
+	return collectedAt.Sub(inv.CollectedAt.UTC()) <= maxAge
+}
+
+func summarizeRegistryModules(pkgs map[string]registryPackage) (map[string]int, map[string]SemVer) {
 	counts := make(map[string]int)
 	bySource := make(map[string]SemVer)
-	anySource := make(map[string]SemVer)
 	for _, pkg := range pkgs {
 		counts[pkg.SourceType]++
 		if pkg.Coordinate == "" || pkg.LatestStable == nil {
@@ -842,14 +858,11 @@ func summarizeRegistryModules(pkgs map[string]registryPackage) (map[string]int, 
 		if prev, ok := bySource[sk]; !ok || CompareSemVer(*pkg.LatestStable, prev) > 0 {
 			bySource[sk] = *pkg.LatestStable
 		}
-		if prev, ok := anySource[pkg.Coordinate]; !ok || CompareSemVer(*pkg.LatestStable, prev) > 0 {
-			anySource[pkg.Coordinate] = *pkg.LatestStable
-		}
 	}
-	return counts, bySource, anySource
+	return counts, bySource
 }
 
-func summarizeRegistryProviders(pkgs map[string]registryPackage) (map[string]int, map[string]SemVer, map[string]SemVer) {
+func summarizeRegistryProviders(pkgs map[string]registryPackage) (map[string]int, map[string]SemVer) {
 	return summarizeRegistryModules(pkgs)
 }
 
@@ -866,33 +879,17 @@ func classifyExplorerDependencies(
 	apiHost string,
 	rows []explorerDependencyRow,
 	latestBySource map[string]SemVer,
-	latestAny map[string]SemVer,
 	configuredLatest map[string]SemVer,
 ) map[DependencyBucket]int {
 	entries := make(map[string]*dedupAdoptionEntry)
 
 	for _, row := range rows {
 		srcType, coord, hostPrefix := classifyDependencySource(kind, apiHost, row, latestBySource)
-		var latest *SemVer
-		if coord != "" {
-			if v, ok := latestBySource[srcType+"|"+coord]; ok {
-				latest = &v
-			} else if v, ok := latestAny[coord]; ok && srcType != SourceUnknown {
-				latest = &v
-			} else if hostPrefix != "" {
-				if v, ok := configuredLatest[hostPrefix+"/"+coord]; ok {
-					latest = &v
-				}
-			}
-			if latest == nil {
-				if v, ok := configuredLatest[coord]; ok {
-					latest = &v
-				}
-			}
-		}
+		latest := resolveLatestVersion(srcType, apiHost, hostPrefix, coord, latestBySource, configuredLatest)
+		canonicalHost := canonicalRegistryHost(srcType, apiHost, hostPrefix)
 
 		status := ClassifyVersion(row.Version, latest)
-		depIdentity := hashDependencyIdentity(kind, srcType, coord, row.Source, row.Name, row.ID, row.Version)
+		depIdentity := hashDependencyIdentity(kind, srcType, canonicalHost, coord, row.Source, row.Name, row.ID, row.Version)
 
 		entry, exists := entries[depIdentity]
 		if !exists {
@@ -946,7 +943,77 @@ func classifyExplorerDependencies(
 	return out
 }
 
-func hashDependencyIdentity(kind, srcType, coord, rawSource, name, rowID, version string) string {
+func resolveLatestVersion(
+	srcType string,
+	apiHost string,
+	hostPrefix string,
+	coord string,
+	latestBySource map[string]SemVer,
+	configuredLatest map[string]SemVer,
+) *SemVer {
+	if coord == "" {
+		return nil
+	}
+	normHost := strings.ToLower(strings.TrimSpace(hostPrefix))
+	switch srcType {
+	case SourcePublic:
+		effHost := normHost
+		if effHost == "" {
+			effHost = "registry.terraform.io"
+		}
+		if v, ok := configuredLatest["host|"+effHost+"/"+coord]; ok {
+			return &v
+		}
+		if normHost == "" || isPublicRegistryHost(normHost) {
+			if v, ok := latestBySource[SourcePublic+"|"+coord]; ok {
+				return &v
+			}
+		}
+		if normHost == "" || effHost == "registry.terraform.io" {
+			if v, ok := configuredLatest["public|"+coord]; ok {
+				return &v
+			}
+		}
+		return nil
+	case SourcePrivate:
+		if normHost != "" {
+			if v, ok := configuredLatest["host|"+normHost+"/"+coord]; ok {
+				return &v
+			}
+			if isOrgRegistryHost(normHost, apiHost) {
+				if v, ok := latestBySource[SourcePrivate+"|"+coord]; ok {
+					return &v
+				}
+			}
+			return nil
+		}
+		if v, ok := configuredLatest["host|"+effectiveOrgRegistryHost(apiHost)+"/"+coord]; ok {
+			return &v
+		}
+		if v, ok := latestBySource[SourcePrivate+"|"+coord]; ok {
+			return &v
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func canonicalRegistryHost(srcType, apiHost, hostPrefix string) string {
+	if h := strings.ToLower(strings.TrimSpace(hostPrefix)); h != "" {
+		return h
+	}
+	switch srcType {
+	case SourcePublic:
+		return "registry.terraform.io"
+	case SourcePrivate:
+		return effectiveOrgRegistryHost(apiHost)
+	default:
+		return ""
+	}
+}
+
+func hashDependencyIdentity(kind, srcType, canonicalHost, coord, rawSource, name, rowID, version string) string {
 	h := sha256.New()
 	writePart := func(s string) {
 		_, _ = h.Write([]byte(s))
@@ -954,6 +1021,7 @@ func hashDependencyIdentity(kind, srcType, coord, rawSource, name, rowID, versio
 	}
 	writePart(kind)
 	writePart(srcType)
+	writePart("host:" + canonicalHost)
 	if coord != "" {
 		writePart("coord:" + coord)
 	} else if rawSource != "" {
@@ -1005,16 +1073,18 @@ func classifyDependencySource(
 	}
 
 	if coord != "" {
-		if _, ok := latestBySource[SourcePrivate+"|"+coord]; ok {
-			return SourcePrivate, coord, hostPrefix
+		// Unprefixed 3-part module ("namespace/name/provider") or 2-part provider
+		// ("namespace/name") in source without URL/VCS syntax resolves to the public
+		// Terraform registry and must never be conflated with a private module of
+		// the same coordinates.
+		if hostPrefix == "" && row.Source != "" && !looksLikeNonRegistrySource(row.Source) {
+			return SourcePublic, coord, ""
 		}
 		if _, ok := latestBySource[SourcePublic+"|"+coord]; ok {
 			return SourcePublic, coord, hostPrefix
 		}
-		// Unprefixed 3-part module ("namespace/name/provider") or 2-part provider
-		// ("namespace/name") without URL/VCS syntax resolves to the public Terraform registry.
-		if hostPrefix == "" && !looksLikeNonRegistrySource(row.Source) {
-			return SourcePublic, coord, ""
+		if _, ok := latestBySource[SourcePrivate+"|"+coord]; ok {
+			return SourcePrivate, coord, hostPrefix
 		}
 	}
 
@@ -1094,6 +1164,45 @@ func looksLikeNonRegistrySource(raw string) bool {
 	return false
 }
 
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if idx := strings.IndexByte(h, ':'); idx >= 0 && !strings.HasPrefix(h, "[") {
+		h = h[:idx]
+	}
+	if strings.HasPrefix(h, "[") {
+		if end := strings.IndexByte(h, ']'); end >= 0 {
+			h = h[1:end]
+		}
+	}
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func effectiveOrgRegistryHost(apiHost string) string {
+	ah := strings.ToLower(strings.TrimSpace(apiHost))
+	if ah == "" || isLoopbackHost(ah) {
+		return "app.terraform.io"
+	}
+	return ah
+}
+
+func isOrgRegistryHost(hostPrefix, apiHost string) bool {
+	h := strings.ToLower(strings.TrimSpace(hostPrefix))
+	if h == "" || isPublicRegistryHost(h) {
+		return false
+	}
+	ah := strings.ToLower(strings.TrimSpace(apiHost))
+	if h == ah {
+		return true
+	}
+	if ah != "" && strings.Split(ah, ":")[0] == strings.Split(h, ":")[0] {
+		return true
+	}
+	if h == "app.terraform.io" && (ah == "" || ah == "app.terraform.io" || isLoopbackHost(ah)) {
+		return true
+	}
+	return false
+}
+
 func isPublicRegistryHost(host string) bool {
 	switch strings.ToLower(strings.TrimSpace(host)) {
 	case "registry.terraform.io", "registry.opentofu.org":
@@ -1165,13 +1274,14 @@ func normalizeModuleKey(raw string) string {
 		if coord == "" {
 			return ""
 		}
-		if isPublicRegistryHost(host) {
-			return coord
-		}
-		return host + "/" + coord
+		return "host|" + host + "/" + coord
 	}
 	if len(parts) == 3 {
-		return moduleCoord(parts[0], parts[1], parts[2])
+		coord := moduleCoord(parts[0], parts[1], parts[2])
+		if coord == "" {
+			return ""
+		}
+		return "public|" + coord
 	}
 	return strings.ToLower(s)
 }
@@ -1188,13 +1298,14 @@ func normalizeProviderKey(raw string) string {
 		if coord == "" {
 			return ""
 		}
-		if isPublicRegistryHost(host) {
-			return coord
-		}
-		return host + "/" + coord
+		return "host|" + host + "/" + coord
 	}
 	if len(parts) == 2 {
-		return providerCoord(parts[0], parts[1])
+		coord := providerCoord(parts[0], parts[1])
+		if coord == "" {
+			return ""
+		}
+		return "public|" + coord
 	}
 	return strings.ToLower(s)
 }

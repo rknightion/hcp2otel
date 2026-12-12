@@ -17,6 +17,9 @@ type Config struct {
 	Catalogue *telemetry.Catalogue
 	// Inventory supplies workspace Terraform versions without making upstream HTTP calls.
 	Inventory inventory.Provider
+	// InventoryMaxAge bounds how old an inventory snapshot may be before its
+	// Terraform versions are treated as stale and omitted (defaults to 15m).
+	InventoryMaxAge time.Duration
 	// Interval is the target polling interval recorded on snapshot partitions (defaults to 30m).
 	Interval time.Duration
 	// CapabilityRecheckInterval controls how long denied Explorer or Registry
@@ -103,6 +106,7 @@ type Snapshot struct {
 	ProviderAdoption        map[DependencyBucket]int
 	OutdatedCounts          map[OutdatedBucket]int
 	InventoryAvailable      bool
+	InventoryStale          bool
 	RegistryModulesDenied   bool
 	RegistryProvidersDenied bool
 	ExplorerModulesDenied   bool
