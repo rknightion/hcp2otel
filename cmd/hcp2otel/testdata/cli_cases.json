@@ -12,10 +12,10 @@
     "want_stderr": "Usage of hcp2otel:"
   },
   {
-    "name": "no args not ready",
+    "name": "no args requires config",
     "args": [],
     "want_exit": 1,
-    "want_stderr": "Collection is not available yet."
+    "want_stderr": "--config is required"
   },
   {
     "name": "unexpected positional arg",

@@ -349,6 +349,148 @@ func (s *Store) ResolveOutbox(key StreamKey, ackSeqs, parkSeqs []uint64, parkRea
 	return res, nil
 }
 
+// AckOutboxAndUpsertActive atomically retires ackSeqs from outboxStream's
+// pending outbox and upserts entity into stateStream's active bucket in a
+// single durable bbolt transaction.
+//
+// If the transaction fails before commit, neither the outbox retirement nor
+// the active entity upsert takes effect.
+func (s *Store) AckOutboxAndUpsertActive(
+	outboxStream StreamKey,
+	ackSeqs []uint64,
+	stateStream StreamKey,
+	entity ActiveEntity,
+) (int, error) {
+	if err := outboxStream.Validate(); err != nil {
+		return 0, err
+	}
+	if err := stateStream.Validate(); err != nil {
+		return 0, err
+	}
+	if entity.ID == "" {
+		return 0, fmt.Errorf("%w: active entity ID is required", ErrInvalidKey)
+	}
+
+	ackSet := make(map[uint64]struct{}, len(ackSeqs))
+	for _, seq := range ackSeqs {
+		ackSet[seq] = struct{}{}
+	}
+	ackList := sortedUniqueSeqs(ackSet)
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return 0, ErrClosed
+	}
+
+	tx, err := s.db.Begin(true)
+	if err != nil {
+		return 0, classifyStorageError(err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	now := s.clock().UTC()
+	var ackedCount int
+
+	// 1. Retire acknowledged outbox records from outboxStream.
+	if len(ackList) > 0 {
+		if sb := lookupStreamBucket(tx, outboxStream); sb != nil {
+			meta, err := readStreamMeta(sb)
+			if err != nil {
+				return 0, err
+			}
+			gm, err := readGlobalMeta(tx)
+			if err != nil {
+				return 0, err
+			}
+			outboxBucket := sb.Bucket(bucketOutbox)
+			var freedBytes int64
+			var removedCount int64
+			for _, seq := range ackList {
+				seqKey := encodeSeqKey(seq)
+				raw := outboxBucket.Get(seqKey)
+				if raw == nil {
+					continue
+				}
+				size := int64(len(raw))
+				if err := outboxBucket.Delete(seqKey); err != nil {
+					return 0, err
+				}
+				freedBytes += size
+				removedCount++
+				ackedCount++
+			}
+			if removedCount > 0 {
+				meta.OutboxBytes -= freedBytes
+				meta.OutboxCount -= removedCount
+				gm.TotalOutboxBytes -= freedBytes
+				if err := writeStreamMeta(sb, meta); err != nil {
+					return 0, err
+				}
+				if err := writeGlobalMeta(tx, gm); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
+
+	// 2. Upsert active entity into stateStream in the same transaction.
+	stateSB, _, err := ensureStreamBucket(tx, stateStream)
+	if err != nil {
+		return 0, err
+	}
+	activeBucket := stateSB.Bucket(bucketActive)
+	stored := entity
+	if existingRaw := activeBucket.Get([]byte(entity.ID)); existingRaw != nil {
+		var existing ActiveEntity
+		if err := decodeEnvelope(existingRaw, &existing); err != nil {
+			return 0, err
+		}
+		if stored.FirstSeen.IsZero() {
+			stored.FirstSeen = existing.FirstSeen
+		}
+	}
+	if stored.FirstSeen.IsZero() {
+		stored.FirstSeen = now
+	} else {
+		stored.FirstSeen = stored.FirstSeen.UTC()
+	}
+	if stored.LastSeen.IsZero() {
+		stored.LastSeen = now
+	} else {
+		stored.LastSeen = stored.LastSeen.UTC()
+	}
+	rawEntity, err := encodeEnvelope(stored)
+	if err != nil {
+		return 0, err
+	}
+	if err := activeBucket.Put([]byte(stored.ID), rawEntity); err != nil {
+		return 0, err
+	}
+
+	if s.faults != nil && s.faults.BeforeCommit != nil {
+		if err := s.faults.BeforeCommit(); err != nil {
+			return 0, classifyStorageError(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, classifyStorageError(err)
+	}
+	committed = true
+
+	if s.faults != nil && s.faults.AfterCommit != nil {
+		if err := s.faults.AfterCommit(); err != nil {
+			return ackedCount, err
+		}
+	}
+	return ackedCount, nil
+}
+
 // ListParkedBatches returns all parked batches for key in ascending BatchID order.
 func (s *Store) ListParkedBatches(key StreamKey) ([]ParkedBatch, error) {
 	if err := key.Validate(); err != nil {

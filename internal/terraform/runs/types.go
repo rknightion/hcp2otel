@@ -291,6 +291,11 @@ type Config struct {
 	EmitTransitionLogs *bool
 	// Observers registers initial Wave 6 ChangeObserver listeners.
 	Observers []ChangeObserver
+	// CommitMetricDeltas optionally replaces the default ApplyDeltas +
+	// AckOutbox sequence when draining OutboxKindRunMetricDelta records so a
+	// service host (internal/app) can persist cumulative snapshot state and
+	// acknowledge those outbox sequences in a single atomic bbolt transaction.
+	CommitMetricDeltas func(streamKey checkpoint.StreamKey, seqs []uint64, deltas []telemetry.Observation) error
 	// Clock supplies current UTC time when Collect/Reconcile are called directly
 	// (defaults to time.Now).
 	Clock func() time.Time

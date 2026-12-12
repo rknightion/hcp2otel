@@ -1646,3 +1646,104 @@ func TestHelperSubprocess(t *testing.T) {
 		runRlimitFsizeHelper(t, dir)
 	}
 }
+
+func TestAckOutboxAndUpsertActiveAtomic(t *testing.T) {
+	dir := t.TempDir()
+	clk := newFakeClock(time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC))
+	outboxStream := testStream("org-atomic", "runs")
+	stateStream := checkpoint.StreamKey{
+		Product:      "hcp2otel",
+		Source:       "service",
+		Organization: "_global",
+		Stream:       "snapshot_state",
+	}
+
+	failBeforeCommit := false
+	faultErr := errors.New("injected before-commit fault")
+	s, err := checkpoint.Open(dir, &checkpoint.Options{
+		Clock: clk.Now,
+		FaultHooks: &checkpoint.FaultHooks{
+			BeforeCommit: func() error {
+				if failBeforeCommit {
+					return faultErr
+				}
+				return nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	commitRes, err := s.CommitPage(outboxStream, checkpoint.PageCommit{
+		Outbox: []checkpoint.OutboxPayload{
+			{EventID: "delta-1", Kind: "run.metric_delta", Body: []byte(`{"v":1}`)},
+			{EventID: "delta-2", Kind: "run.metric_delta", Body: []byte(`{"v":2}`)},
+			{EventID: "trans-1", Kind: "run.transition", Body: []byte(`{"status":"applied"}`)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitPage: %v", err)
+	}
+	if len(commitRes.OutboxSeqs) != 3 {
+		t.Fatalf("expected 3 outbox seqs, got %d", len(commitRes.OutboxSeqs))
+	}
+	deltaSeqs := commitRes.OutboxSeqs[:2]
+
+	// 1. Fault before commit must roll back BOTH the outbox ack and the active upsert.
+	failBeforeCommit = true
+	acked, err := s.AckOutboxAndUpsertActive(outboxStream, deltaSeqs, stateStream, checkpoint.ActiveEntity{
+		ID:       "cumulative_v1",
+		Metadata: []byte(`{"total":2}`),
+	})
+	if !errors.Is(err, faultErr) {
+		t.Fatalf("expected faultErr, got acked=%d err=%v", acked, err)
+	}
+	rem, err := s.PeekOutbox(outboxStream, 0)
+	if err != nil || len(rem) != 3 {
+		t.Fatalf("expected all 3 outbox records intact after rollback, got len=%d err=%v", len(rem), err)
+	}
+	ents, err := s.ActiveEntities(stateStream)
+	if err != nil || len(ents) != 0 {
+		t.Fatalf("expected 0 active entities after rollback, got len=%d err=%v", len(ents), err)
+	}
+
+	// 2. Successful atomic commit retires deltaSeqs, preserves trans-1, and upserts cumulative_v1.
+	failBeforeCommit = false
+	clk.Advance(10 * time.Second)
+	acked, err = s.AckOutboxAndUpsertActive(outboxStream, deltaSeqs, stateStream, checkpoint.ActiveEntity{
+		ID:       "cumulative_v1",
+		Metadata: []byte(`{"total":2}`),
+	})
+	if err != nil {
+		t.Fatalf("AckOutboxAndUpsertActive: %v", err)
+	}
+	if acked != 2 {
+		t.Fatalf("acked = %d, want 2", acked)
+	}
+	if err := s.Verify(); err != nil {
+		t.Fatalf("Verify after atomic commit: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// 3. Reopen and confirm durability + exact accounting.
+	s2, err := checkpoint.Open(dir, &checkpoint.Options{Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+
+	if err := s2.Verify(); err != nil {
+		t.Fatalf("Verify on reopen: %v", err)
+	}
+	rem2, err := s2.PeekOutbox(outboxStream, 0)
+	if err != nil || len(rem2) != 1 || rem2[0].Payload.Kind != "run.transition" {
+		t.Fatalf("expected only trans-1 remaining after reopen, got %+v (err=%v)", rem2, err)
+	}
+	ents2, err := s2.ActiveEntities(stateStream)
+	if err != nil || len(ents2) != 1 || string(ents2[0].Metadata) != `{"total":2}` {
+		t.Fatalf("expected persisted cumulative_v1 after reopen, got %+v (err=%v)", ents2, err)
+	}
+}
