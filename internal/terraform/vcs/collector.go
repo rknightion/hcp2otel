@@ -669,6 +669,10 @@ func (c *Collector) fetchOAuthClients(
 	missingAffected := make(map[OAuthClientBucket]bool)
 	seen := make(map[string]struct{})
 
+	opts := append([]transport.RequestOption{
+		transport.WithQuery(url.Values{"show_affected_workspaces": {"true"}}),
+	}, c.listOptions()...)
+
 	err = client.IterateJSONAPI(ctx, rawPath, func(page *transport.JSONAPIPage) error {
 		for _, item := range page.Data {
 			if item.ID != "" {
@@ -701,7 +705,7 @@ func (c *Collector) fetchOAuthClients(
 			}
 		}
 		return nil
-	}, c.listOptions()...)
+	}, opts...)
 
 	if err != nil {
 		status, fatal := classifySurfaceError(err)

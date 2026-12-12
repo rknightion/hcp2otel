@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -133,12 +134,32 @@ func (m *mockVCSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v2/organizations/" + orgName + "/vcs-events":
 		writePaginated(w, r, vcsEvents, pageSize)
 	case "/api/v2/organizations/" + orgName + "/oauth-clients":
+		if r.URL.Query().Get("show_affected_workspaces") != "true" {
+			oauthClients = stripOAuthAffectedCounts(oauthClients)
+		}
 		writePaginated(w, r, oauthClients, pageSize)
 	case "/api/v2/organizations/" + orgName + "/github-app-installations":
 		writePaginated(w, r, githubApps, pageSize)
 	default:
 		writeErr(w, http.StatusNotFound, "Not Found")
 	}
+}
+
+func stripOAuthAffectedCounts(items []map[string]any) []map[string]any {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, len(items))
+	for i, item := range items {
+		cloned := maps.Clone(item)
+		if attrs, ok := item["attributes"].(map[string]any); ok {
+			clonedAttrs := maps.Clone(attrs)
+			delete(clonedAttrs, "affected-workspaces-count")
+			cloned["attributes"] = clonedAttrs
+		}
+		out[i] = cloned
+	}
+	return out
 }
 
 func writeErr(w http.ResponseWriter, status int, title string) {
