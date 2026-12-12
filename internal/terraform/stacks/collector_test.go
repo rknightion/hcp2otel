@@ -1,0 +1,1217 @@
+package stacks_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/promexporter"
+	"github.com/rknightion/hcp2otel/internal/scheduler"
+	"github.com/rknightion/hcp2otel/internal/snapshot"
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
+	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
+	"github.com/rknightion/hcp2otel/internal/terraform/stacks"
+	"github.com/rknightion/hcp2otel/internal/terraform/transport"
+)
+
+func newTestClient(t *testing.T, origin, orgName string, clk *scheduler.FakeClock) *transport.Client {
+	t.Helper()
+	c, err := transport.NewClient(transport.ClientConfig{
+		Origin:       origin,
+		Organization: orgName,
+		Principal:    "test-stacks-reader",
+		AuthScope:    transport.AuthScopeAPI,
+		Token:        config.NewSecret("synthetic-stacks-token"),
+		Clock:        clk,
+		Sleep:        clk.Sleep,
+		Retry: transport.RetryPolicy{
+			MaxAttempts:       1,
+			DisableRetryOn429: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient(%s): %v", orgName, err)
+	}
+	return c
+}
+
+func extendedCatalogue(t *testing.T) *telemetry.Catalogue {
+	t.Helper()
+	cat, err := stacks.ExtendCatalogue(telemetry.DefaultCatalogue())
+	if err != nil {
+		t.Fatalf("ExtendCatalogue: %v", err)
+	}
+	return cat
+}
+
+type jsonResource struct {
+	ID            string         `json:"id"`
+	Type          string         `json:"type"`
+	Attributes    map[string]any `json:"attributes"`
+	Relationships map[string]any `json:"relationships,omitempty"`
+}
+
+type syntheticStacksServer struct {
+	mu            sync.RWMutex
+	orgID         string
+	orgName       string
+	stacksEnabled *bool
+	stacksStatus  int
+	stacksBodyErr string
+	subFailStatus int
+	pageSize      int
+
+	stacks  []jsonResource
+	configs map[string][]jsonResource
+	groups  map[string][]jsonResource
+	runs    map[string][]jsonResource
+	steps   map[string][]jsonResource
+
+	forbiddenHits atomic.Int32
+	requests      []string
+}
+
+func newSyntheticStacksServer(orgName, orgID string) *syntheticStacksServer {
+	return &syntheticStacksServer{
+		orgName: orgName,
+		orgID:   orgID,
+		configs: make(map[string][]jsonResource),
+		groups:  make(map[string][]jsonResource),
+		runs:    make(map[string][]jsonResource),
+		steps:   make(map[string][]jsonResource),
+	}
+}
+
+func (s *syntheticStacksServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.requests = append(s.requests, r.Method+" "+r.URL.Path)
+	orgName := s.orgName
+	orgID := s.orgID
+	stacksEnabled := s.stacksEnabled
+	stacksStatus := s.stacksStatus
+	stacksBodyErr := s.stacksBodyErr
+	subFailStatus := s.subFailStatus
+	pageSize := s.pageSize
+	s.mu.Unlock()
+
+	p := r.URL.Path
+	if strings.Contains(p, "diagnostics") ||
+		strings.Contains(p, "published-outputs") ||
+		strings.Contains(p, "artifacts") ||
+		strings.Contains(p, "latest-output-summary") ||
+		strings.Contains(p, "description") {
+		s.forbiddenHits.Add(1)
+		writeAPIError(w, http.StatusForbidden, "Forbidden", "Forbidden sensitive path")
+		return
+	}
+
+	if p == "/api/v2/organizations/"+orgName {
+		attrs := map[string]any{
+			"external-id": orgID,
+		}
+		if stacksEnabled != nil {
+			attrs["stacks-enabled"] = *stacksEnabled
+		}
+		writeJSONAPI(w, http.StatusOK, map[string]any{
+			"data": jsonResource{
+				ID:         orgName,
+				Type:       "organizations",
+				Attributes: attrs,
+			},
+		})
+		return
+	}
+
+	if p == "/api/v2/organizations/"+orgName+"/stacks" {
+		if stacksStatus != 0 && stacksStatus != http.StatusOK {
+			detail := stacksBodyErr
+			if detail == "" {
+				detail = http.StatusText(stacksStatus)
+			}
+			writeAPIError(w, stacksStatus, http.StatusText(stacksStatus), detail)
+			return
+		}
+		s.mu.RLock()
+		items := append([]jsonResource(nil), s.stacks...)
+		s.mu.RUnlock()
+		writePaginatedJSONAPI(w, r, items, pageSize)
+		return
+	}
+
+	if subFailStatus != 0 && subFailStatus != http.StatusOK {
+		writeAPIError(w, subFailStatus, http.StatusText(subFailStatus), "sub-resource fault")
+		return
+	}
+
+	switch {
+	case strings.HasPrefix(p, "/api/v2/stacks/") && strings.HasSuffix(p, "/stack-configurations"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v2/stacks/"), "/stack-configurations")
+		s.mu.RLock()
+		items := append([]jsonResource(nil), s.configs[id]...)
+		s.mu.RUnlock()
+		writePaginatedJSONAPI(w, r, items, pageSize)
+	case strings.HasPrefix(p, "/api/v2/stack-configurations/") && strings.HasSuffix(p, "/stack-deployment-groups"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v2/stack-configurations/"), "/stack-deployment-groups")
+		s.mu.RLock()
+		items := append([]jsonResource(nil), s.groups[id]...)
+		s.mu.RUnlock()
+		writePaginatedJSONAPI(w, r, items, pageSize)
+	case strings.HasPrefix(p, "/api/v2/stack-deployment-groups/") && strings.HasSuffix(p, "/stack-deployment-runs"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v2/stack-deployment-groups/"), "/stack-deployment-runs")
+		s.mu.RLock()
+		items := append([]jsonResource(nil), s.runs[id]...)
+		s.mu.RUnlock()
+		writePaginatedJSONAPI(w, r, items, pageSize)
+	case strings.HasPrefix(p, "/api/v2/stack-deployment-runs/") && strings.HasSuffix(p, "/stack-deployment-steps"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v2/stack-deployment-runs/"), "/stack-deployment-steps")
+		s.mu.RLock()
+		items := append([]jsonResource(nil), s.steps[id]...)
+		s.mu.RUnlock()
+		writePaginatedJSONAPI(w, r, items, pageSize)
+	default:
+		writeAPIError(w, http.StatusNotFound, "Not Found", "route not found")
+	}
+}
+
+func writePaginatedJSONAPI(w http.ResponseWriter, r *http.Request, items []jsonResource, defaultSize int) {
+	if items == nil {
+		items = []jsonResource{}
+	}
+	size := defaultSize
+	if size <= 0 {
+		size = 20
+	}
+	if rawSize := r.URL.Query().Get("page[size]"); rawSize != "" {
+		var parsed int
+		if _, err := fmt.Sscanf(rawSize, "%d", &parsed); err == nil && parsed > 0 {
+			size = parsed
+		}
+	}
+	page := 1
+	if rawPage := r.URL.Query().Get("page[number]"); rawPage != "" {
+		var parsed int
+		if _, err := fmt.Sscanf(rawPage, "%d", &parsed); err == nil && parsed > 0 {
+			page = parsed
+		}
+	}
+	total := len(items)
+	totalPages := 0
+	if total > 0 {
+		totalPages = (total + size - 1) / size
+	}
+	start := (page - 1) * size
+	var slice []jsonResource
+	if start >= total {
+		slice = []jsonResource{}
+	} else {
+		end := min(start+size, total)
+		slice = items[start:end]
+	}
+	var nextPage any
+	if page < totalPages {
+		nextPage = page + 1
+	}
+	var prevPage any
+	if page > 1 && totalPages > 0 {
+		prevPage = page - 1
+	}
+	writeJSONAPI(w, http.StatusOK, map[string]any{
+		"data": slice,
+		"meta": map[string]any{
+			"pagination": map[string]any{
+				"current-page": page,
+				"page-size":    size,
+				"prev-page":    prevPage,
+				"next-page":    nextPage,
+				"total-pages":  totalPages,
+				"total-count":  total,
+			},
+		},
+	})
+}
+
+func writeAPIError(w http.ResponseWriter, status int, title, detail string) {
+	writeJSONAPI(w, status, map[string]any{
+		"errors": []map[string]any{
+			{
+				"status": fmt.Sprintf("%d", status),
+				"title":  title,
+				"detail": detail,
+			},
+		},
+	})
+}
+
+func writeJSONAPI(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/vnd.api+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func TestMultipleStacksDeploymentsAndFailedSteps(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	srv := newSyntheticStacksServer("example-org", "org-example-01")
+	srv.pageSize = 1 // Force multi-page pagination across every endpoint.
+	enabled := true
+	srv.stacksEnabled = &enabled
+
+	srv.stacks = []jsonResource{
+		{
+			ID:   "stk-01",
+			Type: "stacks",
+			Attributes: map[string]any{
+				"name":           "platform-foundation",
+				"resource-count": 24,
+				"created-at":     "2026-08-01T10:00:00Z",
+				"updated-at":     "2026-12-12T11:55:00Z",
+			},
+			Relationships: map[string]any{
+				"project": map[string]any{"data": map[string]any{"id": "prj-platform-01", "type": "projects"}},
+			},
+		},
+		{
+			ID:   "stk-02",
+			Type: "stacks",
+			Attributes: map[string]any{
+				"name":           "app-null-resources",
+				"resource-count": nil,
+				"created-at":     "2026-09-01T10:00:00Z",
+				"updated-at":     "2026-12-12T11:40:00Z",
+			},
+			Relationships: map[string]any{
+				"project": map[string]any{"data": map[string]any{"id": "prj-app-02", "type": "projects"}},
+			},
+		},
+		{
+			ID:   "stk-03",
+			Type: "stacks",
+			Attributes: map[string]any{
+				"name":           "app-edge",
+				"resource-count": 10,
+				"created-at":     "2026-10-01T10:00:00Z",
+				"updated-at":     "2026-12-12T11:10:00Z",
+			},
+			Relationships: map[string]any{
+				"project": map[string]any{"data": map[string]any{"id": "prj-app-02", "type": "projects"}},
+			},
+		},
+	}
+
+	srv.configs["stk-01"] = []jsonResource{
+		{ID: "sc-01a", Type: "stack-configurations", Attributes: map[string]any{"sequence-number": 1, "status": "completed"}},
+		{ID: "sc-01b", Type: "stack-configurations", Attributes: map[string]any{"sequence-number": 2, "status": "completed"}},
+	}
+	srv.configs["stk-02"] = []jsonResource{
+		{ID: "sc-02a", Type: "stack-configurations", Attributes: map[string]any{"sequence-number": 1, "status": "completed"}},
+	}
+	srv.configs["stk-03"] = []jsonResource{
+		{ID: "sc-03a", Type: "stack-configurations", Attributes: map[string]any{"sequence-number": 1, "status": "completed"}},
+	}
+
+	srv.groups["sc-01a"] = []jsonResource{{ID: "sdg-01a", Type: "stack-deployment-groups", Attributes: map[string]any{"status": "succeeded"}}}
+	srv.groups["sc-01b"] = []jsonResource{{ID: "sdg-01b", Type: "stack-deployment-groups", Attributes: map[string]any{"status": "failed"}}}
+	srv.groups["sc-02a"] = []jsonResource{{ID: "sdg-02a", Type: "stack-deployment-groups", Attributes: map[string]any{"status": "failed"}}}
+	srv.groups["sc-03a"] = []jsonResource{{ID: "sdg-03a", Type: "stack-deployment-groups", Attributes: map[string]any{"status": "abandoned"}}}
+
+	srv.runs["sdg-01a"] = []jsonResource{
+		{
+			ID:         "sdr-01a",
+			Type:       "stack-deployment-runs",
+			Attributes: map[string]any{"status": "succeeded", "created-at": "2026-12-12T11:25:00Z", "succeeded-at": "2026-12-12T11:30:00Z"},
+		},
+	}
+	srv.runs["sdg-01b"] = []jsonResource{
+		{
+			ID:         "sdr-01b-1",
+			Type:       "stack-deployment-runs",
+			Attributes: map[string]any{"status": "failed", "created-at": "2026-12-12T11:45:00Z", "failed-at": "2026-12-12T11:50:00Z"},
+		},
+		{
+			ID:         "sdr-01b-2",
+			Type:       "stack-deployment-runs",
+			Attributes: map[string]any{"status": "deploying_pending_operator", "created-at": "2026-12-12T11:52:00Z", "deploying-pending-operator-at": "2026-12-12T11:55:00Z"},
+		},
+	}
+	srv.runs["sdg-02a"] = []jsonResource{
+		{
+			ID:         "sdr-02a",
+			Type:       "stack-deployment-runs",
+			Attributes: map[string]any{"status": "failed", "created-at": "2026-12-12T11:35:00Z", "failed-at": "2026-12-12T11:40:00Z"},
+		},
+	}
+	srv.runs["sdg-03a"] = []jsonResource{
+		{
+			ID:         "sdr-03a",
+			Type:       "stack-deployment-runs",
+			Attributes: map[string]any{"status": "canceled", "created-at": "2026-12-12T11:05:00Z", "canceled-at": "2026-12-12T11:10:00Z"},
+		},
+	}
+
+	srv.steps["sdr-01a"] = []jsonResource{
+		{ID: "sds-1", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "completed"}},
+		{ID: "sds-2", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "completed"}},
+	}
+	srv.steps["sdr-01b-1"] = []jsonResource{
+		{ID: "sds-3", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "completed"}},
+		{ID: "sds-4", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "failed"}},
+		// Abandoned downstream steps must NOT be counted as failed steps.
+		{ID: "sds-5", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "abandoned"}},
+	}
+	srv.steps["sdr-01b-2"] = []jsonResource{
+		{ID: "sds-6", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "completed"}},
+		{ID: "sds-7", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "pending_operator"}},
+	}
+	srv.steps["sdr-02a"] = []jsonResource{
+		{ID: "sds-8", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "failed"}},
+		{ID: "sds-9", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "failed"}},
+	}
+	srv.steps["sdr-03a"] = []jsonResource{
+		{ID: "sds-10", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "completed"}},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	coll, err := stacks.NewCollector(stacks.Config{
+		Writer:    store,
+		Catalogue: cat,
+		PageSize:  1,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	summary, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if summary.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("summary.Coverage = %q, want healthy", summary.Coverage)
+	}
+	if summary.StackCount != 3 || summary.DeploymentCount != 5 || summary.FailedStepCount != 3 {
+		t.Fatalf("unexpected summary counts: %+v", summary)
+	}
+	if summary.AvailableResourceTotal == nil || *summary.AvailableResourceTotal != 34 {
+		t.Fatalf("summary.AvailableResourceTotal = %v, want 34", summary.AvailableResourceTotal)
+	}
+	if wantLatest := time.Date(2026, 12, 12, 11, 55, 0, 0, time.UTC); !summary.LatestDeploymentAt.Equal(wantLatest) {
+		t.Fatalf("summary.LatestDeploymentAt = %s, want %s", summary.LatestDeploymentAt, wantLatest)
+	}
+
+	rv := store.ReadAt(now)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-example-01", "", 3)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeProject, "org-example-01", "prj-platform-01", 1)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeProject, "org-example-01", "prj-app-02", 2)
+
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeOrganization, "org-example-01", "", 34)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeProject, "org-example-01", "prj-platform-01", 24)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeProject, "org-example-01", "prj-app-02", 10)
+
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackFailedStepCount, telemetry.ScopeOrganization, "org-example-01", "", 3)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackFailedStepCount, telemetry.ScopeProject, "org-example-01", "prj-platform-01", 1)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackFailedStepCount, telemetry.ScopeProject, "org-example-01", "prj-app-02", 2)
+
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackDeploymentLatestAge, telemetry.ScopeOrganization, "org-example-01", "", 300)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackDeploymentLatestAge, telemetry.ScopeProject, "org-example-01", "prj-platform-01", 300)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackDeploymentLatestAge, telemetry.ScopeProject, "org-example-01", "prj-app-02", 1200)
+
+	assertGaugeValueWithAttrs(t, rv.Gauges, stacks.MetricStackDeploymentCount, telemetry.ScopeOrganization, "org-example-01", "", 1,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "succeeded"},
+		telemetry.Attribute{Key: telemetry.AttrStatus, Value: "succeeded"},
+	)
+	assertGaugeValueWithAttrs(t, rv.Gauges, stacks.MetricStackDeploymentCount, telemetry.ScopeOrganization, "org-example-01", "", 2,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "failed"},
+		telemetry.Attribute{Key: telemetry.AttrStatus, Value: "failed"},
+	)
+	assertGaugeValueWithAttrs(t, rv.Gauges, stacks.MetricStackDeploymentCount, telemetry.ScopeOrganization, "org-example-01", "", 1,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "in_progress"},
+		telemetry.Attribute{Key: telemetry.AttrStatus, Value: "deploying_pending_operator"},
+	)
+	assertGaugeValueWithAttrs(t, rv.Gauges, stacks.MetricStackDeploymentCount, telemetry.ScopeOrganization, "org-example-01", "", 1,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "canceled"},
+		telemetry.Attribute{Key: telemetry.AttrStatus, Value: "canceled"},
+	)
+
+	// Verify Prometheus exposition and series budget checks pass cleanly.
+	promColl, err := promexporter.NewCollector(store)
+	if err != nil {
+		t.Fatalf("promexporter.NewCollector: %v", err)
+	}
+	reg, err := promexporter.NewRegistry(promColl)
+	if err != nil {
+		t.Fatalf("promexporter.NewRegistry: %v", err)
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("reg.Gather: %v", err)
+	}
+	foundFamilies := make(map[string]bool)
+	for _, mf := range mfs {
+		foundFamilies[mf.GetName()] = true
+	}
+	for _, wantFamily := range []string{
+		"hcp_terraform_stack_count",
+		"hcp_terraform_stack_deployment_count",
+		"hcp_terraform_stack_failed_step_count",
+		"hcp_terraform_stack_deployment_latest_age_seconds",
+		"hcp_terraform_stack_resource_count",
+	} {
+		if !foundFamilies[wantFamily] {
+			t.Fatalf("expected Prometheus family %q in reg.Gather()", wantFamily)
+		}
+	}
+
+	budget := telemetry.DefaultBudgetProfile()
+	budget.IncludeOptIn = true
+	report, err := cat.EstimateSeries(budget)
+	if err != nil {
+		t.Fatalf("EstimateSeries: %v", err)
+	}
+	if report.TotalSeries <= 0 {
+		t.Fatalf("unexpected TotalSeries = %d", report.TotalSeries)
+	}
+}
+
+func TestAllNullStackResourcesOmitted(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	srv := newSyntheticStacksServer("null-org", "org-null-01")
+	srv.stacks = []jsonResource{
+		{
+			ID:         "stk-n1",
+			Type:       "stacks",
+			Attributes: map[string]any{"resource-count": nil},
+			Relationships: map[string]any{
+				"project": map[string]any{"data": map[string]any{"id": "prj-1", "type": "projects"}},
+			},
+		},
+		{
+			ID:         "stk-n2",
+			Type:       "stacks",
+			Attributes: map[string]any{},
+			Relationships: map[string]any{
+				"project": map[string]any{"data": map[string]any{"id": "prj-1", "type": "projects"}},
+			},
+		},
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "null-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	summary, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if summary.AvailableResourceTotal != nil {
+		t.Fatalf("expected nil AvailableResourceTotal when all stacks are null/unknown, got %v", *summary.AvailableResourceTotal)
+	}
+	rv := store.ReadAt(now)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-null-01", "", 2)
+	if hasInstrument(rv.Gauges, stacks.MetricStackResourceCount) {
+		t.Fatalf("expected MetricStackResourceCount to be omitted when all stack resource totals are null, got %+v", rv.Gauges)
+	}
+	if hasInstrument(rv.Gauges, stacks.MetricStackDeploymentLatestAge) {
+		t.Fatalf("expected MetricStackDeploymentLatestAge to be omitted when 0 deployments exist")
+	}
+}
+
+func TestUnsupportedEditionVsDeniedVsSupportedEmptyOrg(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	t.Run("403 denied records CoverageDenied without fabricated zeros and suspends scheduler job", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		srv := newSyntheticStacksServer("denied-org", "org-denied-01")
+		srv.stacksStatus = http.StatusForbidden
+		srv.stacksBodyErr = "Insufficient permissions for stacks"
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		cat := extendedCatalogue(t)
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		sched, err := scheduler.New(scheduler.Config{
+			Workers:       1,
+			InitialJitter: scheduler.NoJitter,
+			Clock:         clk,
+			ClassifyError: schedule.ClassifyError,
+		})
+		if err != nil {
+			t.Fatalf("scheduler.New: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "denied-org", ID: "org-denied-01", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+		job := coll.Job(org, client, stacks.WithJobMaxJitter(scheduler.NoJitter))
+		if job.Class != scheduler.ClassDetail {
+			t.Fatalf("job.Class = %q, want %q", job.Class, scheduler.ClassDetail)
+		}
+		if job.Interval != stacks.DefaultInterval {
+			t.Fatalf("job.Interval = %v, want %v", job.Interval, stacks.DefaultInterval)
+		}
+		if err := sched.Register(job); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := sched.Start(ctx); err != nil {
+			t.Fatalf("sched.Start: %v", err)
+		}
+		defer sched.Stop()
+
+		waitUntil(t, ctx, func() bool {
+			st := sched.Stats()
+			return len(st.Jobs) == 1 && st.Jobs[0].TotalRuns == 1 && st.Jobs[0].State == scheduler.JobStateSuspended
+		})
+
+		rv := store.ReadAt(clk.Now())
+		if len(rv.Partitions) != 1 || rv.Partitions[0].Coverage != snapshot.CoverageDenied {
+			t.Fatalf("expected CoverageDenied partition, got %+v", rv.Partitions)
+		}
+		for _, m := range []string{
+			stacks.MetricStackCount,
+			stacks.MetricStackDeploymentCount,
+			stacks.MetricStackFailedStepCount,
+			stacks.MetricStackDeploymentLatestAge,
+			stacks.MetricStackResourceCount,
+		} {
+			if hasInstrument(rv.Gauges, m) {
+				t.Fatalf("must not fabricate zero for %q when denied", m)
+			}
+		}
+
+		// Restore access and advance 1h to capability recheck -> publishes explicit zeros for empty org.
+		srv.mu.Lock()
+		srv.stacksStatus = http.StatusOK
+		srv.mu.Unlock()
+		clk.Advance(1 * time.Hour)
+		waitUntil(t, ctx, func() bool {
+			st := sched.Stats()
+			return st.Jobs[0].TotalSuccesses == 1 && st.Jobs[0].State == scheduler.JobStateIdle
+		})
+
+		rvHealthy := store.ReadAt(clk.Now())
+		if rvHealthy.Partitions[0].Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("expected CoverageHealthy after recovery, got %q", rvHealthy.Partitions[0].Coverage)
+		}
+		assertGaugeValue(t, rvHealthy.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-denied-01", "", 0)
+		assertGaugeValue(t, rvHealthy.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeOrganization, "org-denied-01", "", 0)
+	})
+
+	t.Run("404 absent records CoverageUnavailable without fabricated zeros", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		srv := newSyntheticStacksServer("free-org", "org-free-01")
+		srv.stacksStatus = http.StatusNotFound
+		srv.stacksBodyErr = "Stacks is not available on this plan"
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		cat := extendedCatalogue(t)
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "free-org", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+		if _, err := coll.Collect(context.Background(), org, client); err == nil {
+			t.Fatal("expected error for 404 unsupported stacks endpoint")
+		}
+
+		rv := store.ReadAt(now)
+		if len(rv.Partitions) != 1 || rv.Partitions[0].Coverage != snapshot.CoverageUnavailable {
+			t.Fatalf("expected CoverageUnavailable partition, got %+v", rv.Partitions)
+		}
+		if hasInstrument(rv.Gauges, stacks.MetricStackCount) || hasInstrument(rv.Gauges, stacks.MetricStackResourceCount) {
+			t.Fatalf("must not fabricate zeros when stacks endpoint is unavailable (404)")
+		}
+	})
+
+	t.Run("stacks-enabled false records CoverageUnavailable without fabricated zeros", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		srv := newSyntheticStacksServer("disabled-org", "org-disabled-01")
+		disabled := false
+		srv.stacksEnabled = &disabled
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		cat := extendedCatalogue(t)
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "disabled-org", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+		if _, err := coll.Collect(context.Background(), org, client); err == nil {
+			t.Fatal("expected error when stacks-enabled is false")
+		}
+		rv := store.ReadAt(now)
+		if len(rv.Partitions) != 1 || rv.Partitions[0].Coverage != snapshot.CoverageUnavailable {
+			t.Fatalf("expected CoverageUnavailable, got %+v", rv.Partitions)
+		}
+		if hasInstrument(rv.Gauges, stacks.MetricStackCount) {
+			t.Fatalf("must not fabricate zeros when stacks-enabled is false")
+		}
+	})
+
+	t.Run("inventory capability stacks-enabled false short-circuits with CoverageUnavailable", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		srv := newSyntheticStacksServer("inv-disabled", "org-inv-disabled")
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		cat := extendedCatalogue(t)
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		prov := staticInventoryProvider{
+			snaps: map[string]inventory.OrgInventory{
+				"inv-disabled": {
+					OrganizationName: "inv-disabled",
+					OrganizationID:   "org-inv-disabled",
+					Host:             strings.TrimPrefix(ts.URL, "http://"),
+					Capabilities:     map[string]bool{"stacks-enabled": false},
+				},
+			},
+		}
+		coll, err := stacks.NewCollector(stacks.Config{
+			Writer:    store,
+			Inventory: prov,
+			Catalogue: cat,
+			Clock:     clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "inv-disabled", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+		if _, err := coll.Collect(context.Background(), org, client); err == nil {
+			t.Fatal("expected error when inventory capabilities disable stacks")
+		}
+		rv := store.ReadAt(now)
+		if len(rv.Partitions) != 1 || rv.Partitions[0].Coverage != snapshot.CoverageUnavailable {
+			t.Fatalf("expected CoverageUnavailable, got %+v", rv.Partitions)
+		}
+	})
+
+	t.Run("supported empty org publishes explicit zero rollups with CoverageHealthy", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		srv := newSyntheticStacksServer("empty-org", "org-empty-01")
+		enabled := true
+		srv.stacksEnabled = &enabled
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		cat := extendedCatalogue(t)
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "empty-org", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+		summary, err := coll.Collect(context.Background(), org, client)
+		if err != nil {
+			t.Fatalf("Collect(empty-org): %v", err)
+		}
+		if summary.Coverage != snapshot.CoverageHealthy || summary.StackCount != 0 || summary.AvailableResourceTotal == nil || *summary.AvailableResourceTotal != 0 {
+			t.Fatalf("unexpected empty-org summary: %+v", summary)
+		}
+
+		rv := store.ReadAt(now)
+		if len(rv.Partitions) != 1 || rv.Partitions[0].Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("expected CoverageHealthy, got %+v", rv.Partitions)
+		}
+		assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-empty-01", "", 0)
+		assertGaugeValue(t, rv.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeOrganization, "org-empty-01", "", 0)
+		assertGaugeValue(t, rv.Gauges, stacks.MetricStackFailedStepCount, telemetry.ScopeOrganization, "org-empty-01", "", 0)
+		assertGaugeValueWithAttrs(t, rv.Gauges, stacks.MetricStackDeploymentCount, telemetry.ScopeOrganization, "org-empty-01", "", 0,
+			telemetry.Attribute{Key: telemetry.AttrOutcome, Value: telemetry.ValueUnknown},
+			telemetry.Attribute{Key: telemetry.AttrStatus, Value: telemetry.ValueUnknown},
+		)
+		if hasInstrument(rv.Gauges, stacks.MetricStackDeploymentLatestAge) {
+			t.Fatal("expected latest deployment age to be omitted when 0 deployments exist")
+		}
+	})
+}
+
+func TestBuiltinFixtureServerIntegration(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	_, ts, err := fixture.StartTestServer(fixture.Options{
+		Clock:       clk,
+		ValidTokens: []string{"synthetic-stacks-token"},
+	})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	defer ts.Close()
+
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	// example-org has stk-ex-01 (resource-count=24), sub-routes absent on fixture server -> CoveragePartial, no fabricated 0 deployments.
+	orgEx := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+	sumEx, err := coll.Collect(context.Background(), orgEx, newTestClient(t, ts.URL, orgEx.EffectiveName(), clk))
+	if err != nil {
+		t.Fatalf("Collect(example-org): %v", err)
+	}
+	if sumEx.Coverage != snapshot.CoveragePartial || sumEx.StackCount != 1 || sumEx.AvailableResourceTotal == nil || *sumEx.AvailableResourceTotal != 24 {
+		t.Fatalf("unexpected example-org summary: %+v", sumEx)
+	}
+
+	// sandbox-org has 0 stacks -> CoverageHealthy, explicit 0s.
+	orgSbx := config.OrganizationConfig{Name: "sandbox-org", APIURL: ts.URL}
+	sumSbx, err := coll.Collect(context.Background(), orgSbx, newTestClient(t, ts.URL, orgSbx.EffectiveName(), clk))
+	if err != nil {
+		t.Fatalf("Collect(sandbox-org): %v", err)
+	}
+	if sumSbx.Coverage != snapshot.CoverageHealthy || sumSbx.StackCount != 0 {
+		t.Fatalf("unexpected sandbox-org summary: %+v", sumSbx)
+	}
+
+	rv := store.ReadAt(now)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-example-01", "", 1)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeOrganization, "org-example-01", "", 24)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-sandbox-02", "", 0)
+}
+
+func TestTransientFailurePreservesPriorHealthyGeneration(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	srv := newSyntheticStacksServer("flaky-org", "org-flaky-01")
+	srv.stacks = []jsonResource{
+		{ID: "stk-1", Type: "stacks", Attributes: map[string]any{"resource-count": 12}},
+	}
+	srv.configs["stk-1"] = []jsonResource{
+		{ID: "sc-1", Type: "stack-configurations", Attributes: map[string]any{"status": "completed"}},
+	}
+	srv.groups["sc-1"] = []jsonResource{
+		{ID: "sdg-1", Type: "stack-deployment-groups", Attributes: map[string]any{"status": "succeeded"}},
+	}
+	srv.runs["sdg-1"] = []jsonResource{
+		{ID: "sdr-1", Type: "stack-deployment-runs", Attributes: map[string]any{"status": "succeeded", "succeeded-at": "2026-12-12T11:50:00Z"}},
+	}
+	srv.steps["sdr-1"] = []jsonResource{
+		{ID: "sds-1", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "completed"}},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "flaky-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	if _, err := coll.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("tick 1 Collect: %v", err)
+	}
+
+	// Inject 500 on sub-resources and advance 30m: prior healthy gauges must remain intact.
+	srv.mu.Lock()
+	srv.subFailStatus = http.StatusInternalServerError
+	srv.mu.Unlock()
+	clk.Advance(30 * time.Minute)
+
+	if _, err := coll.Collect(context.Background(), org, client); err == nil {
+		t.Fatal("expected error on 500 sub-resource fault")
+	}
+
+	rv := store.ReadAt(clk.Now())
+	if len(rv.Partitions) != 1 || rv.Partitions[0].Coverage != snapshot.CoverageUnavailable {
+		t.Fatalf("expected CoverageUnavailable after transient failure, got %+v", rv.Partitions)
+	}
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackCount, telemetry.ScopeOrganization, "org-flaky-01", "", 1)
+	assertGaugeValue(t, rv.Gauges, stacks.MetricStackResourceCount, telemetry.ScopeOrganization, "org-flaky-01", "", 12)
+}
+
+func TestStrictExclusionOfDiagnosticsOutputsAndStateContent(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	canaries := []string{
+		"CANARY_DIAG_DETAIL_9001",
+		"CANARY_DIAG_SUMMARY_9002",
+		"CANARY_OUTPUT_VALUE_9003",
+		"CANARY_STATE_CONTENT_9004",
+		"CANARY_PLAN_JSON_9005",
+		"CANARY_FREE_DESC_9006",
+		"CANARY_EVENT_URL_9007",
+		"CANARY_STEP_ERROR_9008",
+	}
+
+	srv := newSyntheticStacksServer("canary-org", "org-canary-01")
+	srv.stacks = []jsonResource{
+		{
+			ID:   "stk-c1",
+			Type: "stacks",
+			Attributes: map[string]any{
+				"name":           "secret-stack-name",
+				"description":    canaries[5],
+				"resource-count": 7,
+				"vcs-repo":       map[string]any{"identifier": "private-org/secret-repo"},
+			},
+			Relationships: map[string]any{
+				"project":                 map[string]any{"data": map[string]any{"id": "prj-canary-01", "type": "projects"}},
+				"stack-published-outputs": map[string]any{"links": map[string]any{"related": "/api/v2/stacks/stk-c1/latest-output-summary"}},
+			},
+		},
+	}
+	srv.configs["stk-c1"] = []jsonResource{
+		{
+			ID:   "sc-c1",
+			Type: "stack-configurations",
+			Attributes: map[string]any{
+				"status":                     "completed",
+				"preparing-event-stream-url": canaries[6],
+				"diagnostics":                canaries[0],
+				"outputs":                    canaries[2],
+			},
+			Relationships: map[string]any{
+				"stack-diagnostics":       map[string]any{"links": map[string]any{"related": "/api/v2/stack-configurations/sc-c1/stack-diagnostics"}},
+				"stack-published-outputs": map[string]any{"links": map[string]any{"related": "/api/v2/stack-configurations/sc-c1/stack-published-outputs"}},
+			},
+		},
+	}
+	srv.groups["sc-c1"] = []jsonResource{
+		{
+			ID:         "sdg-c1",
+			Type:       "stack-deployment-groups",
+			Attributes: map[string]any{"status": "failed", "summary": canaries[1]},
+		},
+	}
+	srv.runs["sdg-c1"] = []jsonResource{
+		{
+			ID:   "sdr-c1",
+			Type: "stack-deployment-runs",
+			Attributes: map[string]any{
+				"status":        "failed",
+				"failed-at":     "2026-12-12T11:50:00Z",
+				"plan":          canaries[4],
+				"state":         canaries[3],
+				"output-values": canaries[2],
+			},
+		},
+	}
+	srv.steps["sdr-c1"] = []jsonResource{
+		{
+			ID:   "sds-c1",
+			Type: "stack-deployment-steps",
+			Attributes: map[string]any{
+				"status":        "failed",
+				"detail":        canaries[0],
+				"diags":         canaries[1],
+				"error":         canaries[7],
+				"state-content": canaries[3],
+				"current-value": canaries[2],
+			},
+			Relationships: map[string]any{
+				"stack-diagnostics": map[string]any{"links": map[string]any{"related": "/api/v2/stack-deployment-steps/sds-c1/stack-diagnostics"}},
+				"artifacts":         map[string]any{"links": map[string]any{"related": "/api/v2/stack-deployment-steps/sds-c1/artifacts"}},
+			},
+		},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "canary-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	if _, err := coll.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	if hits := srv.forbiddenHits.Load(); hits != 0 {
+		t.Fatalf("collector hit %d forbidden diagnostics/output/artifact paths", hits)
+	}
+
+	// Verify transport route guard still blocks every sensitive stack endpoint.
+	blockedPaths := []string{
+		"/api/v2/stack-configurations/sc-c1/stack-diagnostics",
+		"/api/v2/stack-configurations/sc-c1/stack-published-outputs",
+		"/api/v2/stack-deployment-steps/sds-c1/stack-diagnostics",
+		"/api/v2/stack-deployment-steps/sds-c1/artifacts",
+		"/api/v2/stacks/stk-c1/latest-output-summary",
+		"/api/v2/stack-states/st-1/description",
+	}
+	for _, bp := range blockedPaths {
+		if _, ok := transport.MatchApprovedRoute(transport.AuthScopeAPI, bp); ok {
+			t.Errorf("sensitive stack path %q must NOT be approved in transport routes", bp)
+		}
+	}
+
+	// Verify zero canaries anywhere in observations, attributes, Prometheus output, or partition errors.
+	rv := store.ReadAt(now)
+	var b strings.Builder
+	for _, g := range rv.Gauges {
+		if err := cat.ValidateObservation(g); err != nil {
+			t.Fatalf("ValidateObservation(%s): %v", g.Instrument, err)
+		}
+		for _, a := range g.AllAttributes() {
+			if telemetry.IsForbiddenAttributeKey(a.Key) {
+				t.Fatalf("forbidden attribute key %q on %s", a.Key, g.Instrument)
+			}
+			b.WriteString(a.Key)
+			b.WriteByte('=')
+			b.WriteString(a.Value)
+			b.WriteByte(' ')
+		}
+	}
+	for _, p := range rv.Partitions {
+		b.WriteString(p.LastError)
+	}
+	promColl, err := promexporter.NewCollector(store)
+	if err != nil {
+		t.Fatalf("promexporter.NewCollector: %v", err)
+	}
+	reg, err := promexporter.NewRegistry(promColl)
+	if err != nil {
+		t.Fatalf("promexporter.NewRegistry: %v", err)
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("reg.Gather: %v", err)
+	}
+	for _, mf := range mfs {
+		b.WriteString(mf.String())
+	}
+
+	serialized := b.String()
+	for _, canary := range canaries {
+		if strings.Contains(serialized, canary) {
+			t.Fatalf("sensitive canary %q leaked into telemetry output", canary)
+		}
+	}
+	if strings.Contains(serialized, "secret-stack-name") || strings.Contains(serialized, "secret-repo") {
+		t.Fatalf("stack name or vcs repo leaked into telemetry output")
+	}
+
+	// Also verify malformed decode errors do not leak attribute content.
+	srv.mu.Lock()
+	srv.stacks[0].Attributes["resource-count"] = "CANARY_BAD_TYPE_NOT_INT"
+	srv.mu.Unlock()
+	_, malErr := coll.Collect(context.Background(), org, client)
+	if malErr == nil {
+		t.Fatal("expected malformed decode error")
+	}
+	if strings.Contains(malErr.Error(), "CANARY_BAD_TYPE_NOT_INT") {
+		t.Fatalf("malformed error leaked payload string: %v", malErr)
+	}
+}
+
+func TestConcurrencyAndDefaultCatalogueInit(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+
+	srv := newSyntheticStacksServer("conc-org", "org-conc-01")
+	srv.stacks = []jsonResource{
+		{ID: "stk-1", Type: "stacks", Attributes: map[string]any{"resource-count": 5}},
+	}
+	srv.configs["stk-1"] = []jsonResource{
+		{ID: "sc-1", Type: "stack-configurations", Attributes: map[string]any{"status": "completed"}},
+	}
+	srv.groups["sc-1"] = []jsonResource{
+		{ID: "sdg-1", Type: "stack-deployment-groups", Attributes: map[string]any{"status": "succeeded"}},
+	}
+	srv.runs["sdg-1"] = []jsonResource{
+		{ID: "sdr-1", Type: "stack-deployment-runs", Attributes: map[string]any{"status": "succeeded", "succeeded-at": "2026-12-12T11:58:00Z"}},
+	}
+	srv.steps["sdr-1"] = []jsonResource{
+		{ID: "sds-1", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "completed"}},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// Verify ExtendCatalogue is idempotent and NewCollector works with default extended catalogue.
+	cat, err := stacks.ExtendCatalogue(nil)
+	if err != nil {
+		t.Fatalf("ExtendCatalogue(nil): %v", err)
+	}
+	cat2, err := stacks.ExtendCatalogue(cat)
+	if err != nil {
+		t.Fatalf("ExtendCatalogue(cat): %v", err)
+	}
+	if len(cat2.Instruments()) != len(cat.Instruments()) {
+		t.Fatalf("ExtendCatalogue was not idempotent")
+	}
+
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	coll, err := stacks.NewCollector(stacks.Config{Writer: store, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector with default stacks catalogue: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "conc-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 3 {
+				if _, err := coll.Collect(context.Background(), org, client); err != nil {
+					t.Errorf("concurrent Collect: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+type staticInventoryProvider struct {
+	snaps map[string]inventory.OrgInventory
+}
+
+func (p staticInventoryProvider) Snapshot(orgName string) (inventory.OrgInventory, bool) {
+	s, ok := p.snaps[orgName]
+	if !ok {
+		return inventory.OrgInventory{}, false
+	}
+	return s.Clone(), true
+}
+
+func hasInstrument(obs []telemetry.Observation, inst string) bool {
+	for _, o := range obs {
+		if o.Instrument == inst {
+			return true
+		}
+	}
+	return false
+}
+
+func assertGaugeValue(t *testing.T, obs []telemetry.Observation, inst string, scope telemetry.Scope, orgID, projectID string, want float64) {
+	t.Helper()
+	assertGaugeValueWithAttrs(t, obs, inst, scope, orgID, projectID, want)
+}
+
+func assertGaugeValueWithAttrs(t *testing.T, obs []telemetry.Observation, inst string, scope telemetry.Scope, orgID, projectID string, want float64, attrs ...telemetry.Attribute) {
+	t.Helper()
+	for _, o := range obs {
+		if o.Instrument != inst || o.Scope != scope || o.OrganizationID != orgID || o.ProjectID != projectID {
+			continue
+		}
+		if len(attrs) > 0 && !attrsEqual(o.Attributes, attrs) {
+			continue
+		}
+		if o.Value != want {
+			t.Fatalf("%s (%s org=%s proj=%s attrs=%+v) = %v, want %v", inst, scope, orgID, projectID, attrs, o.Value, want)
+		}
+		return
+	}
+	t.Fatalf("missing gauge %s (%s org=%s proj=%s attrs=%+v)", inst, scope, orgID, projectID, attrs)
+}
+
+func attrsEqual(a, b []telemetry.Attribute) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func waitUntil(t *testing.T, ctx context.Context, pred func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if pred() {
+			return
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("context canceled waiting for condition: %v", ctx.Err())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for condition")
+}

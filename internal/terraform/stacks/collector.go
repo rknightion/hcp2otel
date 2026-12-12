@@ -1,0 +1,1193 @@
+package stacks
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/scheduler"
+	"github.com/rknightion/hcp2otel/internal/snapshot"
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/transport"
+)
+
+const (
+	productName   = "terraform"
+	collectorName = "stacks"
+)
+
+type orgRuntimeState struct {
+	resolvedOrgID string
+}
+
+// Collector polls HCP Terraform Stacks, configurations, deployment groups,
+// deployment runs, and deployment steps, publishing bounded-cardinality stack
+// health and resource gauges to a snapshot.Writer while strictly excluding
+// diagnostics text, output values, plan details, and state content.
+type Collector struct {
+	writer                    snapshot.Writer
+	inventory                 inventory.Provider
+	catalogue                 *telemetry.Catalogue
+	statusSpec                telemetry.DimensionSpec
+	outcomeSpec               telemetry.DimensionSpec
+	interval                  time.Duration
+	capabilityRecheckInterval time.Duration
+	pageSize                  int
+	clock                     func() time.Time
+
+	mu       sync.RWMutex
+	orgState map[string]*orgRuntimeState
+}
+
+// NewCollector constructs a validated Stacks Collector.
+func NewCollector(cfg Config) (*Collector, error) {
+	if cfg.Writer == nil {
+		return nil, fmt.Errorf("stacks: snapshot writer must not be nil")
+	}
+
+	cat := cfg.Catalogue
+	if cat == nil {
+		cat = defaultStacksCatalogue
+	}
+	for _, inst := range ExtraInstruments() {
+		if _, ok := cat.Lookup(inst.Name); !ok {
+			return nil, fmt.Errorf("stacks: instrument %q missing from catalogue (register ExtraInstruments via WithExtra)", inst.Name)
+		}
+	}
+
+	statusSpec, err := lookupDimensionSpec(cat, MetricStackDeploymentCount, telemetry.AttrStatus)
+	if err != nil {
+		return nil, err
+	}
+	outcomeSpec, err := lookupDimensionSpec(cat, MetricStackDeploymentCount, telemetry.AttrOutcome)
+	if err != nil {
+		return nil, err
+	}
+
+	interval := cfg.Interval
+	if interval <= 0 {
+		interval = DefaultInterval
+	}
+	recheck := cfg.CapabilityRecheckInterval
+	if recheck <= 0 {
+		recheck = scheduler.DefaultCapabilityRecheckInterval
+	}
+	if cfg.PageSize < 0 || cfg.PageSize > 100 {
+		return nil, fmt.Errorf("stacks: page size must be between 0 and 100, got %d", cfg.PageSize)
+	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = time.Now
+	}
+
+	return &Collector{
+		writer:                    cfg.Writer,
+		inventory:                 cfg.Inventory,
+		catalogue:                 cat,
+		statusSpec:                statusSpec,
+		outcomeSpec:               outcomeSpec,
+		interval:                  interval,
+		capabilityRecheckInterval: recheck,
+		pageSize:                  cfg.PageSize,
+		clock:                     clk,
+		orgState:                  make(map[string]*orgRuntimeState),
+	}, nil
+}
+
+func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
+	inst, ok := cat.Lookup(instrument)
+	if !ok {
+		return telemetry.DimensionSpec{}, fmt.Errorf("stacks: instrument %q missing from catalogue", instrument)
+	}
+	for _, d := range inst.Dimensions {
+		if d.Key == key {
+			return d, nil
+		}
+	}
+	return telemetry.DimensionSpec{}, fmt.Errorf("stacks: dimension %q missing from instrument %q", key, instrument)
+}
+
+// Collect performs a complete Stacks scan for org using the collector's
+// configured clock and interval.
+func (c *Collector) Collect(ctx context.Context, org config.OrganizationConfig, client *transport.Client) (OrgStacksSummary, error) {
+	return c.CollectAt(ctx, org, client, c.clock().UTC(), c.interval)
+}
+
+// CollectAt performs a complete Stacks scan for org at collectedAt using the
+// supplied polling interval for snapshot freshness tracking.
+func (c *Collector) CollectAt(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+	collectedAt time.Time,
+	interval time.Duration,
+) (OrgStacksSummary, error) {
+	if client == nil {
+		return OrgStacksSummary{}, fmt.Errorf("stacks: transport client must not be nil")
+	}
+	if org.Name == "" {
+		return OrgStacksSummary{}, fmt.Errorf("stacks: organization name must not be empty")
+	}
+	if collectedAt.IsZero() {
+		collectedAt = c.clock().UTC()
+	} else {
+		collectedAt = collectedAt.UTC()
+	}
+	if interval <= 0 {
+		interval = c.interval
+	}
+
+	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	effectiveName := org.EffectiveName()
+
+	orgID, stacksEnabled, err := c.resolveOrganization(ctx, org, client)
+	if err != nil {
+		fallbackKey := c.failurePartitionKey(effectiveName, host, org)
+		c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		return OrgStacksSummary{}, err
+	}
+
+	partKey := snapshot.PartitionKey{
+		Product:        productName,
+		Host:           host,
+		OrganizationID: orgID,
+		Collector:      collectorName,
+		Scope:          telemetry.ScopeOrganization,
+	}
+
+	if stacksEnabled != nil && !*stacksEnabled {
+		unavailErr := &transport.Error{
+			Class:     transport.ClassAbsent,
+			AuthScope: transport.AuthScopeAPI,
+			Message:   fmt.Sprintf("stacks not enabled for organization %q", effectiveName),
+		}
+		c.recordFailure(ctx, partKey, interval, collectedAt, unavailErr)
+		return OrgStacksSummary{}, unavailErr
+	}
+
+	stacksList, err := c.fetchStacks(ctx, org.Name, client)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return OrgStacksSummary{}, err
+	}
+
+	agg, err := c.collectDeploymentHealth(ctx, client, stacksList)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return OrgStacksSummary{}, err
+	}
+
+	coverage := snapshot.CoverageHealthy
+	if agg.partial {
+		coverage = snapshot.CoveragePartial
+	}
+
+	observations, err := c.buildObservations(orgID, stacksList, agg, collectedAt)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return OrgStacksSummary{}, err
+	}
+
+	if err := c.writer.Publish(snapshot.PartitionUpdate{
+		Key:          partKey,
+		Observations: observations,
+		Coverage:     coverage,
+		CollectedAt:  collectedAt,
+		Interval:     interval,
+		Complete:     true,
+	}); err != nil {
+		return OrgStacksSummary{}, fmt.Errorf("stacks: publish snapshot for %q: %w", effectiveName, err)
+	}
+
+	// If an earlier attempt failed before the immutable OrganizationID was known,
+	// retire the temporary fallback partition once the canonical partition publishes.
+	if org.ID == "" && effectiveName != orgID {
+		c.writer.RemovePartition(snapshot.PartitionKey{
+			Product:        productName,
+			Host:           host,
+			OrganizationID: effectiveName,
+			Collector:      collectorName,
+			Scope:          telemetry.ScopeOrganization,
+		})
+	}
+
+	c.mu.Lock()
+	c.ensureOrgStateLocked(effectiveName).resolvedOrgID = orgID
+	c.mu.Unlock()
+
+	var availRes *int
+	if len(stacksList) == 0 {
+		z := 0
+		availRes = &z
+	} else if agg.hasOrgResources {
+		v := agg.orgResourceSum
+		availRes = &v
+	}
+
+	return OrgStacksSummary{
+		OrganizationName:       org.Name,
+		OrganizationID:         orgID,
+		Host:                   host,
+		CollectedAt:            collectedAt,
+		StackCount:             len(stacksList),
+		DeploymentCount:        agg.totalDeployments,
+		FailedStepCount:        agg.failedSteps,
+		LatestDeploymentAt:     agg.latestDeployAt,
+		AvailableResourceTotal: availRes,
+		Coverage:               coverage,
+	}, nil
+}
+
+// Job returns a ClassDetail scheduler.Job ready to register on scheduler.Scheduler.
+func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
+	jo := jobOptions{
+		interval:                  c.interval,
+		capabilityRecheckInterval: c.capabilityRecheckInterval,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&jo)
+		}
+	}
+
+	orgID := org.ID
+	if orgID == "" && c.inventory != nil {
+		if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok && snap.OrganizationID != "" {
+			orgID = snap.OrganizationID
+		}
+	}
+	if orgID == "" {
+		orgID = org.EffectiveName()
+	}
+
+	origin := org.EffectiveAPIURL()
+	if client != nil {
+		origin = client.Origin()
+	}
+
+	return scheduler.Job{
+		Partition: snapshot.PartitionKey{
+			Product:        productName,
+			Host:           extractHost(origin, org.EffectiveAPIURL()),
+			OrganizationID: orgID,
+			Collector:      collectorName,
+			Scope:          telemetry.ScopeOrganization,
+		},
+		Organization:              org.EffectiveName(),
+		Principal:                 org.EffectivePrincipal(),
+		Class:                     scheduler.ClassDetail,
+		Interval:                  jo.interval,
+		Timeout:                   jo.timeout,
+		MaxJitter:                 jo.maxJitter,
+		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
+		Run: func(ctx context.Context, rc scheduler.RunContext) error {
+			now := c.clock().UTC()
+			if rc.Clock != nil {
+				now = rc.Clock.Now().UTC()
+			}
+			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
+			return err
+		},
+	}
+}
+
+type organizationAttributes struct {
+	ExternalID    string `json:"external-id"`
+	StacksEnabled *bool  `json:"stacks-enabled"`
+}
+
+func (c *Collector) resolveOrganization(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+) (string, *bool, error) {
+	if c.inventory != nil {
+		if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok && snap.OrganizationID != "" {
+			if org.ID != "" && org.ID != snap.OrganizationID {
+				return "", nil, &transport.Error{
+					Class:   transport.ClassMalformed,
+					Message: fmt.Sprintf("configured organization id %q does not match inventory organization id %q", org.ID, snap.OrganizationID),
+				}
+			}
+			var stacksEnabled *bool
+			if enabled, hasCap := snap.Capabilities["stacks-enabled"]; hasCap {
+				v := enabled
+				stacksEnabled = &v
+			}
+			return snap.OrganizationID, stacksEnabled, nil
+		}
+	}
+
+	if org.ID != "" && c.inventory == nil {
+		return org.ID, nil, nil
+	}
+
+	return c.fetchOrganization(ctx, org, client)
+}
+
+func (c *Collector) fetchOrganization(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+) (string, *bool, error) {
+	escapedOrg, err := transport.EscapePathSegment(org.Name)
+	if err != nil {
+		return "", nil, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid organization name %q", org.Name),
+		}
+	}
+
+	res, err := client.GetJSONAPIResource(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg,
+		transport.WithNotFoundAsHidden(),
+	)
+	if err != nil {
+		return "", nil, fmt.Errorf("fetch organization %q: %w", org.Name, err)
+	}
+
+	var attrs organizationAttributes
+	if decErr := res.Data.DecodeAttributes(&attrs); decErr != nil {
+		return "", nil, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("decode organization %q attributes", org.Name),
+		}
+	}
+
+	orgID := attrs.ExternalID
+	if orgID == "" {
+		orgID = org.ID
+	}
+	if orgID == "" {
+		orgID = res.Data.ID
+	}
+	if org.ID != "" && attrs.ExternalID != "" && org.ID != attrs.ExternalID {
+		return "", nil, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("configured organization id %q does not match upstream external-id %q", org.ID, attrs.ExternalID),
+		}
+	}
+
+	return orgID, attrs.StacksEnabled, nil
+}
+
+type optionalNullableInt struct {
+	Present bool
+	Value   *int
+}
+
+func (o *optionalNullableInt) UnmarshalJSON(data []byte) error {
+	o.Present = true
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		o.Value = nil
+		return nil
+	}
+	var v int
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
+// Strict allowlisted JSON:API attribute structs: free-text descriptions, VCS
+// payloads, diagnostics text, output values, plan details, and state content
+// are omitted from all structs so they are never parsed or stored.
+type stackAttributes struct {
+	ResourceCount optionalNullableInt `json:"resource-count"`
+	CreatedAt     *time.Time          `json:"created-at"`
+	UpdatedAt     *time.Time          `json:"updated-at"`
+}
+
+type stackConfigurationAttributes struct {
+	SequenceNumber int        `json:"sequence-number"`
+	Status         string     `json:"status"`
+	CreatedAt      *time.Time `json:"created-at"`
+	UpdatedAt      *time.Time `json:"updated-at"`
+}
+
+type stackDeploymentGroupAttributes struct {
+	Status       string     `json:"status"`
+	CreatedAt    *time.Time `json:"created-at"`
+	UpdatedAt    *time.Time `json:"updated-at"`
+	PreDeploying *time.Time `json:"pre-deploying-at"`
+	DeployingAt  *time.Time `json:"deploying-at"`
+	SucceededAt  *time.Time `json:"succeeded-at"`
+	FailedAt     *time.Time `json:"failed-at"`
+	AbandonedAt  *time.Time `json:"abandoned-at"`
+}
+
+type stackDeploymentRunAttributes struct {
+	Status                        string     `json:"status"`
+	CreatedAt                     *time.Time `json:"created-at"`
+	UpdatedAt                     *time.Time `json:"updated-at"`
+	PendingCapacityAt             *time.Time `json:"pending-capacity-at"`
+	PreDeployingAt                *time.Time `json:"pre-deploying-at"`
+	PreDeployingPendingOperatorAt *time.Time `json:"pre-deploying-pending-operator-at"`
+	AcquiringLockAt               *time.Time `json:"acquiring-lock-at"`
+	DeployingAt                   *time.Time `json:"deploying-at"`
+	DeployingPendingOperatorAt    *time.Time `json:"deploying-pending-operator-at"`
+	SucceededAt                   *time.Time `json:"succeeded-at"`
+	FailedAt                      *time.Time `json:"failed-at"`
+	CanceledAt                    *time.Time `json:"canceled-at"`
+	AbandonedAt                   *time.Time `json:"abandoned-at"`
+}
+
+type stackDeploymentStepAttributes struct {
+	Status      string     `json:"status"`
+	CreatedAt   *time.Time `json:"created-at"`
+	UpdatedAt   *time.Time `json:"updated-at"`
+	CompletedAt *time.Time `json:"completed-at"`
+	FailedAt    *time.Time `json:"failed-at"`
+	AbandonedAt *time.Time `json:"abandoned-at"`
+}
+
+type stackRecord struct {
+	ID            string
+	ProjectID     string
+	ResourceCount *int
+}
+
+func (c *Collector) fetchStacks(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) ([]stackRecord, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return nil, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid organization name %q", orgName),
+		}
+	}
+
+	seen := make(map[string]struct{})
+	var stacksList []stackRecord
+
+	// Do not pass WithNotFoundAsHidden here so a plain 404 (unsupported
+	// edition) stays ClassAbsent -> CoverageUnavailable while 403 or a
+	// permission-hinted 404 becomes CoverageDenied.
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg+"/stacks",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs stackAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode stack %q attributes", item.ID),
+					}
+				}
+				projectID, _ := item.RelationshipID("project")
+				var resCount *int
+				if attrs.ResourceCount.Present && attrs.ResourceCount.Value != nil {
+					v := *attrs.ResourceCount.Value
+					resCount = &v
+				}
+				stacksList = append(stacksList, stackRecord{
+					ID:            item.ID,
+					ProjectID:     projectID,
+					ResourceCount: resCount,
+				})
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("fetch stacks for %q: %w", orgName, err)
+	}
+	return stacksList, nil
+}
+
+type deployKey struct {
+	status  string
+	outcome string
+}
+
+type projDeployKey struct {
+	projectID string
+	status    string
+	outcome   string
+}
+
+type deploymentAggregation struct {
+	partial             bool
+	deploymentsReadable bool
+	projReadable        map[string]bool
+	projCounts          map[string]int
+	orgResourceSum      int
+	hasOrgResources     bool
+	projResourceSum     map[string]int
+	projHasResources    map[string]bool
+	deployCounts        map[deployKey]int
+	projDeployCounts    map[projDeployKey]int
+	totalDeployments    int
+	failedSteps         int
+	projFailedSteps     map[string]int
+	latestDeployAt      time.Time
+	projLatestDeployAt  map[string]time.Time
+}
+
+func (c *Collector) collectDeploymentHealth(
+	ctx context.Context,
+	client *transport.Client,
+	stacksList []stackRecord,
+) (*deploymentAggregation, error) {
+	agg := &deploymentAggregation{
+		deploymentsReadable: len(stacksList) == 0,
+		projReadable:        make(map[string]bool),
+		projCounts:          make(map[string]int),
+		projResourceSum:     make(map[string]int),
+		projHasResources:    make(map[string]bool),
+		deployCounts:        make(map[deployKey]int),
+		projDeployCounts:    make(map[projDeployKey]int),
+		projFailedSteps:     make(map[string]int),
+		projLatestDeployAt:  make(map[string]time.Time),
+	}
+
+	seenConfigs := make(map[string]struct{})
+	seenGroups := make(map[string]struct{})
+	seenRuns := make(map[string]struct{})
+	seenSteps := make(map[string]struct{})
+
+	for _, st := range stacksList {
+		if st.ProjectID != "" {
+			agg.projCounts[st.ProjectID]++
+		}
+		if st.ResourceCount != nil {
+			agg.hasOrgResources = true
+			agg.orgResourceSum += *st.ResourceCount
+			if st.ProjectID != "" {
+				agg.projHasResources[st.ProjectID] = true
+				agg.projResourceSum[st.ProjectID] += *st.ResourceCount
+			}
+		}
+
+		cfgIDs, readable, err := c.fetchStackConfigurationIDs(ctx, client, st.ID, seenConfigs)
+		if err != nil {
+			return nil, err
+		}
+		if !readable {
+			agg.partial = true
+			continue
+		}
+		agg.deploymentsReadable = true
+		if st.ProjectID != "" {
+			agg.projReadable[st.ProjectID] = true
+		}
+
+		for _, cfgID := range cfgIDs {
+			groupIDs, grpReadable, err := c.fetchDeploymentGroupIDs(ctx, client, cfgID, seenGroups)
+			if err != nil {
+				return nil, err
+			}
+			if !grpReadable {
+				agg.partial = true
+				continue
+			}
+
+			for _, grpID := range groupIDs {
+				runs, runsReadable, err := c.fetchDeploymentRuns(ctx, client, grpID, seenRuns)
+				if err != nil {
+					return nil, err
+				}
+				if !runsReadable {
+					agg.partial = true
+					continue
+				}
+
+				for _, run := range runs {
+					agg.totalDeployments++
+					dk := deployKey{status: run.status, outcome: run.outcome}
+					agg.deployCounts[dk]++
+					if !run.activityAt.IsZero() && (agg.latestDeployAt.IsZero() || run.activityAt.After(agg.latestDeployAt)) {
+						agg.latestDeployAt = run.activityAt
+					}
+					if st.ProjectID != "" {
+						pdk := projDeployKey{projectID: st.ProjectID, status: run.status, outcome: run.outcome}
+						agg.projDeployCounts[pdk]++
+						if !run.activityAt.IsZero() {
+							prev := agg.projLatestDeployAt[st.ProjectID]
+							if prev.IsZero() || run.activityAt.After(prev) {
+								agg.projLatestDeployAt[st.ProjectID] = run.activityAt
+							}
+						}
+					}
+
+					failedCount, stepsReadable, err := c.fetchFailedStepCount(ctx, client, run.id, seenSteps)
+					if err != nil {
+						return nil, err
+					}
+					if !stepsReadable {
+						agg.partial = true
+						continue
+					}
+					agg.failedSteps += failedCount
+					if st.ProjectID != "" {
+						agg.projFailedSteps[st.ProjectID] += failedCount
+					}
+				}
+			}
+		}
+	}
+
+	return agg, nil
+}
+
+func (c *Collector) fetchStackConfigurationIDs(
+	ctx context.Context,
+	client *transport.Client,
+	stackID string,
+	seen map[string]struct{},
+) ([]string, bool, error) {
+	escapedID, err := transport.EscapePathSegment(stackID)
+	if err != nil {
+		return nil, false, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid stack ID %q", stackID),
+		}
+	}
+
+	var ids []string
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/stacks/"+escapedID+"/stack-configurations",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs stackConfigurationAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode stack configuration %q attributes", item.ID),
+					}
+				}
+				ids = append(ids, item.ID)
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("fetch stack configurations for %q: %w", stackID, err)
+	}
+	return ids, true, nil
+}
+
+func (c *Collector) fetchDeploymentGroupIDs(
+	ctx context.Context,
+	client *transport.Client,
+	cfgID string,
+	seen map[string]struct{},
+) ([]string, bool, error) {
+	escapedID, err := transport.EscapePathSegment(cfgID)
+	if err != nil {
+		return nil, false, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid stack configuration ID %q", cfgID),
+		}
+	}
+
+	var ids []string
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/stack-configurations/"+escapedID+"/stack-deployment-groups",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs stackDeploymentGroupAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode stack deployment group %q attributes", item.ID),
+					}
+				}
+				ids = append(ids, item.ID)
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("fetch stack deployment groups for %q: %w", cfgID, err)
+	}
+	return ids, true, nil
+}
+
+type deploymentRunSummary struct {
+	id         string
+	status     string
+	outcome    string
+	activityAt time.Time
+}
+
+func (c *Collector) fetchDeploymentRuns(
+	ctx context.Context,
+	client *transport.Client,
+	groupID string,
+	seen map[string]struct{},
+) ([]deploymentRunSummary, bool, error) {
+	escapedID, err := transport.EscapePathSegment(groupID)
+	if err != nil {
+		return nil, false, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid stack deployment group ID %q", groupID),
+		}
+	}
+
+	var runs []deploymentRunSummary
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/stack-deployment-groups/"+escapedID+"/stack-deployment-runs",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs stackDeploymentRunAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode stack deployment run %q attributes", item.ID),
+					}
+				}
+				status := c.normalizeDeploymentStatus(attrs.Status)
+				outcome := c.normalizeDeploymentOutcome(status)
+				runs = append(runs, deploymentRunSummary{
+					id:         item.ID,
+					status:     status,
+					outcome:    outcome,
+					activityAt: latestDeploymentRunTimestamp(attrs),
+				})
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("fetch stack deployment runs for %q: %w", groupID, err)
+	}
+	return runs, true, nil
+}
+
+func (c *Collector) fetchFailedStepCount(
+	ctx context.Context,
+	client *transport.Client,
+	runID string,
+	seen map[string]struct{},
+) (int, bool, error) {
+	escapedID, err := transport.EscapePathSegment(runID)
+	if err != nil {
+		return 0, false, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid stack deployment run ID %q", runID),
+		}
+	}
+
+	failed := 0
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/stack-deployment-runs/"+escapedID+"/stack-deployment-steps",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs stackDeploymentStepAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode stack deployment step %q attributes", item.ID),
+					}
+				}
+				if isFailedStepStatus(attrs.Status) {
+					failed++
+				}
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("fetch stack deployment steps for %q: %w", runID, err)
+	}
+	return failed, true, nil
+}
+
+func (c *Collector) buildObservations(
+	orgID string,
+	stacksList []stackRecord,
+	agg *deploymentAggregation,
+	collectedAt time.Time,
+) ([]telemetry.Observation, error) {
+	var obs []telemetry.Observation
+	appendValidated := func(o telemetry.Observation) error {
+		o = o.WithObservedAt(collectedAt)
+		if err := c.catalogue.ValidateObservation(o); err != nil {
+			return err
+		}
+		obs = append(obs, o)
+		return nil
+	}
+
+	// 1. Stack counts (org + project rollups).
+	if err := appendValidated(telemetry.NewGauge(
+		MetricStackCount,
+		telemetry.ScopeOrganization,
+		orgID,
+		float64(len(stacksList)),
+	)); err != nil {
+		return nil, fmt.Errorf("stacks: build stack count: %w", err)
+	}
+	for _, projID := range sortedMapKeys(agg.projCounts) {
+		if err := appendValidated(telemetry.NewGauge(
+			MetricStackCount,
+			telemetry.ScopeProject,
+			orgID,
+			float64(agg.projCounts[projID]),
+		).WithProject(projID)); err != nil {
+			return nil, fmt.Errorf("stacks: build project stack count: %w", err)
+		}
+	}
+
+	// 2. Available stack resource totals (explicit 0 only for supported empty org;
+	// omit null/unknown totals).
+	if len(stacksList) == 0 {
+		if err := appendValidated(telemetry.NewGauge(
+			MetricStackResourceCount,
+			telemetry.ScopeOrganization,
+			orgID,
+			0,
+		)); err != nil {
+			return nil, fmt.Errorf("stacks: build empty resource count: %w", err)
+		}
+	} else {
+		if agg.hasOrgResources {
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackResourceCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				float64(agg.orgResourceSum),
+			)); err != nil {
+				return nil, fmt.Errorf("stacks: build org resource count: %w", err)
+			}
+		}
+		for _, projID := range sortedMapKeys(agg.projHasResources) {
+			if !agg.projHasResources[projID] {
+				continue
+			}
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackResourceCount,
+				telemetry.ScopeProject,
+				orgID,
+				float64(agg.projResourceSum[projID]),
+			).WithProject(projID)); err != nil {
+				return nil, fmt.Errorf("stacks: build project resource count: %w", err)
+			}
+		}
+	}
+
+	// 3. Deployment counts, failed steps, and latest deployment age (only when
+	// deployment sub-resources were readable).
+	if agg.deploymentsReadable {
+		if agg.totalDeployments == 0 {
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackDeploymentCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				0,
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: telemetry.ValueUnknown},
+				telemetry.Attribute{Key: telemetry.AttrOutcome, Value: telemetry.ValueUnknown},
+			)); err != nil {
+				return nil, fmt.Errorf("stacks: build empty deployment count: %w", err)
+			}
+		} else {
+			dKeys := make([]deployKey, 0, len(agg.deployCounts))
+			for k := range agg.deployCounts {
+				dKeys = append(dKeys, k)
+			}
+			slices.SortFunc(dKeys, func(a, b deployKey) int {
+				if c := cmp.Compare(a.status, b.status); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.outcome, b.outcome)
+			})
+			for _, k := range dKeys {
+				if err := appendValidated(telemetry.NewGauge(
+					MetricStackDeploymentCount,
+					telemetry.ScopeOrganization,
+					orgID,
+					float64(agg.deployCounts[k]),
+					telemetry.Attribute{Key: telemetry.AttrStatus, Value: k.status},
+					telemetry.Attribute{Key: telemetry.AttrOutcome, Value: k.outcome},
+				)); err != nil {
+					return nil, fmt.Errorf("stacks: build org deployment count: %w", err)
+				}
+			}
+
+			pdKeys := make([]projDeployKey, 0, len(agg.projDeployCounts))
+			for k := range agg.projDeployCounts {
+				pdKeys = append(pdKeys, k)
+			}
+			slices.SortFunc(pdKeys, func(a, b projDeployKey) int {
+				if c := cmp.Compare(a.projectID, b.projectID); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(a.status, b.status); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.outcome, b.outcome)
+			})
+			for _, k := range pdKeys {
+				if err := appendValidated(telemetry.NewGauge(
+					MetricStackDeploymentCount,
+					telemetry.ScopeProject,
+					orgID,
+					float64(agg.projDeployCounts[k]),
+					telemetry.Attribute{Key: telemetry.AttrStatus, Value: k.status},
+					telemetry.Attribute{Key: telemetry.AttrOutcome, Value: k.outcome},
+				).WithProject(k.projectID)); err != nil {
+					return nil, fmt.Errorf("stacks: build project deployment count: %w", err)
+				}
+			}
+		}
+
+		if err := appendValidated(telemetry.NewGauge(
+			MetricStackFailedStepCount,
+			telemetry.ScopeOrganization,
+			orgID,
+			float64(agg.failedSteps),
+		)); err != nil {
+			return nil, fmt.Errorf("stacks: build org failed step count: %w", err)
+		}
+		for _, projID := range sortedMapKeys(agg.projReadable) {
+			if !agg.projReadable[projID] {
+				continue
+			}
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackFailedStepCount,
+				telemetry.ScopeProject,
+				orgID,
+				float64(agg.projFailedSteps[projID]),
+			).WithProject(projID)); err != nil {
+				return nil, fmt.Errorf("stacks: build project failed step count: %w", err)
+			}
+		}
+
+		if !agg.latestDeployAt.IsZero() {
+			age := max(0.0, collectedAt.Sub(agg.latestDeployAt).Seconds())
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackDeploymentLatestAge,
+				telemetry.ScopeOrganization,
+				orgID,
+				age,
+			)); err != nil {
+				return nil, fmt.Errorf("stacks: build org latest deployment age: %w", err)
+			}
+		}
+		for _, projID := range sortedMapKeys(agg.projLatestDeployAt) {
+			ts := agg.projLatestDeployAt[projID]
+			if ts.IsZero() {
+				continue
+			}
+			age := max(0.0, collectedAt.Sub(ts).Seconds())
+			if err := appendValidated(telemetry.NewGauge(
+				MetricStackDeploymentLatestAge,
+				telemetry.ScopeProject,
+				orgID,
+				age,
+			).WithProject(projID)); err != nil {
+				return nil, fmt.Errorf("stacks: build project latest deployment age: %w", err)
+			}
+		}
+	}
+
+	return obs, nil
+}
+
+func (c *Collector) normalizeDeploymentStatus(raw string) string {
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "_")
+	switch norm {
+	case "cancelled":
+		norm = "canceled"
+	case "completed", "applied":
+		norm = "succeeded"
+	case "errored":
+		norm = "failed"
+	}
+	return c.statusSpec.Normalize(norm)
+}
+
+func (c *Collector) normalizeDeploymentOutcome(normalizedStatus string) string {
+	switch normalizedStatus {
+	case "succeeded":
+		return c.outcomeSpec.Normalize("succeeded")
+	case "failed":
+		return c.outcomeSpec.Normalize("failed")
+	case "canceled":
+		return c.outcomeSpec.Normalize("canceled")
+	case "abandoned":
+		return c.outcomeSpec.Normalize("abandoned")
+	case "pending",
+		"pre_deploying",
+		"pre_deploying_pending_operator",
+		"acquiring_lock",
+		"pending_capacity",
+		"deploying",
+		"deploying_pending_operator":
+		return c.outcomeSpec.Normalize("in_progress")
+	default:
+		return telemetry.ValueUnknown
+	}
+}
+
+func isFailedStepStatus(raw string) bool {
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "_")
+	return norm == "failed" || norm == "errored"
+}
+
+func latestDeploymentRunTimestamp(attrs stackDeploymentRunAttributes) time.Time {
+	candidates := []*time.Time{
+		attrs.SucceededAt,
+		attrs.FailedAt,
+		attrs.CanceledAt,
+		attrs.AbandonedAt,
+		attrs.DeployingPendingOperatorAt,
+		attrs.DeployingAt,
+		attrs.AcquiringLockAt,
+		attrs.PreDeployingPendingOperatorAt,
+		attrs.PreDeployingAt,
+		attrs.PendingCapacityAt,
+		attrs.UpdatedAt,
+		attrs.CreatedAt,
+	}
+	var latest time.Time
+	for _, ptr := range candidates {
+		if ptr == nil || ptr.IsZero() {
+			continue
+		}
+		t := ptr.UTC()
+		if latest.IsZero() || t.After(latest) {
+			latest = t
+		}
+	}
+	return latest
+}
+
+func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
+	if c.pageSize > 0 {
+		return append(base, transport.WithPage(1, c.pageSize))
+	}
+	return base
+}
+
+func (c *Collector) recordFailure(
+	ctx context.Context,
+	key snapshot.PartitionKey,
+	interval time.Duration,
+	collectedAt time.Time,
+	err error,
+) {
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		return
+	}
+	cov := snapshot.CoverageUnavailable
+	if transport.IsDeniedOrHidden(err) {
+		cov = snapshot.CoverageDenied
+	}
+	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
+}
+
+func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) snapshot.PartitionKey {
+	orgID := org.ID
+	if orgID == "" {
+		c.mu.RLock()
+		if st := c.orgState[effectiveName]; st != nil && st.resolvedOrgID != "" {
+			orgID = st.resolvedOrgID
+		}
+		c.mu.RUnlock()
+	}
+	if orgID == "" {
+		orgID = effectiveName
+	}
+	return snapshot.PartitionKey{
+		Product:        productName,
+		Host:           host,
+		OrganizationID: orgID,
+		Collector:      collectorName,
+		Scope:          telemetry.ScopeOrganization,
+	}
+}
+
+func (c *Collector) ensureOrgStateLocked(effectiveName string) *orgRuntimeState {
+	st := c.orgState[effectiveName]
+	if st == nil {
+		st = &orgRuntimeState{}
+		c.orgState[effectiveName] = st
+	}
+	return st
+}
+
+func sortedMapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func extractHost(origin, fallbackURL string) string {
+	for _, raw := range []string{origin, fallbackURL} {
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			return u.Host
+		}
+	}
+	return "unknown"
+}
