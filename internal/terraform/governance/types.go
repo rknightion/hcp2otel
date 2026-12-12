@@ -21,10 +21,12 @@ const (
 type SurfaceStatus string
 
 const (
-	SurfaceAvailable SurfaceStatus = "available"
-	SurfacePartial   SurfaceStatus = "partial"
-	SurfaceDenied    SurfaceStatus = "denied"
-	SurfaceExcluded  SurfaceStatus = "excluded"
+	SurfaceAvailable   SurfaceStatus = "available"
+	SurfacePartial     SurfaceStatus = "partial"
+	SurfaceDenied      SurfaceStatus = "denied"
+	SurfaceUnavailable SurfaceStatus = "unavailable"
+	SurfaceDisabled    SurfaceStatus = "disabled"
+	SurfaceExcluded    SurfaceStatus = "excluded"
 )
 
 // WorkspaceGovernance summarizes safe governance metadata for a single visible
@@ -74,8 +76,17 @@ type OrgGovernance struct {
 	RunTriggersStatus          SurfaceStatus
 	VarsetsStatus              SurfaceStatus
 	NotificationDeliveryStatus SurfaceStatus
+	RecoverableItemsStatus     SurfaceStatus
+	WorkspaceTransfersStatus   SurfaceStatus
+	HYOKStatus                 SurfaceStatus
 	Workspaces                 map[string]WorkspaceGovernance
 	Admission                  telemetry.AdmissionResult
+	RecoverableItemsByBand     map[string]int
+	RecoverableUnmanagedTotal  *int
+	WorkspaceTransfersByStatus map[string]int
+	HYOKConfigurationsTotal    *int
+	HYOKKeyVersionsTotal       *int
+	HYOKWorkspacesSecuredTotal *int
 }
 
 // Clone returns a deep copy of o.
@@ -87,6 +98,22 @@ func (o OrgGovernance) Clone() OrgGovernance {
 			out.Workspaces[k] = ws.Clone()
 		}
 	}
+	if o.RecoverableItemsByBand != nil {
+		out.RecoverableItemsByBand = make(map[string]int, len(o.RecoverableItemsByBand))
+		for k, v := range o.RecoverableItemsByBand {
+			out.RecoverableItemsByBand[k] = v
+		}
+	}
+	if o.WorkspaceTransfersByStatus != nil {
+		out.WorkspaceTransfersByStatus = make(map[string]int, len(o.WorkspaceTransfersByStatus))
+		for k, v := range o.WorkspaceTransfersByStatus {
+			out.WorkspaceTransfersByStatus[k] = v
+		}
+	}
+	out.RecoverableUnmanagedTotal = cloneIntPtr(o.RecoverableUnmanagedTotal)
+	out.HYOKConfigurationsTotal = cloneIntPtr(o.HYOKConfigurationsTotal)
+	out.HYOKKeyVersionsTotal = cloneIntPtr(o.HYOKKeyVersionsTotal)
+	out.HYOKWorkspacesSecuredTotal = cloneIntPtr(o.HYOKWorkspacesSecuredTotal)
 	return out
 }
 
@@ -109,6 +136,16 @@ type Config struct {
 	CapabilityRecheckInterval time.Duration
 	// PageSize optionally sets page[size] (1..100) on paginated list queries.
 	PageSize int
+	// IncludeRecoverableItems enables opt-in collection of
+	// /api/v2/organizations/{organization_name}/recoverable-items.
+	IncludeRecoverableItems bool
+	// IncludeWorkspaceTransfers enables opt-in collection of
+	// /api/v2/workspace-transfers scoped to the monitored organization.
+	IncludeWorkspaceTransfers bool
+	// IncludeHYOK enables opt-in collection of
+	// /api/v2/organizations/{organization_name}/hyok-configurations and
+	// /api/v2/hyok-configurations/{id}/hyok-customer-key-versions.
+	IncludeHYOK bool
 	// Clock supplies current UTC time when Collect is called directly (defaults to time.Now).
 	Clock func() time.Time
 }

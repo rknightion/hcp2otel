@@ -2,6 +2,7 @@ package governance
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,9 +35,16 @@ type Collector struct {
 	catalogue                 *telemetry.Catalogue
 	admitter                  *telemetry.EntityAdmitter
 	execModeSpec              telemetry.DimensionSpec
+	expiryBandSpec            telemetry.DimensionSpec
+	transferStatusSpec        telemetry.DimensionSpec
+	hyokStatusSpec            telemetry.DimensionSpec
+	hyokPrimarySpec           telemetry.DimensionSpec
 	interval                  time.Duration
 	capabilityRecheckInterval time.Duration
 	pageSize                  int
+	includeRecoverableItems   bool
+	includeWorkspaceTransfers bool
+	includeHYOK               bool
 	clock                     func() time.Time
 
 	mu       sync.RWMutex
@@ -65,6 +73,25 @@ func NewCollector(cfg Config) (*Collector, error) {
 
 	execModeSpec, err := lookupDimensionSpec(cat, MetricExecutionCount, telemetry.AttrExecutionMode)
 	if err != nil {
+		return nil, err
+	}
+	expiryBandSpec, err := lookupDimensionSpec(cat, MetricRecoverableItemCount, telemetry.AttrExpiryBand)
+	if err != nil {
+		return nil, err
+	}
+	transferStatusSpec, err := lookupDimensionSpec(cat, MetricWorkspaceTransferCount, telemetry.AttrStatus)
+	if err != nil {
+		return nil, err
+	}
+	hyokStatusSpec, err := lookupDimensionSpec(cat, MetricHYOKConfigurationCount, telemetry.AttrStatus)
+	if err != nil {
+		return nil, err
+	}
+	hyokPrimarySpec, err := lookupDimensionSpec(cat, MetricHYOKConfigurationCount, AttrPrimary)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := lookupDimensionSpec(cat, MetricHYOKKeyVersionCount, telemetry.AttrStatus); err != nil {
 		return nil, err
 	}
 
@@ -102,9 +129,16 @@ func NewCollector(cfg Config) (*Collector, error) {
 		catalogue:                 cat,
 		admitter:                  admitter,
 		execModeSpec:              execModeSpec,
+		expiryBandSpec:            expiryBandSpec,
+		transferStatusSpec:        transferStatusSpec,
+		hyokStatusSpec:            hyokStatusSpec,
+		hyokPrimarySpec:           hyokPrimarySpec,
 		interval:                  interval,
 		capabilityRecheckInterval: recheck,
 		pageSize:                  cfg.PageSize,
+		includeRecoverableItems:   cfg.IncludeRecoverableItems,
+		includeWorkspaceTransfers: cfg.IncludeWorkspaceTransfers,
+		includeHYOK:               cfg.IncludeHYOK,
 		clock:                     clk,
 		orgState:                  make(map[string]*orgRuntimeState),
 	}, nil
@@ -203,14 +237,49 @@ func (c *Collector) CollectAt(
 		return OrgGovernance{}, err
 	}
 
-	observations, err := c.buildObservations(orgID, wsIDs, workspaces, admission, rtPoints, rtStatus, vsPoints, vsStatus, collectedAt)
+	recRes, err := c.collectRecoverableItemsIfEnabled(ctx, org.Name, invSnap, hasInv, collectedAt, client)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return OrgGovernance{}, err
+	}
+
+	trRes, err := c.collectWorkspaceTransfersIfEnabled(ctx, org.Name, orgID, client)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return OrgGovernance{}, err
+	}
+
+	hyokRes, err := c.collectHYOKIfEnabled(ctx, org.Name, client)
+	if err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return OrgGovernance{}, err
+	}
+
+	observations, err := c.buildObservations(
+		orgID,
+		wsIDs,
+		workspaces,
+		admission,
+		rtPoints,
+		rtStatus,
+		vsPoints,
+		vsStatus,
+		recRes,
+		trRes,
+		hyokRes,
+		collectedAt,
+	)
 	if err != nil {
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return OrgGovernance{}, err
 	}
 
 	coverage := snapshot.CoverageHealthy
-	if rtStatus == SurfacePartial || rtStatus == SurfaceDenied || vsStatus == SurfaceDenied {
+	if rtStatus == SurfacePartial || rtStatus == SurfaceDenied ||
+		vsStatus == SurfaceDenied ||
+		isPartialSubSurface(recRes.status) ||
+		isPartialSubSurface(trRes.status) ||
+		isPartialSubSurface(hyokRes.status) {
 		coverage = snapshot.CoveragePartial
 	}
 
@@ -244,8 +313,17 @@ func (c *Collector) CollectAt(
 		RunTriggersStatus:          rtStatus,
 		VarsetsStatus:              vsStatus,
 		NotificationDeliveryStatus: SurfaceExcluded,
+		RecoverableItemsStatus:     recRes.status,
+		WorkspaceTransfersStatus:   trRes.status,
+		HYOKStatus:                 hyokRes.status,
 		Workspaces:                 workspaces,
 		Admission:                  admission,
+		RecoverableItemsByBand:     recRes.byBand,
+		RecoverableUnmanagedTotal:  recRes.unmanagedTotal,
+		WorkspaceTransfersByStatus: trRes.byStatus,
+		HYOKConfigurationsTotal:    hyokRes.configsTotal,
+		HYOKKeyVersionsTotal:       hyokRes.keyVersionsTotal,
+		HYOKWorkspacesSecuredTotal: hyokRes.workspacesSecuredTotal,
 	}
 	return out.Clone(), nil
 }
@@ -858,6 +936,485 @@ func (c *Collector) fetchVarsetAttachments(
 	return points, SurfaceAvailable, nil
 }
 
+type optionalNullableTime struct {
+	Present bool
+	Null    bool
+	Invalid bool
+	Time    time.Time
+}
+
+func (o *optionalNullableTime) UnmarshalJSON(data []byte) error {
+	o.Present = true
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		o.Null = true
+		return nil
+	}
+	var raw string
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		o.Invalid = true
+		return nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		o.Invalid = true
+		return nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		parsed, err = time.Parse(time.RFC3339, raw)
+	}
+	if err != nil {
+		o.Invalid = true
+		return nil
+	}
+	o.Time = parsed.UTC()
+	return nil
+}
+
+// Strict allowlisted attribute structs: recoverable-name, workspace-prefix,
+// workspace-suffix, pause-reason, kek-id, kms-options, HYOK name, encrypted
+// DEKs, and error text are omitted so they are never decoded or retained.
+type recoverableItemAttributes struct {
+	ExpiresAt            optionalNullableTime `json:"expires-at"`
+	PermanentlyDeletedAt optionalNullableTime `json:"permanently-deleted-at"`
+	UnmanagedResources   *int                 `json:"unmanaged-resources"`
+}
+
+type recoverableResult struct {
+	status         SurfaceStatus
+	byBand         map[string]int
+	unmanagedTotal *int
+}
+
+func (c *Collector) collectRecoverableItemsIfEnabled(
+	ctx context.Context,
+	orgName string,
+	inv inventory.OrgInventory,
+	hasInv bool,
+	collectedAt time.Time,
+	client *transport.Client,
+) (recoverableResult, error) {
+	if !c.includeRecoverableItems {
+		return recoverableResult{status: SurfaceDisabled}, nil
+	}
+	if hasInv {
+		if enabled, ok := inv.Capabilities["recoverable-items-enabled"]; ok && !enabled {
+			return recoverableResult{status: SurfaceUnavailable}, nil
+		}
+	}
+
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return recoverableResult{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid organization name %q: %v", orgName, err),
+			Cause:   err,
+		}
+	}
+
+	byBand := make(map[string]int, len(RecoverableExpiryBands))
+	for _, band := range RecoverableExpiryBands {
+		byBand[band] = 0
+	}
+	unmanagedSum := 0
+	seen := make(map[string]struct{})
+
+	err = c.safeIterate(
+		ctx,
+		client,
+		"/api/v2/organizations/"+escapedOrg+"/recoverable-items",
+		nil,
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs recoverableItemAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode recoverable item %q attributes", item.ID),
+					}
+				}
+
+				band := c.classifyRecoverableExpiryBand(attrs, collectedAt)
+				byBand[band]++
+				if attrs.UnmanagedResources != nil && *attrs.UnmanagedResources > 0 {
+					unmanagedSum += *attrs.UnmanagedResources
+				}
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		if status, ok := classifySubSurfaceAccessError(err); ok {
+			return recoverableResult{status: status}, nil
+		}
+		return recoverableResult{}, redactTransportError(fmt.Sprintf("fetch recoverable-items for %q", orgName), err)
+	}
+
+	return recoverableResult{
+		status:         SurfaceAvailable,
+		byBand:         byBand,
+		unmanagedTotal: &unmanagedSum,
+	}, nil
+}
+
+func (c *Collector) classifyRecoverableExpiryBand(attrs recoverableItemAttributes, now time.Time) string {
+	nowUTC := now.UTC()
+	if attrs.PermanentlyDeletedAt.Present && !attrs.PermanentlyDeletedAt.Null && !attrs.PermanentlyDeletedAt.Invalid {
+		if !attrs.PermanentlyDeletedAt.Time.After(nowUTC) {
+			return c.expiryBandSpec.Normalize("expired")
+		}
+	}
+	if !attrs.ExpiresAt.Present || attrs.ExpiresAt.Invalid {
+		return telemetry.ValueUnknown
+	}
+	if attrs.ExpiresAt.Null {
+		return c.expiryBandSpec.Normalize("none")
+	}
+	expUTC := attrs.ExpiresAt.Time.UTC()
+	if !expUTC.After(nowUTC) {
+		return c.expiryBandSpec.Normalize("expired")
+	}
+	if !expUTC.After(nowUTC.Add(7 * 24 * time.Hour)) {
+		return c.expiryBandSpec.Normalize("0-7d")
+	}
+	if !expUTC.After(nowUTC.Add(30 * 24 * time.Hour)) {
+		return c.expiryBandSpec.Normalize("7-30d")
+	}
+	return c.expiryBandSpec.Normalize("later")
+}
+
+type workspaceTransferAttributes struct {
+	Status                    string `json:"status"`
+	SourceOrganizationID      string `json:"source-organization-id"`
+	DestinationOrganizationID string `json:"destination-organization-id"`
+}
+
+type transferResult struct {
+	status   SurfaceStatus
+	byStatus map[string]int
+}
+
+func (c *Collector) collectWorkspaceTransfersIfEnabled(
+	ctx context.Context,
+	orgName string,
+	orgID string,
+	client *transport.Client,
+) (transferResult, error) {
+	if !c.includeWorkspaceTransfers {
+		return transferResult{status: SurfaceDisabled}, nil
+	}
+
+	byStatus := make(map[string]int, len(WorkspaceTransferStatuses))
+	for _, st := range WorkspaceTransferStatuses {
+		byStatus[st] = 0
+	}
+	seen := make(map[string]struct{})
+
+	err := c.safeIterate(
+		ctx,
+		client,
+		"/api/v2/workspace-transfers",
+		nil,
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
+				var attrs workspaceTransferAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode workspace transfer %q attributes", item.ID),
+					}
+				}
+				if !transferMatchesOrganization(item, attrs, orgName, orgID) {
+					continue
+				}
+				status := c.normalizeTransferStatus(attrs.Status)
+				byStatus[status]++
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		if status, ok := classifySubSurfaceAccessError(err); ok {
+			return transferResult{status: status}, nil
+		}
+		return transferResult{}, redactTransportError(fmt.Sprintf("fetch workspace-transfers for %q", orgName), err)
+	}
+
+	return transferResult{
+		status:   SurfaceAvailable,
+		byStatus: byStatus,
+	}, nil
+}
+
+func transferMatchesOrganization(item transport.Resource, attrs workspaceTransferAttributes, orgName, orgID string) bool {
+	matches := func(candidate string) bool {
+		if candidate == "" {
+			return false
+		}
+		return (orgID != "" && candidate == orgID) || (orgName != "" && candidate == orgName)
+	}
+	if matches(attrs.SourceOrganizationID) || matches(attrs.DestinationOrganizationID) {
+		return true
+	}
+	for _, relName := range []string{"source-organization", "destination-organization", "organization"} {
+		if relID, ok := item.RelationshipID(relName); ok && matches(relID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Collector) normalizeTransferStatus(raw string) string {
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "_")
+	switch norm {
+	case "pending":
+		norm = "queued"
+	case "running", "transferring", "copying", "resuming":
+		norm = "in_progress"
+	case "succeeded", "finished":
+		norm = "completed"
+	case "errored":
+		norm = "failed"
+	case "cancelled":
+		norm = "canceled"
+	}
+	return c.transferStatusSpec.Normalize(norm)
+}
+
+type hyokConfigurationAttributes struct {
+	Status  string `json:"status"`
+	Primary *bool  `json:"primary"`
+}
+
+type hyokKeyVersionAttributes struct {
+	Status            string `json:"status"`
+	WorkspacesSecured *int   `json:"workspaces-secured"`
+}
+
+type hyokConfigKey struct {
+	status  string
+	primary string
+}
+
+type hyokResult struct {
+	status                 SurfaceStatus
+	configCounts           map[hyokConfigKey]int
+	configsTotal           *int
+	keyVersionsReadable    bool
+	keyVersionCounts       map[string]int
+	keyVersionsTotal       *int
+	workspacesSecuredTotal *int
+}
+
+func (c *Collector) collectHYOKIfEnabled(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) (hyokResult, error) {
+	if !c.includeHYOK {
+		return hyokResult{status: SurfaceDisabled}, nil
+	}
+
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return hyokResult{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid organization name %q: %v", orgName, err),
+			Cause:   err,
+		}
+	}
+
+	configCounts := make(map[hyokConfigKey]int)
+	var configIDs []string
+	seenConfigs := make(map[string]struct{})
+
+	err = c.safeIterate(
+		ctx,
+		client,
+		"/api/v2/organizations/"+escapedOrg+"/hyok-configurations",
+		nil,
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seenConfigs[item.ID]; dup {
+					continue
+				}
+				seenConfigs[item.ID] = struct{}{}
+
+				var attrs hyokConfigurationAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: fmt.Sprintf("decode HYOK configuration %q attributes", item.ID),
+					}
+				}
+				key := hyokConfigKey{
+					status:  c.normalizeHYOKStatus(attrs.Status),
+					primary: c.normalizeHYOKPrimary(attrs.Primary),
+				}
+				configCounts[key]++
+				configIDs = append(configIDs, item.ID)
+			}
+			return nil
+		},
+		c.listOptions()...,
+	)
+	if err != nil {
+		if status, ok := classifySubSurfaceAccessError(err); ok {
+			return hyokResult{status: status}, nil
+		}
+		return hyokResult{}, redactTransportError(fmt.Sprintf("fetch hyok-configurations for %q", orgName), err)
+	}
+
+	cfgTotal := len(configIDs)
+	keyVersionCounts := make(map[string]int, len(HYOKStatuses))
+	for _, st := range HYOKStatuses {
+		keyVersionCounts[st] = 0
+	}
+	seenKeys := make(map[string]struct{})
+	keyVersionsReadable := true
+	keyVersionsTotal := 0
+	workspacesSecured := 0
+
+	for _, cfgID := range configIDs {
+		escapedID, escErr := transport.EscapePathSegment(cfgID)
+		if escErr != nil {
+			return hyokResult{}, &transport.Error{
+				Class:   transport.ClassMalformed,
+				Message: fmt.Sprintf("invalid HYOK configuration ID %q", cfgID),
+			}
+		}
+
+		kvErr := c.safeIterate(
+			ctx,
+			client,
+			"/api/v2/hyok-configurations/"+escapedID+"/hyok-customer-key-versions",
+			nil,
+			func(page *transport.JSONAPIPage) error {
+				for _, item := range page.Data {
+					if _, dup := seenKeys[item.ID]; dup {
+						continue
+					}
+					seenKeys[item.ID] = struct{}{}
+
+					var attrs hyokKeyVersionAttributes
+					if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+						return &transport.Error{
+							Class:   transport.ClassMalformed,
+							Message: fmt.Sprintf("decode HYOK customer key version %q attributes", item.ID),
+						}
+					}
+					status := c.normalizeHYOKStatus(attrs.Status)
+					keyVersionCounts[status]++
+					keyVersionsTotal++
+					if attrs.WorkspacesSecured != nil && *attrs.WorkspacesSecured > 0 {
+						workspacesSecured += *attrs.WorkspacesSecured
+					}
+				}
+				return nil
+			},
+			c.listOptions()...,
+		)
+		if kvErr != nil {
+			if _, ok := classifySubSurfaceAccessError(kvErr); ok {
+				keyVersionsReadable = false
+				continue
+			}
+			return hyokResult{}, redactTransportError(fmt.Sprintf("fetch hyok-customer-key-versions for %q", cfgID), kvErr)
+		}
+	}
+
+	if !keyVersionsReadable {
+		return hyokResult{
+			status:              SurfacePartial,
+			configCounts:        configCounts,
+			configsTotal:        &cfgTotal,
+			keyVersionsReadable: false,
+		}, nil
+	}
+
+	return hyokResult{
+		status:                 SurfaceAvailable,
+		configCounts:           configCounts,
+		configsTotal:           &cfgTotal,
+		keyVersionsReadable:    true,
+		keyVersionCounts:       keyVersionCounts,
+		keyVersionsTotal:       &keyVersionsTotal,
+		workspacesSecuredTotal: &workspacesSecured,
+	}, nil
+}
+
+func (c *Collector) normalizeHYOKStatus(raw string) string {
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "_")
+	switch norm {
+	case "active":
+		norm = "available"
+	case "pending_revocation":
+		norm = "revoking"
+	case "failed":
+		norm = "test_failed"
+	}
+	return c.hyokStatusSpec.Normalize(norm)
+}
+
+func (c *Collector) normalizeHYOKPrimary(primary *bool) string {
+	if primary == nil {
+		return telemetry.ValueUnknown
+	}
+	if *primary {
+		return c.hyokPrimarySpec.Normalize("true")
+	}
+	return c.hyokPrimarySpec.Normalize("false")
+}
+
+func classifySubSurfaceAccessError(err error) (SurfaceStatus, bool) {
+	if transport.IsDeniedOrHidden(err) {
+		return SurfaceDenied, true
+	}
+	if transport.IsAbsent(err) {
+		return SurfaceUnavailable, true
+	}
+	return "", false
+}
+
+func isPartialSubSurface(st SurfaceStatus) bool {
+	return st == SurfacePartial || st == SurfaceDenied || st == SurfaceUnavailable
+}
+
+func redactTransportError(op string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	var te *transport.Error
+	if !errors.As(err, &te) {
+		return fmt.Errorf("%s: unexpected error", op)
+	}
+	return &transport.Error{
+		Class:          te.Class,
+		AuthScope:      te.AuthScope,
+		RouteTemplate:  te.RouteTemplate,
+		PathTemplate:   te.PathTemplate,
+		StatusCode:     te.StatusCode,
+		RetryAfter:     te.RetryAfter,
+		RateLimitReset: te.RateLimitReset,
+		MayBeHidden:    te.MayBeHidden,
+		Attempts:       te.Attempts,
+		Message:        op,
+	}
+}
+
 func (c *Collector) buildObservations(
 	orgID string,
 	wsIDs []string,
@@ -867,6 +1424,9 @@ func (c *Collector) buildObservations(
 	rtStatus SurfaceStatus,
 	vsPoints []telemetry.EntityPoint,
 	vsStatus SurfaceStatus,
+	recRes recoverableResult,
+	trRes transferResult,
+	hyokRes hyokResult,
 	collectedAt time.Time,
 ) ([]telemetry.Observation, error) {
 	execPoints := make([]telemetry.EntityPoint, 0, len(wsIDs))
@@ -1024,6 +1584,105 @@ func (c *Collector) buildObservations(
 	out = append(out, rtObs...)
 	out = append(out, vsObs...)
 	out = append(out, notifObs, excludedObs)
+
+	appendOrgGauge := func(instrument string, val float64, attrs ...telemetry.Attribute) error {
+		obs := telemetry.NewGauge(
+			instrument,
+			telemetry.ScopeOrganization,
+			orgID,
+			val,
+			attrs...,
+		).WithObservedAt(collectedAt)
+		if err := c.catalogue.ValidateObservation(obs); err != nil {
+			return fmt.Errorf("governance: validate %s observation: %w", instrument, err)
+		}
+		out = append(out, obs)
+		return nil
+	}
+
+	if recRes.status == SurfaceAvailable {
+		for _, band := range RecoverableExpiryBands {
+			if err := appendOrgGauge(
+				MetricRecoverableItemCount,
+				float64(recRes.byBand[band]),
+				telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: band},
+			); err != nil {
+				return nil, err
+			}
+		}
+		if recRes.unmanagedTotal != nil {
+			if err := appendOrgGauge(MetricRecoverableUnmanagedResourceCount, float64(*recRes.unmanagedTotal)); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if trRes.status == SurfaceAvailable {
+		for _, st := range WorkspaceTransferStatuses {
+			if err := appendOrgGauge(
+				MetricWorkspaceTransferCount,
+				float64(trRes.byStatus[st]),
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: st},
+			); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if hyokRes.status == SurfaceAvailable || hyokRes.status == SurfacePartial {
+		if hyokRes.configsTotal != nil && *hyokRes.configsTotal == 0 {
+			if err := appendOrgGauge(
+				MetricHYOKConfigurationCount,
+				0,
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: telemetry.ValueUnknown},
+				telemetry.Attribute{Key: AttrPrimary, Value: telemetry.ValueUnknown},
+			); err != nil {
+				return nil, err
+			}
+		} else {
+			cfgKeys := make([]hyokConfigKey, 0, len(hyokRes.configCounts))
+			for k := range hyokRes.configCounts {
+				cfgKeys = append(cfgKeys, k)
+			}
+			slices.SortFunc(cfgKeys, func(a, b hyokConfigKey) int {
+				if c := cmp.Compare(a.status, b.status); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.primary, b.primary)
+			})
+			for _, k := range cfgKeys {
+				if err := appendOrgGauge(
+					MetricHYOKConfigurationCount,
+					float64(hyokRes.configCounts[k]),
+					telemetry.Attribute{Key: telemetry.AttrStatus, Value: k.status},
+					telemetry.Attribute{Key: AttrPrimary, Value: k.primary},
+				); err != nil {
+					return nil, err
+				}
+			}
+		}
+
+		if hyokRes.keyVersionsReadable {
+			for _, st := range HYOKStatuses {
+				if err := appendOrgGauge(
+					MetricHYOKKeyVersionCount,
+					float64(hyokRes.keyVersionCounts[st]),
+					telemetry.Attribute{Key: telemetry.AttrStatus, Value: st},
+				); err != nil {
+					return nil, err
+				}
+			}
+			if hyokRes.workspacesSecuredTotal != nil {
+				if err := appendOrgGauge(
+					MetricHYOKWorkspacesSecuredCount,
+					float64(*hyokRes.workspacesSecuredTotal),
+				); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+
 	return out, nil
 }
 

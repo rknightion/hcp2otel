@@ -15,17 +15,21 @@ const DefaultInterval = 30 * time.Minute
 
 // Canonical OTLP metric names exported by the Stacks collector via ExtraInstruments.
 const (
-	MetricStackCount               = "hcp.terraform.stack.count"
-	MetricStackDeploymentCount     = "hcp.terraform.stack.deployment.count"
-	MetricStackFailedStepCount     = "hcp.terraform.stack.failed_step.count"
-	MetricStackDeploymentLatestAge = "hcp.terraform.stack.deployment.latest.age"
-	MetricStackResourceCount       = "hcp.terraform.stack.resource.count"
+	MetricStackCount                = "hcp.terraform.stack.count"
+	MetricStackDeploymentCount      = "hcp.terraform.stack.deployment.count"
+	MetricStackDeploymentsCount     = "hcp.terraform.stack.deployments.count"
+	MetricStackDeploymentRunCount   = "hcp.terraform.stack.deployment.run.count"
+	MetricStackPendingApprovalCount = "hcp.terraform.stack.deployment.pending_approval.count"
+	MetricStackFailedStepCount      = "hcp.terraform.stack.failed_step.count"
+	MetricStackDeploymentLatestAge  = "hcp.terraform.stack.deployment.latest.age"
+	MetricStackResourceCount        = "hcp.terraform.stack.resource.count"
 )
 
 // Bounded enumeration values for stack deployment metrics.
 var (
 	StackDeploymentStatuses = []string{
 		"pending",
+		"pending_operator",
 		"pre_deploying",
 		"pre_deploying_pending_operator",
 		"acquiring_lock",
@@ -126,6 +130,48 @@ func ExtraInstruments() []telemetry.Instrument {
 			Availability:  "HCP Terraform Standard or Plus/Enterprise with Stacks enabled (null stack resource counts omitted as unknown).",
 			Sensitivity:   telemetry.SensitivityLow,
 		},
+		{
+			Name:          MetricStackDeploymentsCount,
+			Description:   "Number of configured HCP Terraform Stack deployments.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{deployment}",
+			AllowedScopes: orgAndProj,
+			Collector:     collectorName,
+			Default:       telemetry.DefaultOptIn,
+			Availability:  "HCP Terraform Standard or Plus/Enterprise with Stacks deployments enabled (opt-in via IncludeDeployments).",
+			Sensitivity:   telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricStackDeploymentRunCount,
+			Description:   "Number of HCP Terraform Stack deployment runs by bounded status enum.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{run}",
+			AllowedScopes: orgAndProj,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           telemetry.AttrStatus,
+					Description:   "Normalized Stack deployment run status.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: StackDeploymentStatuses,
+					Required:      true,
+				},
+			},
+			Collector:    collectorName,
+			Default:      telemetry.DefaultOptIn,
+			Availability: "HCP Terraform Standard or Plus/Enterprise with Stacks deployments enabled (opt-in via IncludeDeployments).",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricStackPendingApprovalCount,
+			Description:   "Number of HCP Terraform Stack deployment runs awaiting operator approval.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{approval}",
+			AllowedScopes: orgAndProj,
+			Collector:     collectorName,
+			Default:       telemetry.DefaultOptIn,
+			Availability:  "HCP Terraform Standard or Plus/Enterprise with Stacks deployments enabled (opt-in via IncludeDeployments).",
+			Sensitivity:   telemetry.SensitivityLow,
+		},
 	}
 }
 
@@ -177,6 +223,11 @@ type Config struct {
 	// PageSize optionally sets page[size] (1..100) on paginated list queries.
 	// Zero lets the upstream server or fixture default apply.
 	PageSize int
+	// IncludeDeployments enables opt-in collection of
+	// /api/v2/stacks/{stack_id}/stack-deployments and
+	// /api/v2/stacks/{stack_id}/stack-deployments/{deployment}/stack-deployment-runs.
+	// Defaults to false to preserve existing base collector behavior.
+	IncludeDeployments bool
 	// Clock supplies current UTC time when Collect is called directly (defaults to time.Now).
 	Clock func() time.Time
 }
@@ -184,16 +235,19 @@ type Config struct {
 // OrgStacksSummary summarizes the safe metadata collected for an organization's
 // Stacks in a single scan.
 type OrgStacksSummary struct {
-	OrganizationName       string
-	OrganizationID         string
-	Host                   string
-	CollectedAt            time.Time
-	StackCount             int
-	DeploymentCount        int
-	FailedStepCount        int
-	LatestDeploymentAt     time.Time
-	AvailableResourceTotal *int
-	Coverage               snapshot.Coverage
+	OrganizationName         string
+	OrganizationID           string
+	Host                     string
+	CollectedAt              time.Time
+	StackCount               int
+	DeploymentCount          int
+	FailedStepCount          int
+	LatestDeploymentAt       time.Time
+	AvailableResourceTotal   *int
+	DirectDeploymentCount    *int
+	DirectDeploymentRunCount *int
+	PendingApprovalCount     *int
+	Coverage                 snapshot.Coverage
 }
 
 // Clone returns a deep copy of s.
@@ -202,6 +256,18 @@ func (s OrgStacksSummary) Clone() OrgStacksSummary {
 	if s.AvailableResourceTotal != nil {
 		v := *s.AvailableResourceTotal
 		out.AvailableResourceTotal = &v
+	}
+	if s.DirectDeploymentCount != nil {
+		v := *s.DirectDeploymentCount
+		out.DirectDeploymentCount = &v
+	}
+	if s.DirectDeploymentRunCount != nil {
+		v := *s.DirectDeploymentRunCount
+		out.DirectDeploymentRunCount = &v
+	}
+	if s.PendingApprovalCount != nil {
+		v := *s.PendingApprovalCount
+		out.PendingApprovalCount = &v
 	}
 	return out
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/promexporter"
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
@@ -71,8 +72,13 @@ type mockGovernanceServer struct {
 	inboundTriggers    map[string][]map[string]any
 	outboundTriggers   map[string][]map[string]any
 	varsets            []map[string]any
+	recoverableItems   []map[string]any
+	workspaceTransfers []map[string]any
+	hyokConfigs        []map[string]any
+	hyokKeyVersions    map[string][]map[string]any
 	pageSize           int
 	statusOverrides    map[string]int
+	errDetails         map[string]string
 	workspaceListError int
 	recordedPaths      []string
 }
@@ -83,7 +89,9 @@ func newMockGovernanceServer(orgName, orgID string) *mockGovernanceServer {
 		orgName:          orgName,
 		inboundTriggers:  make(map[string][]map[string]any),
 		outboundTriggers: make(map[string][]map[string]any),
+		hyokKeyVersions:  make(map[string][]map[string]any),
 		statusOverrides:  make(map[string]int),
+		errDetails:       make(map[string]string),
 	}
 }
 
@@ -107,8 +115,12 @@ func (m *mockGovernanceServer) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	m.mu.Lock()
 	m.recordedPaths = append(m.recordedPaths, r.URL.Path)
 	if status, ok := m.statusOverrides[r.URL.Path]; ok {
+		detail := m.errDetails[r.URL.Path]
 		m.mu.Unlock()
-		writeErr(w, status, "Injected Fault")
+		if detail == "" {
+			detail = "Injected Fault"
+		}
+		writeErr(w, status, detail)
 		return
 	}
 	orgName := m.orgName
@@ -117,6 +129,10 @@ func (m *mockGovernanceServer) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	inbound := m.inboundTriggers
 	outbound := m.outboundTriggers
 	varsets := slices.Clone(m.varsets)
+	recoverable := slices.Clone(m.recoverableItems)
+	transfers := slices.Clone(m.workspaceTransfers)
+	hyokConfigs := slices.Clone(m.hyokConfigs)
+	hyokKeys := m.hyokKeyVersions
 	pageSize := m.pageSize
 	wsListErr := m.workspaceListError
 	m.mu.Unlock()
@@ -146,6 +162,27 @@ func (m *mockGovernanceServer) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
 	if r.URL.Path == "/api/v2/organizations/"+orgName+"/varsets" {
 		writePaginated(w, r, varsets, pageSize)
+		return
+	}
+
+	if r.URL.Path == "/api/v2/organizations/"+orgName+"/recoverable-items" {
+		writePaginated(w, r, recoverable, pageSize)
+		return
+	}
+
+	if r.URL.Path == "/api/v2/workspace-transfers" {
+		writePaginated(w, r, transfers, pageSize)
+		return
+	}
+
+	if r.URL.Path == "/api/v2/organizations/"+orgName+"/hyok-configurations" {
+		writePaginated(w, r, hyokConfigs, pageSize)
+		return
+	}
+
+	if strings.HasPrefix(r.URL.Path, "/api/v2/hyok-configurations/") && strings.HasSuffix(r.URL.Path, "/hyok-customer-key-versions") {
+		cfgID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/hyok-configurations/"), "/hyok-customer-key-versions")
+		writePaginated(w, r, hyokKeys[cfgID], pageSize)
 		return
 	}
 
@@ -1284,5 +1321,623 @@ func waitUntil(t *testing.T, ctx context.Context, cond func() bool) {
 			t.Fatalf("condition not met before timeout")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestRecoverableItemsTransfersAndHYOK(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	mock := newMockGovernanceServer("synth-org", "org-synth-01")
+	mock.pageSize = 1 // Exercise multi-page pagination across all new endpoints.
+
+	mock.workspaces = []map[string]any{
+		makeWorkspace("ws-1", "prj-a", map[string]any{"execution-mode": "remote", "auto-apply": false, "assessments-enabled": true}, nil),
+	}
+
+	mock.recoverableItems = []map[string]any{
+		{
+			"id":   "rec-expired-exp",
+			"type": "recoverable-items",
+			"attributes": map[string]any{
+				"expires-at":          now.Add(-2 * time.Hour).Format(time.RFC3339),
+				"unmanaged-resources": 4,
+			},
+		},
+		{
+			"id":   "rec-expired-perm",
+			"type": "recoverable-items",
+			"attributes": map[string]any{
+				"expires-at":             now.Add(10 * 24 * time.Hour).Format(time.RFC3339),
+				"permanently-deleted-at": now.Add(-1 * time.Minute).Format(time.RFC3339),
+				"unmanaged-resources":    2,
+			},
+		},
+		{
+			"id":   "rec-0-7d",
+			"type": "recoverable-items",
+			"attributes": map[string]any{
+				"expires-at":          now.Add(3 * 24 * time.Hour).Format(time.RFC3339),
+				"unmanaged-resources": 7,
+			},
+		},
+		{
+			"id":   "rec-7-30d",
+			"type": "recoverable-items",
+			"attributes": map[string]any{
+				"expires-at":          now.Add(20 * 24 * time.Hour).Format(time.RFC3339),
+				"unmanaged-resources": nil,
+			},
+		},
+		{
+			"id":   "rec-later",
+			"type": "recoverable-items",
+			"attributes": map[string]any{
+				"expires-at":          now.Add(45 * 24 * time.Hour).Format(time.RFC3339),
+				"unmanaged-resources": 3,
+			},
+		},
+		{
+			"id":   "rec-none",
+			"type": "recoverable-items",
+			"attributes": map[string]any{
+				"expires-at": nil,
+			},
+		},
+		{
+			"id":   "rec-unknown",
+			"type": "recoverable-items",
+			"attributes": map[string]any{
+				"expires-at": "not-a-valid-timestamp",
+			},
+		},
+	}
+
+	mock.workspaceTransfers = []map[string]any{
+		{
+			"id":   "wt-src",
+			"type": "workspace-transfers",
+			"attributes": map[string]any{
+				"status":                      "paused",
+				"source-organization-id":      "org-synth-01",
+				"destination-organization-id": "org-other-99",
+			},
+		},
+		{
+			"id":   "wt-dst",
+			"type": "workspace-transfers",
+			"attributes": map[string]any{
+				"status":                      "completed",
+				"source-organization-id":      "org-other-99",
+				"destination-organization-id": "org-synth-01",
+			},
+		},
+		{
+			"id":   "wt-rel",
+			"type": "workspace-transfers",
+			"attributes": map[string]any{
+				"status": "pending",
+			},
+			"relationships": map[string]any{
+				"source-organization": map[string]any{"data": map[string]any{"id": "org-synth-01", "type": "organizations"}},
+			},
+		},
+		{
+			"id":   "wt-new-status",
+			"type": "workspace-transfers",
+			"attributes": map[string]any{
+				"status":                 "unrecognized_state",
+				"source-organization-id": "org-synth-01",
+			},
+		},
+		// Must be filtered out because it belongs to unrelated organizations.
+		{
+			"id":   "wt-unrelated",
+			"type": "workspace-transfers",
+			"attributes": map[string]any{
+				"status":                      "failed",
+				"source-organization-id":      "org-foreign-01",
+				"destination-organization-id": "org-foreign-02",
+			},
+		},
+	}
+
+	mock.hyokConfigs = []map[string]any{
+		{
+			"id":   "hc-primary",
+			"type": "hyok-configurations",
+			"attributes": map[string]any{
+				"status":  "available",
+				"primary": true,
+			},
+		},
+		{
+			"id":   "hc-failed",
+			"type": "hyok-configurations",
+			"attributes": map[string]any{
+				"status":  "test-failed",
+				"primary": false,
+			},
+		},
+	}
+	mock.hyokKeyVersions["hc-primary"] = []map[string]any{
+		{
+			"id":   "hkcv-1",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "available",
+				"workspaces-secured": 14,
+			},
+		},
+		{
+			"id":   "hkcv-2",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "revoked",
+				"workspaces-secured": 2,
+			},
+		},
+	}
+	mock.hyokKeyVersions["hc-failed"] = []map[string]any{
+		{
+			"id":   "hkcv-3",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "test_failed",
+				"workspaces-secured": 0,
+			},
+		},
+		{
+			"id":   "hkcv-4",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "revocation_failed",
+				"workspaces-secured": 1,
+			},
+		},
+		{
+			"id":   "hkcv-5",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "errored",
+				"workspaces-secured": 0,
+			},
+		},
+		{
+			"id":   "hkcv-6",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "untested",
+				"workspaces-secured": 0,
+			},
+		},
+	}
+
+	ts := httptest.NewServer(mock)
+	defer ts.Close()
+
+	store, cat := newTestStore(t, clk)
+	coll, err := governance.NewCollector(governance.Config{
+		Writer:                    store,
+		Catalogue:                 cat,
+		PageSize:                  1,
+		IncludeRecoverableItems:   true,
+		IncludeWorkspaceTransfers: true,
+		IncludeHYOK:               true,
+		Clock:                     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+	res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if res.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("Coverage = %q, want healthy", res.Coverage)
+	}
+	if res.RecoverableItemsStatus != governance.SurfaceAvailable ||
+		res.WorkspaceTransfersStatus != governance.SurfaceAvailable ||
+		res.HYOKStatus != governance.SurfaceAvailable {
+		t.Fatalf("unexpected surface statuses: rec=%q tr=%q hyok=%q",
+			res.RecoverableItemsStatus, res.WorkspaceTransfersStatus, res.HYOKStatus)
+	}
+	if res.RecoverableUnmanagedTotal == nil || *res.RecoverableUnmanagedTotal != 16 {
+		t.Fatalf("RecoverableUnmanagedTotal = %v, want 16", res.RecoverableUnmanagedTotal)
+	}
+	if res.HYOKConfigurationsTotal == nil || *res.HYOKConfigurationsTotal != 2 ||
+		res.HYOKKeyVersionsTotal == nil || *res.HYOKKeyVersionsTotal != 6 ||
+		res.HYOKWorkspacesSecuredTotal == nil || *res.HYOKWorkspacesSecuredTotal != 17 {
+		t.Fatalf("unexpected HYOK totals: cfg=%v kv=%v ws=%v",
+			res.HYOKConfigurationsTotal, res.HYOKKeyVersionsTotal, res.HYOKWorkspacesSecuredTotal)
+	}
+
+	rv := store.ReadAt(now)
+	assertGauge(t, rv.Gauges, governance.MetricRecoverableItemCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExpiryBand, Value: "expired"}}, 2)
+	assertGauge(t, rv.Gauges, governance.MetricRecoverableItemCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExpiryBand, Value: "0-7d"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricRecoverableItemCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExpiryBand, Value: "7-30d"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricRecoverableItemCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExpiryBand, Value: "later"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricRecoverableItemCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExpiryBand, Value: "none"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricRecoverableItemCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrExpiryBand, Value: telemetry.ValueUnknown}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricRecoverableUnmanagedResourceCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		nil, 16)
+
+	assertGauge(t, rv.Gauges, governance.MetricWorkspaceTransferCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "paused"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricWorkspaceTransferCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "completed"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricWorkspaceTransferCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "queued"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricWorkspaceTransferCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: telemetry.ValueUnknown}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricWorkspaceTransferCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "failed"}}, 0)
+
+	assertGauge(t, rv.Gauges, governance.MetricHYOKConfigurationCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "available"}, {Key: governance.AttrPrimary, Value: "true"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKConfigurationCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "test_failed"}, {Key: governance.AttrPrimary, Value: "false"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "available"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "revoked"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "test_failed"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "revocation_failed"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "errored"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "untested"}}, 1)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKKeyVersionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: telemetry.ValueUnknown}}, 0)
+	assertGauge(t, rv.Gauges, governance.MetricHYOKWorkspacesSecuredCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+		nil, 17)
+
+	// Verify Prometheus exposition and series budget checks pass.
+	promColl, err := promexporter.NewCollector(store)
+	if err != nil {
+		t.Fatalf("promexporter.NewCollector: %v", err)
+	}
+	reg, err := promexporter.NewRegistry(promColl)
+	if err != nil {
+		t.Fatalf("promexporter.NewRegistry: %v", err)
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("reg.Gather: %v", err)
+	}
+	foundFamilies := make(map[string]bool)
+	for _, mf := range mfs {
+		foundFamilies[mf.GetName()] = true
+	}
+	for _, wantFamily := range []string{
+		"hcp_terraform_governance_recoverable_item_count",
+		"hcp_terraform_governance_recoverable_item_unmanaged_resource_count",
+		"hcp_terraform_governance_workspace_transfer_count",
+		"hcp_terraform_governance_hyok_configuration_count",
+		"hcp_terraform_governance_hyok_key_version_count",
+		"hcp_terraform_governance_hyok_workspaces_secured_count",
+	} {
+		if !foundFamilies[wantFamily] {
+			t.Fatalf("expected Prometheus family %q in reg.Gather()", wantFamily)
+		}
+	}
+
+	profile := telemetry.DefaultBudgetProfile()
+	profile.IncludeOptIn = true
+	if _, err := cat.EstimateSeries(profile); err != nil {
+		t.Fatalf("EstimateSeries: %v", err)
+	}
+}
+
+func TestNewGovernanceSubSurfacesDegradeCleanlyOn403And404(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	for _, statusCode := range []int{http.StatusForbidden, http.StatusNotFound} {
+		wantSurface := governance.SurfaceDenied
+		if statusCode == http.StatusNotFound {
+			wantSurface = governance.SurfaceUnavailable
+		}
+
+		t.Run(fmt.Sprintf("all_new_surfaces_%d", statusCode), func(t *testing.T) {
+			clk := scheduler.NewFakeClock(now)
+			mock := newMockGovernanceServer("synth-org", "org-synth-01")
+			mock.workspaces = []map[string]any{
+				makeWorkspace("ws-1", "prj-a", map[string]any{"execution-mode": "remote", "auto-apply": false, "assessments-enabled": true}, nil),
+			}
+			mock.setStatus("/api/v2/organizations/synth-org/recoverable-items", statusCode)
+			mock.setStatus("/api/v2/workspace-transfers", statusCode)
+			mock.setStatus("/api/v2/organizations/synth-org/hyok-configurations", statusCode)
+
+			ts := httptest.NewServer(mock)
+			defer ts.Close()
+
+			store, cat := newTestStore(t, clk)
+			coll, err := governance.NewCollector(governance.Config{
+				Writer:                    store,
+				Catalogue:                 cat,
+				IncludeRecoverableItems:   true,
+				IncludeWorkspaceTransfers: true,
+				IncludeHYOK:               true,
+				Clock:                     clk.Now,
+			})
+			if err != nil {
+				t.Fatalf("NewCollector: %v", err)
+			}
+
+			org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+			res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			if res.Coverage != snapshot.CoveragePartial {
+				t.Fatalf("Coverage = %q, want partial", res.Coverage)
+			}
+			if res.RecoverableItemsStatus != wantSurface || res.WorkspaceTransfersStatus != wantSurface || res.HYOKStatus != wantSurface {
+				t.Fatalf("unexpected surface statuses: rec=%q tr=%q hyok=%q (want %q)",
+					res.RecoverableItemsStatus, res.WorkspaceTransfersStatus, res.HYOKStatus, wantSurface)
+			}
+
+			rv := store.ReadAt(now)
+			// Base workspace governance metrics remain healthy.
+			assertGauge(t, rv.Gauges, governance.MetricExecutionCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+				[]telemetry.Attribute{{Key: telemetry.AttrExecutionMode, Value: "remote"}, {Key: governance.AttrAutoApply, Value: "disabled"}}, 1)
+
+			// No fabricated zeros for any denied/unavailable sub-surface.
+			for _, omitted := range []string{
+				governance.MetricRecoverableItemCount,
+				governance.MetricRecoverableUnmanagedResourceCount,
+				governance.MetricWorkspaceTransferCount,
+				governance.MetricHYOKConfigurationCount,
+				governance.MetricHYOKKeyVersionCount,
+				governance.MetricHYOKWorkspacesSecuredCount,
+			} {
+				if got := filterMetric(rv.Gauges, omitted); len(got) != 0 {
+					t.Fatalf("must not fabricate %q on HTTP %d: %+v", omitted, statusCode, got)
+				}
+			}
+		})
+	}
+
+	t.Run("hyok_key_versions_403_keeps_configs_without_key_zeros", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		mock := newMockGovernanceServer("synth-org", "org-synth-01")
+		mock.workspaces = []map[string]any{
+			makeWorkspace("ws-1", "prj-a", map[string]any{"execution-mode": "remote"}, nil),
+		}
+		mock.hyokConfigs = []map[string]any{
+			{"id": "hc-1", "type": "hyok-configurations", "attributes": map[string]any{"status": "available", "primary": true}},
+		}
+		mock.setStatus("/api/v2/hyok-configurations/hc-1/hyok-customer-key-versions", http.StatusForbidden)
+
+		ts := httptest.NewServer(mock)
+		defer ts.Close()
+
+		store, cat := newTestStore(t, clk)
+		coll, err := governance.NewCollector(governance.Config{
+			Writer:      store,
+			Catalogue:   cat,
+			IncludeHYOK: true,
+			Clock:       clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+		res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if res.Coverage != snapshot.CoveragePartial || res.HYOKStatus != governance.SurfacePartial {
+			t.Fatalf("unexpected status: coverage=%q hyok=%q", res.Coverage, res.HYOKStatus)
+		}
+		if res.HYOKConfigurationsTotal == nil || *res.HYOKConfigurationsTotal != 1 || res.HYOKKeyVersionsTotal != nil || res.HYOKWorkspacesSecuredTotal != nil {
+			t.Fatalf("unexpected partial HYOK summary: %+v", res)
+		}
+
+		rv := store.ReadAt(now)
+		assertGauge(t, rv.Gauges, governance.MetricHYOKConfigurationCount, telemetry.ScopeOrganization, "org-synth-01", "", "",
+			[]telemetry.Attribute{{Key: telemetry.AttrStatus, Value: "available"}, {Key: governance.AttrPrimary, Value: "true"}}, 1)
+		for _, omitted := range []string{governance.MetricHYOKKeyVersionCount, governance.MetricHYOKWorkspacesSecuredCount} {
+			if got := filterMetric(rv.Gauges, omitted); len(got) != 0 {
+				t.Fatalf("must not fabricate %q when key versions returned 403: %+v", omitted, got)
+			}
+		}
+	})
+
+	t.Run("inventory_recoverable_items_disabled_short_circuits", func(t *testing.T) {
+		clk := scheduler.NewFakeClock(now)
+		mock := newMockGovernanceServer("synth-org", "org-synth-01")
+		mock.workspaces = []map[string]any{
+			makeWorkspace("ws-1", "prj-a", map[string]any{"execution-mode": "remote"}, nil),
+		}
+		ts := httptest.NewServer(mock)
+		defer ts.Close()
+
+		invProv := stubInventoryProvider{
+			ok: true,
+			inv: inventory.OrgInventory{
+				OrganizationName: "synth-org",
+				OrganizationID:   "org-synth-01",
+				Workspaces:       map[string]inventory.WorkspaceRecord{"ws-1": {ID: "ws-1", ProjectID: "prj-a"}},
+				Capabilities:     map[string]bool{"recoverable-items-enabled": false},
+			},
+		}
+
+		store, cat := newTestStore(t, clk)
+		coll, err := governance.NewCollector(governance.Config{
+			Writer:                  store,
+			Inventory:               invProv,
+			Catalogue:               cat,
+			IncludeRecoverableItems: true,
+			Clock:                   clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+		res, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if res.RecoverableItemsStatus != governance.SurfaceUnavailable {
+			t.Fatalf("RecoverableItemsStatus = %q, want unavailable", res.RecoverableItemsStatus)
+		}
+		if slices.Contains(mock.paths(), "/api/v2/organizations/synth-org/recoverable-items") {
+			t.Fatalf("expected short-circuit without calling /recoverable-items")
+		}
+	})
+}
+
+func TestNewGovernanceSubSurfacesAdversarialCanaries(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	mock := newMockGovernanceServer("synth-org", "org-synth-01")
+
+	canaries := []string{
+		"CANARY_RECOVERABLE_NAME_801",
+		"CANARY_WS_PREFIX_802",
+		"CANARY_WS_SUFFIX_803",
+		"CANARY_PAUSE_REASON_804",
+		"CANARY_KEK_ID_805",
+		"CANARY_KMS_OPTIONS_806",
+		"CANARY_HYOK_NAME_807",
+		"CANARY_HYOK_ERROR_808",
+		"CANARY_ENCRYPTED_DEK_809",
+	}
+
+	mock.workspaces = []map[string]any{
+		makeWorkspace("ws-1", "prj-a", map[string]any{"execution-mode": "remote"}, nil),
+	}
+	mock.recoverableItems = []map[string]any{
+		{
+			"id":   "rec-1",
+			"type": "recoverable-items",
+			"attributes": map[string]any{
+				"recoverable-name":    canaries[0],
+				"expires-at":          now.Add(2 * 24 * time.Hour).Format(time.RFC3339),
+				"unmanaged-resources": 1,
+			},
+		},
+	}
+	mock.workspaceTransfers = []map[string]any{
+		{
+			"id":   "wt-1",
+			"type": "workspace-transfers",
+			"attributes": map[string]any{
+				"status":                 "paused",
+				"source-organization-id": "org-synth-01",
+				"workspace-prefix":       canaries[1],
+				"workspace-suffix":       canaries[2],
+				"pause-reason":           canaries[3],
+			},
+		},
+	}
+	mock.hyokConfigs = []map[string]any{
+		{
+			"id":   "hc-1",
+			"type": "hyok-configurations",
+			"attributes": map[string]any{
+				"status":      "test_failed",
+				"primary":     true,
+				"name":        canaries[6],
+				"kek-id":      canaries[4],
+				"kms-options": map[string]any{"region": canaries[5], "role-arn": canaries[5]},
+				"error":       canaries[7],
+			},
+			"relationships": map[string]any{
+				"oidc-configuration": map[string]any{"links": map[string]any{"related": "/api/v2/oidc-configurations/oidc-1"}},
+			},
+		},
+	}
+	mock.hyokKeyVersions["hc-1"] = []map[string]any{
+		{
+			"id":   "hkcv-1",
+			"type": "hyok-customer-key-versions",
+			"attributes": map[string]any{
+				"status":             "test_failed",
+				"workspaces-secured": 5,
+				"error":              canaries[7],
+				"key-version":        "v42",
+				"encrypted-dek":      canaries[8],
+			},
+			"relationships": map[string]any{
+				"hyok-encrypted-data-keys": map[string]any{"links": map[string]any{"related": "/api/v2/hyok-encrypted-data-keys/dek-1"}},
+			},
+		},
+	}
+
+	var forbiddenHits atomic.Int32
+	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "hyok-encrypted-data-keys") || strings.Contains(r.URL.Path, "oidc-configurations") {
+			forbiddenHits.Add(1)
+			writeErr(w, http.StatusForbidden, canaries[8])
+			return
+		}
+		mock.ServeHTTP(w, r)
+	})
+	ts := httptest.NewServer(guarded)
+	defer ts.Close()
+
+	store, cat := newTestStore(t, clk)
+	coll, err := governance.NewCollector(governance.Config{
+		Writer:                    store,
+		Catalogue:                 cat,
+		IncludeRecoverableItems:   true,
+		IncludeWorkspaceTransfers: true,
+		IncludeHYOK:               true,
+		Clock:                     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	res, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if forbiddenHits.Load() != 0 {
+		t.Fatalf("collector hit %d forbidden HYOK/OIDC paths", forbiddenHits.Load())
+	}
+
+	rv := store.ReadAt(now)
+	assertNoCanariesInTelemetry(t, cat, rv.Gauges, canaries)
+	rawRes, _ := json.Marshal(res)
+	for _, c := range canaries {
+		if strings.Contains(string(rawRes), c) {
+			t.Fatalf("canary %q leaked into OrgGovernance result", c)
+		}
+	}
+
+	// Verify 500 error with canary detail never leaks into returned error or partition LastError.
+	mock.setStatus("/api/v2/organizations/synth-org/hyok-configurations", http.StatusInternalServerError)
+	mock.mu.Lock()
+	mock.errDetails["/api/v2/organizations/synth-org/hyok-configurations"] = canaries[7]
+	mock.mu.Unlock()
+
+	_, err = coll.Collect(context.Background(), org, client)
+	if err == nil {
+		t.Fatal("expected error on 500 hyok-configurations")
+	}
+	if strings.Contains(err.Error(), canaries[7]) {
+		t.Fatalf("error leaked upstream canary detail: %v", err)
+	}
+	rvErr := store.ReadAt(now)
+	for _, p := range rvErr.Partitions {
+		if strings.Contains(p.LastError, canaries[7]) {
+			t.Fatalf("partition LastError leaked upstream canary detail: %s", p.LastError)
+		}
 	}
 }

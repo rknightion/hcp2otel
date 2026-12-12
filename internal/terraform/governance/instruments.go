@@ -4,13 +4,19 @@ import "github.com/rknightion/hcp2otel/internal/telemetry"
 
 // Canonical OTLP metric names exported by ExtraInstruments.
 const (
-	MetricExecutionCount            = "hcp.terraform.governance.execution.count"
-	MetricRetentionCount            = "hcp.terraform.governance.retention.count"
-	MetricAssessmentsCount          = "hcp.terraform.governance.assessments.count"
-	MetricVCSCount                  = "hcp.terraform.governance.vcs.count"
-	MetricRunTriggerCount           = "hcp.terraform.governance.run_trigger.count"
-	MetricVarsetAttachmentCount     = "hcp.terraform.governance.varset.attachment.count"
-	MetricNotificationDeliveryCount = "hcp.terraform.governance.notification.delivery.count"
+	MetricExecutionCount                    = "hcp.terraform.governance.execution.count"
+	MetricRetentionCount                    = "hcp.terraform.governance.retention.count"
+	MetricAssessmentsCount                  = "hcp.terraform.governance.assessments.count"
+	MetricVCSCount                          = "hcp.terraform.governance.vcs.count"
+	MetricRunTriggerCount                   = "hcp.terraform.governance.run_trigger.count"
+	MetricVarsetAttachmentCount             = "hcp.terraform.governance.varset.attachment.count"
+	MetricNotificationDeliveryCount         = "hcp.terraform.governance.notification.delivery.count"
+	MetricRecoverableItemCount              = "hcp.terraform.governance.recoverable_item.count"
+	MetricRecoverableUnmanagedResourceCount = "hcp.terraform.governance.recoverable_item.unmanaged_resource.count"
+	MetricWorkspaceTransferCount            = "hcp.terraform.governance.workspace_transfer.count"
+	MetricHYOKConfigurationCount            = "hcp.terraform.governance.hyok.configuration.count"
+	MetricHYOKKeyVersionCount               = "hcp.terraform.governance.hyok.key_version.count"
+	MetricHYOKWorkspacesSecuredCount        = "hcp.terraform.governance.hyok.workspaces_secured.count"
 )
 
 // Governance-specific bounded dimension keys.
@@ -22,6 +28,7 @@ const (
 	AttrDirection       = "direction"
 	AttrAttachmentScope = "attachment_scope"
 	AttrDeliveryStatus  = "delivery_status"
+	AttrPrimary         = "primary"
 )
 
 // Bounded enumeration values for governance dimensions.
@@ -39,6 +46,24 @@ var (
 	VarsetAttachmentScopes = []string{"global", "project", "workspace", telemetry.ValueUnknown}
 
 	NotificationDeliveryStatuses = []string{"excluded", "unavailable", telemetry.ValueUnknown}
+
+	RecoverableExpiryBands = []string{"expired", "0-7d", "7-30d", "later", "none", telemetry.ValueUnknown}
+
+	WorkspaceTransferStatuses = []string{"queued", "in_progress", "paused", "completed", "failed", "canceled", telemetry.ValueUnknown}
+
+	HYOKStatuses = []string{
+		"untested",
+		"available",
+		"testing",
+		"test_failed",
+		"errored",
+		"revoking",
+		"revoked",
+		"revocation_failed",
+		telemetry.ValueUnknown,
+	}
+
+	HYOKPrimaryStates = []string{"true", "false", telemetry.ValueUnknown}
 )
 
 // ExtraInstruments returns the validated governance and integration health
@@ -198,6 +223,115 @@ func ExtraInstruments() []telemetry.Instrument {
 			Default:      telemetry.DefaultOptIn,
 			Availability: "Outbound /notification-configurations is excluded as credential_or_secret.",
 			Sensitivity:  telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricRecoverableItemCount,
+			Description:   "Number of soft-deleted recoverable items in the organization by bounded expiry band.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{item}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           telemetry.AttrExpiryBand,
+					Description:   "Remaining retention window before permanent deletion.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: RecoverableExpiryBands,
+					Required:      true,
+				},
+			},
+			Collector:    collectorName,
+			Default:      telemetry.DefaultOptIn,
+			Availability: "HCP Terraform Plus/Enterprise (organization admin/owner permission; opt-in via IncludeRecoverableItems).",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricRecoverableUnmanagedResourceCount,
+			Description:   "Total unmanaged resources across visible soft-deleted recoverable items.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{resource}",
+			AllowedScopes: orgOnly,
+			Collector:     collectorName,
+			Default:       telemetry.DefaultOptIn,
+			Availability:  "HCP Terraform Plus/Enterprise (organization admin/owner permission; opt-in via IncludeRecoverableItems).",
+			Sensitivity:   telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricWorkspaceTransferCount,
+			Description:   "Number of workspace transfers scoped to the monitored organization by bounded status.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{transfer}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           telemetry.AttrStatus,
+					Description:   "Normalized workspace transfer status.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: WorkspaceTransferStatuses,
+					Required:      true,
+				},
+			},
+			Collector:    collectorName,
+			Default:      telemetry.DefaultOptIn,
+			Availability: "HCP Terraform Plus/Enterprise (organization admin/owner permission; opt-in via IncludeWorkspaceTransfers).",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricHYOKConfigurationCount,
+			Description:   "Number of HYOK configurations by status and primary flag (excluding kek-id, kms-options, name, and error text).",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{configuration}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           telemetry.AttrStatus,
+					Description:   "HYOK configuration validation status.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: HYOKStatuses,
+					Required:      true,
+				},
+				{
+					Key:           AttrPrimary,
+					Description:   "Whether the HYOK configuration is marked primary.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: HYOKPrimaryStates,
+					Required:      true,
+				},
+			},
+			Collector:    collectorName,
+			Default:      telemetry.DefaultOptIn,
+			Availability: "HCP Terraform Plus/Enterprise (team/access admin permission; opt-in via IncludeHYOK).",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricHYOKKeyVersionCount,
+			Description:   "Number of HYOK customer key versions across visible HYOK configurations by status.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{key_version}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           telemetry.AttrStatus,
+					Description:   "HYOK customer key version validation status.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: HYOKStatuses,
+					Required:      true,
+				},
+			},
+			Collector:    collectorName,
+			Default:      telemetry.DefaultOptIn,
+			Availability: "HCP Terraform Plus/Enterprise (team/access admin permission; opt-in via IncludeHYOK).",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricHYOKWorkspacesSecuredCount,
+			Description:   "Total workspaces secured across visible HYOK customer key versions.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{workspace}",
+			AllowedScopes: orgOnly,
+			Collector:     collectorName,
+			Default:       telemetry.DefaultOptIn,
+			Availability:  "HCP Terraform Plus/Enterprise (team/access admin permission; opt-in via IncludeHYOK).",
+			Sensitivity:   telemetry.SensitivityLow,
 		},
 	}
 }

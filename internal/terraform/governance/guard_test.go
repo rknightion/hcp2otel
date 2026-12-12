@@ -69,6 +69,14 @@ func TestCollectorSafeDispatchBlocksUnsafeEndpointsBeforeHTTP(t *testing.T) {
 		{"workspaces include ingress_attributes", "/api/v2/organizations/example-org/workspaces", url.Values{"include": {"ingress_attributes"}}},
 		{"encoded slash smuggling to vars", "/api/v2/workspaces/ws-1%2Fvars/run-triggers", nil},
 		{"dot-dot traversal", "/api/v2/organizations/example-org/../other/varsets", nil},
+		{"hyok encrypted data keys", "/api/v2/hyok-encrypted-data-keys/dek-1", nil},
+		{"oidc configurations", "/api/v2/oidc-configurations/oidc-1", nil},
+		{"single hyok configuration", "/api/v2/hyok-configurations/hc-1", nil},
+		{"single hyok key version", "/api/v2/hyok-customer-key-versions/hkcv-1", nil},
+		{"single workspace transfer", "/api/v2/workspace-transfers/wt-1", nil},
+		{"recoverable-items include", "/api/v2/organizations/example-org/recoverable-items", url.Values{"include": {"project"}}},
+		{"workspace-transfers include", "/api/v2/workspace-transfers", url.Values{"include": {"source-organization"}}},
+		{"hyok-configurations include", "/api/v2/organizations/example-org/hyok-configurations", url.Values{"include": {"oidc-configuration"}}},
 	}
 
 	ctx := context.Background()
@@ -117,6 +125,10 @@ func TestCollectorSafeDispatchBlocksUnsafeEndpointsBeforeHTTP(t *testing.T) {
 		{"org named vars varsets", "/api/v2/organizations/vars/varsets"},
 		{"org named outputs workspaces", "/api/v2/organizations/outputs/workspaces"},
 		{"org named outputs varsets", "/api/v2/organizations/outputs/varsets"},
+		{"org named vars recoverable-items", "/api/v2/organizations/vars/recoverable-items"},
+		{"org named vars hyok-configurations", "/api/v2/organizations/vars/hyok-configurations"},
+		{"workspace transfers list", "/api/v2/workspace-transfers"},
+		{"hyok key versions list", "/api/v2/hyok-configurations/hc-1/hyok-customer-key-versions"},
 	}
 	for _, tc := range allowedPlaceholderCases {
 		t.Run("allowed/"+tc.name, func(t *testing.T) {
