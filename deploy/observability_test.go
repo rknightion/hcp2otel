@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
@@ -33,11 +34,15 @@ import (
 	"github.com/rknightion/hcp2otel/internal/config"
 	"github.com/rknightion/hcp2otel/internal/promexporter"
 	"github.com/rknightion/hcp2otel/internal/scheduler"
+	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/agents"
 	"github.com/rknightion/hcp2otel/internal/terraform/cost"
 	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
+	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/policy"
 	"github.com/rknightion/hcp2otel/internal/terraform/rundetail"
+	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
 type promCatalogueEntry struct {
@@ -501,6 +506,7 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 		"Hcp2OtelRunFailureRateHigh":       false,
 		"Hcp2OtelRunErrorsBurst":           false,
 		"Hcp2OtelAgentPoolSaturated":       false,
+		"Hcp2OtelAgentPoolNoOnlineAgents":  false,
 		"Hcp2OtelRunsQueuedHigh":           false,
 		"Hcp2OtelAssessmentsStale":         false,
 		"Hcp2OtelWorkspaceDriftDetected":   false,
@@ -508,16 +514,19 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 		"Hcp2OtelTokensExpired":            false,
 	}
 	domainAlerts := map[string]bool{
-		"Hcp2OtelRunFailureRateHigh":     true,
-		"Hcp2OtelRunErrorsBurst":         true,
-		"Hcp2OtelAgentPoolSaturated":     true,
-		"Hcp2OtelRunsQueuedHigh":         true,
-		"Hcp2OtelAssessmentsStale":       true,
-		"Hcp2OtelWorkspaceDriftDetected": true,
-		"Hcp2OtelTokensExpiringSoon":     true,
-		"Hcp2OtelTokensExpired":          true,
+		"Hcp2OtelRunFailureRateHigh":      true,
+		"Hcp2OtelRunErrorsBurst":          true,
+		"Hcp2OtelAgentPoolSaturated":      true,
+		"Hcp2OtelAgentPoolNoOnlineAgents": true,
+		"Hcp2OtelRunsQueuedHigh":          true,
+		"Hcp2OtelAssessmentsStale":        true,
+		"Hcp2OtelWorkspaceDriftDetected":  true,
+		"Hcp2OtelTokensExpiringSoon":      true,
+		"Hcp2OtelTokensExpired":           true,
 	}
 
+	alertCount := 0
+	capacityAlertCount := 0
 	for _, g := range ruleFile.Groups {
 		for _, r := range g.Rules {
 			name := r.Alert
@@ -527,6 +536,10 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 			validatePromQLAgainstCatalogue(t, g.Name+"/"+name, r.Expr, entries)
 
 			if r.Alert != "" {
+				alertCount++
+				if g.Name == "hcp2otel.alerts.capacity" {
+					capacityAlertCount++
+				}
 				if _, ok := requiredAlerts[r.Alert]; ok {
 					requiredAlerts[r.Alert] = true
 				}
@@ -545,6 +558,12 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 		}
 	}
 
+	if alertCount != len(requiredAlerts) {
+		t.Errorf("alert rule count = %d, want %d", alertCount, len(requiredAlerts))
+	}
+	if capacityAlertCount != 3 {
+		t.Errorf("hcp2otel.alerts.capacity rule count = %d, want 3", capacityAlertCount)
+	}
 	for alertName, seen := range requiredAlerts {
 		if !seen {
 			t.Errorf("missing required alert %q in %s", alertName, rulesPath)
@@ -563,6 +582,321 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 			t.Fatalf("promtool test rules failed: %v\n%s", err, string(out))
 		}
 	}
+}
+
+type obsInventoryProvider struct {
+	mu    sync.Mutex
+	snaps map[string]inventory.OrgInventory
+}
+
+func (p *obsInventoryProvider) Snapshot(orgName string) (inventory.OrgInventory, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	inv, ok := p.snaps[orgName]
+	if !ok {
+		return inventory.OrgInventory{}, false
+	}
+	return inv.Clone(), true
+}
+
+func TestObservability_AgentPoolZeroOnlinePrometheusContract(t *testing.T) {
+	// Verify the offline promtool fixture suite defines assertions for the zero-online alert.
+	rulesTestRaw, err := os.ReadFile(filepath.Join("alerts", "hcp2otel-rules-test.yaml"))
+	if err != nil {
+		t.Fatalf("read alerts/hcp2otel-rules-test.yaml: %v", err)
+	}
+	var rulesTestDoc struct {
+		Tests []struct {
+			AlertRuleTest []struct {
+				AlertName string `yaml:"alertname"`
+			} `yaml:"alert_rule_test"`
+		} `yaml:"tests"`
+	}
+	if err := yaml.Unmarshal(rulesTestRaw, &rulesTestDoc); err != nil {
+		t.Fatalf("parse alerts/hcp2otel-rules-test.yaml: %v", err)
+	}
+	sawNoOnlineTest := false
+	for _, tc := range rulesTestDoc.Tests {
+		for _, art := range tc.AlertRuleTest {
+			if art.AlertName == "Hcp2OtelAgentPoolNoOnlineAgents" {
+				sawNoOnlineTest = true
+			}
+		}
+	}
+	if !sawNoOnlineTest {
+		t.Fatal("alerts/hcp2otel-rules-test.yaml missing alert_rule_test for Hcp2OtelAgentPoolNoOnlineAgents")
+	}
+
+	baseNow := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(baseNow)
+	lastPing := baseNow.Add(-30 * time.Second).Format(time.RFC3339)
+
+	var deniedPool atomicBool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		switch r.URL.Path {
+		case "/api/v2/organizations/org-cap/agent-pools":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "apool-busy", "type": "agent-pools", "attributes": map[string]any{"name": "busy"}},
+					{"id": "apool-empty", "type": "agent-pools", "attributes": map[string]any{"name": "empty"}},
+					{"id": "apool-idle0", "type": "agent-pools", "attributes": map[string]any{"name": "idle0"}},
+					{"id": "apool-denied", "type": "agent-pools", "attributes": map[string]any{"name": "denied"}},
+				},
+			})
+		case "/api/v2/agent-pools/apool-busy/agents":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{
+						"id":   "agent-busy-1",
+						"type": "agents",
+						"attributes": map[string]any{
+							"name":         "busy-1",
+							"status":       "busy",
+							"last-ping-at": lastPing,
+						},
+					},
+				},
+			})
+		case "/api/v2/agent-pools/apool-empty/agents", "/api/v2/agent-pools/apool-idle0/agents":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case "/api/v2/agent-pools/apool-denied/agents":
+			if deniedPool.get() {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]any{{"status": "403"}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cat, err := telemetry.DefaultCatalogue().WithExtra(agents.ExtraInstruments()...)
+	if err != nil {
+		t.Fatalf("WithExtra(agents): %v", err)
+	}
+	store, err := snapshot.NewStore(
+		snapshot.WithCatalogue(cat),
+		snapshot.WithClock(clk.Now),
+	)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	inv := &obsInventoryProvider{
+		snaps: map[string]inventory.OrgInventory{
+			"org-cap": {
+				OrganizationName: "org-cap",
+				OrganizationID:   "org-cap-01",
+				CollectedAt:      baseNow,
+				Workspaces: map[string]inventory.WorkspaceRecord{
+					"ws-busy":   {ID: "ws-busy", ExecutionMode: "agent", AgentPoolID: "apool-busy", CurrentRunStatus: "queued"},
+					"ws-empty":  {ID: "ws-empty", ExecutionMode: "agent", AgentPoolID: "apool-empty", CurrentRunStatus: "queued"},
+					"ws-idle0":  {ID: "ws-idle0", ExecutionMode: "agent", AgentPoolID: "apool-idle0", CurrentRunStatus: "applied"},
+					"ws-denied": {ID: "ws-denied", ExecutionMode: "agent", AgentPoolID: "apool-denied", CurrentRunStatus: "queued"},
+				},
+			},
+		},
+	}
+
+	coll, err := agents.NewCollector(agents.Config{
+		Writer:    store,
+		Catalogue: cat,
+		Inventory: inv,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("agents.NewCollector: %v", err)
+	}
+
+	promColl, err := promexporter.NewCollector(store)
+	if err != nil {
+		t.Fatalf("promexporter.NewCollector: %v", err)
+	}
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(promColl); err != nil {
+		t.Fatalf("prometheus Register: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "org-cap", ID: "org-cap-01", APIURL: srv.URL}
+	client, err := transport.NewClient(transport.ClientConfig{
+		Origin:       srv.URL,
+		Organization: org.EffectiveName(),
+		Principal:    "obs-test",
+		AuthScope:    transport.AuthScopeAPI,
+		Token:        config.NewSecret("synthetic-obs-token"),
+		Clock:        clk,
+		Sleep:        clk.Sleep,
+		Retry:        transport.RetryPolicy{MaxAttempts: 1, DisableRetryOn429: true},
+	})
+	if err != nil {
+		t.Fatalf("transport.NewClient: %v", err)
+	}
+
+	gatherMap := func(t *testing.T) map[string]*dto.MetricFamily {
+		t.Helper()
+		mfs, err := reg.Gather()
+		if err != nil {
+			t.Fatalf("reg.Gather: %v", err)
+		}
+		out := make(map[string]*dto.MetricFamily, len(mfs))
+		for _, mf := range mfs {
+			out[mf.GetName()] = mf
+		}
+		return out
+	}
+
+	// Phase 1: healthy online busy agent + readable-empty + no-demand.
+	if _, err := coll.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("Collect phase 1: %v", err)
+	}
+	fams := gatherMap(t)
+	assertPromPoolMetric(t, fams, "hcp_terraform_agent_pool_saturation_ratio", "org-cap-01", "apool-busy", 2.0)
+	assertPromPoolMetricAbsent(t, fams, "hcp_terraform_agent_pool_saturation_ratio", "org-cap-01", "apool-empty")
+	assertPromPoolMetric(t, fams, "hcp_terraform_agent_pool_queued_runs", "org-cap-01", "apool-empty", 1.0)
+	assertPromPoolMetric(t, fams, "hcp_terraform_agent_pool_offline", "org-cap-01", "apool-empty", 0.0)
+	if got := sumPromAgentCountsForPool(t, fams, "org-cap-01", "apool-empty"); got != 0 {
+		t.Fatalf("apool-empty agent_count sum = %v, want 0", got)
+	}
+	assertPromPoolMetric(t, fams, "hcp_terraform_agent_pool_queued_runs", "org-cap-01", "apool-idle0", 0.0)
+
+	// Phase 2: advance clock 6m so busy agent's last-ping-at goes stale while queued run remains.
+	clk.Advance(6 * time.Minute)
+	inv.mu.Lock()
+	snap := inv.snaps["org-cap"]
+	snap.CollectedAt = clk.Now()
+	inv.snaps["org-cap"] = snap
+	inv.mu.Unlock()
+	if _, err := coll.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("Collect phase 2: %v", err)
+	}
+	fams = gatherMap(t)
+	assertPromPoolMetricAbsent(t, fams, "hcp_terraform_agent_pool_saturation_ratio", "org-cap-01", "apool-busy")
+	assertPromPoolMetric(t, fams, "hcp_terraform_agent_pool_offline", "org-cap-01", "apool-busy", 1.0)
+	assertPromPoolMetric(t, fams, "hcp_terraform_agent_pool_queued_runs", "org-cap-01", "apool-busy", 1.0)
+	if got := sumPromAgentCountsForPool(t, fams, "org-cap-01", "apool-busy"); got != 1 {
+		t.Fatalf("apool-busy stale agent_count sum = %v, want 1 (still in busy status bucket)", got)
+	}
+
+	// Phase 3: denied pool emits queued_runs=1 but omits agent_count, offline, and saturation, and marks partial coverage.
+	deniedPool.set(true)
+	if _, err := coll.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("Collect phase 3: %v", err)
+	}
+	fams = gatherMap(t)
+	assertPromPoolMetric(t, fams, "hcp_terraform_agent_pool_queued_runs", "org-cap-01", "apool-denied", 1.0)
+	assertPromPoolMetricAbsent(t, fams, "hcp_terraform_agent_pool_offline", "org-cap-01", "apool-denied")
+	assertPromPoolMetricAbsent(t, fams, "hcp_terraform_agent_pool_saturation_ratio", "org-cap-01", "apool-denied")
+	if got := countPromPoolSeries(fams, "hcp_terraform_agent_count", "org-cap-01", "apool-denied"); got != 0 {
+		t.Fatalf("apool-denied agent_count series = %d, want 0", got)
+	}
+	assertPromCollectionCoverage(t, fams, "org-cap-01", "agents", "partial", 1.0)
+	assertPromCollectionCoverage(t, fams, "org-cap-01", "agents", "healthy", 0.0)
+}
+
+type atomicBool struct {
+	mu sync.Mutex
+	v  bool
+}
+
+func (b *atomicBool) set(v bool) {
+	b.mu.Lock()
+	b.v = v
+	b.mu.Unlock()
+}
+
+func (b *atomicBool) get() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.v
+}
+
+func assertPromPoolMetric(t *testing.T, fams map[string]*dto.MetricFamily, family, orgID, pool string, want float64) {
+	t.Helper()
+	mf, ok := fams[family]
+	if !ok {
+		t.Fatalf("missing family %s", family)
+	}
+	for _, m := range mf.GetMetric() {
+		if obsPromLabel(m, "scope") == "organization" && obsPromLabel(m, "hcp_organization_id") == orgID && obsPromLabel(m, "pool") == pool {
+			got := m.GetGauge().GetValue()
+			if got != want {
+				t.Fatalf("%s{org=%s,pool=%s} = %v, want %v", family, orgID, pool, got, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing %s{org=%s,pool=%s}", family, orgID, pool)
+}
+
+func assertPromPoolMetricAbsent(t *testing.T, fams map[string]*dto.MetricFamily, family, orgID, pool string) {
+	t.Helper()
+	mf, ok := fams[family]
+	if !ok {
+		return
+	}
+	for _, m := range mf.GetMetric() {
+		if obsPromLabel(m, "scope") == "organization" && obsPromLabel(m, "hcp_organization_id") == orgID && obsPromLabel(m, "pool") == pool {
+			t.Fatalf("expected %s{org=%s,pool=%s} to be absent, got %v", family, orgID, pool, m.GetGauge().GetValue())
+		}
+	}
+}
+
+func sumPromAgentCountsForPool(t *testing.T, fams map[string]*dto.MetricFamily, orgID, pool string) float64 {
+	t.Helper()
+	mf, ok := fams["hcp_terraform_agent_count"]
+	if !ok {
+		t.Fatalf("missing hcp_terraform_agent_count")
+	}
+	var total float64
+	count := 0
+	for _, m := range mf.GetMetric() {
+		if obsPromLabel(m, "scope") == "organization" && obsPromLabel(m, "hcp_organization_id") == orgID && obsPromLabel(m, "pool") == pool {
+			total += m.GetGauge().GetValue()
+			count++
+		}
+	}
+	if count != len(telemetry.AgentStatuses) {
+		t.Fatalf("hcp_terraform_agent_count{org=%s,pool=%s} emitted %d status series, want %d", orgID, pool, count, len(telemetry.AgentStatuses))
+	}
+	return total
+}
+
+func countPromPoolSeries(fams map[string]*dto.MetricFamily, family, orgID, pool string) int {
+	mf, ok := fams[family]
+	if !ok {
+		return 0
+	}
+	count := 0
+	for _, m := range mf.GetMetric() {
+		if obsPromLabel(m, "scope") == "organization" && obsPromLabel(m, "hcp_organization_id") == orgID && obsPromLabel(m, "pool") == pool {
+			count++
+		}
+	}
+	return count
+}
+
+func assertPromCollectionCoverage(t *testing.T, fams map[string]*dto.MetricFamily, orgID, collector, coverage string, want float64) {
+	t.Helper()
+	mf, ok := fams["hcp2otel_collection_status"]
+	if !ok {
+		t.Fatalf("missing hcp2otel_collection_status")
+	}
+	for _, m := range mf.GetMetric() {
+		if obsPromLabel(m, "scope") == "organization" &&
+			obsPromLabel(m, "hcp_organization_id") == orgID &&
+			obsPromLabel(m, "collector") == collector &&
+			obsPromLabel(m, "coverage") == coverage {
+			got := m.GetGauge().GetValue()
+			if got != want {
+				t.Fatalf("hcp2otel_collection_status{org=%s,collector=%s,coverage=%s} = %v, want %v", orgID, collector, coverage, got, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing hcp2otel_collection_status{org=%s,collector=%s,coverage=%s}", orgID, collector, coverage)
 }
 
 func TestObservability_DualExportPathAgreement(t *testing.T) {
