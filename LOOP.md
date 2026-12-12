@@ -4,6 +4,7 @@ tracker: github
 landing: pr
 gate: just check
 ci-required: ci-success
+ci-budget: 5m
 guarded-paths: .github/workflows/**, .github/actions/**, .github/privacy/**, internal/config/**, deploy/**, charts/**, justfile, LOOP.md, .release-please-manifest.json, release-please-config.json
 
 Public repository: keep examples and fixtures synthetic. Never commit credentials, tokens,
