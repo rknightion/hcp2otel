@@ -1070,6 +1070,10 @@ func (w *failingWriter) RemoveCounters(orgID, instrument string) int {
 	return w.store.RemoveCounters(orgID, instrument)
 }
 
+func (w *failingWriter) RetainCounters(orgID, instrument string, keep func(obs telemetry.Observation) bool) int {
+	return w.store.RetainCounters(orgID, instrument, keep)
+}
+
 func TestFailedWriterDoesNotAdvanceCounterBaselines(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	cat, err := nativemetrics.DefaultCatalogueWithExtra()
@@ -1236,6 +1240,167 @@ func TestSuppressedCounterSeriesRemovedOnAPIRecoveryAndResumesCleanly(t *testing
 		t.Fatalf("CollectOnce #3 (runs unavailable again): %v", err)
 	}
 	assertHasCounter(t, store.ReadAt(clk.Now()), nativemetrics.MetricNativeRunCompleted, 2, telemetry.Attribute{Key: telemetry.AttrStatus, Value: "applied"})
+}
+
+func TestMixedSampleAgesDoNotExpireFreshGauges(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	cat, err := nativemetrics.DefaultCatalogueWithExtra()
+	if err != nil {
+		t.Fatalf("DefaultCatalogueWithExtra: %v", err)
+	}
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Publish healthy API agents partition so terraform_tfc_agents is suppressed.
+	if err := store.Publish(snapshot.PartitionUpdate{
+		Key: snapshot.PartitionKey{
+			Product:        "terraform",
+			Host:           "app.terraform.io",
+			OrganizationID: "org-example-01",
+			Collector:      "agents",
+			Scope:          telemetry.ScopeOrganization,
+		},
+		Observations: []telemetry.Observation{
+			telemetry.NewGauge(telemetry.MetricAgentCount, telemetry.ScopeOrganization, "org-example-01", 1,
+				telemetry.Attribute{Key: telemetry.AttrPool, Value: "apool-ex-01"},
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: "idle"}).WithObservedAt(now),
+		},
+		Coverage:    snapshot.CoverageHealthy,
+		CollectedAt: now,
+		Interval:    2 * time.Minute,
+		Complete:    true,
+	}); err != nil {
+		t.Fatalf("Publish agents: %v", err)
+	}
+
+	freshTS := formatMillis(now.UnixMilli())
+	old4mTS := formatMillis(now.Add(-4 * time.Minute).UnixMilli())
+
+	// Case 1: fresh gauge + 4m-old suppressed overlap sample only -> CollectedAt stays fresh (now) and Coverage is Healthy.
+	fetcher := &stubFetcher{
+		origin: "https://api.cloud.hashicorp.com",
+		org:    "example-org",
+		body: []byte(strings.Join([]string{
+			"# TYPE terraform_stacks_billable_resources gauge",
+			`terraform_stacks_billable_resources{organization_id="org-example-01"} 24 ` + freshTS,
+			"# TYPE terraform_tfc_agents gauge",
+			`terraform_tfc_agents{agent_pool_id="apool-ex-01",organization_id="org-example-01",status="idle"} 2 ` + old4mTS,
+		}, "\n") + "\n"),
+	}
+
+	collector, err := nativemetrics.NewCollector(nativemetrics.Config{
+		Client:         fetcher,
+		OrganizationID: "org-example-01",
+		Interval:       1 * time.Minute,
+		MaxSampleAge:   5 * time.Minute,
+		OverlapPolicy:  nativemetrics.OverlapPreferAPI,
+		Catalogue:      cat,
+		Writer:         store,
+		Clock:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	res1, err := collector.CollectOnce(context.Background())
+	if err != nil {
+		t.Fatalf("CollectOnce #1: %v", err)
+	}
+	if res1.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("Coverage #1 = %q, want %q", res1.Coverage, snapshot.CoverageHealthy)
+	}
+	if !res1.CollectedAt.Equal(now) {
+		t.Fatalf("CollectedAt #1 = %v, want %v", res1.CollectedAt, now)
+	}
+	view1 := store.ReadAt(now)
+	assertHasGauge(t, view1, nativemetrics.MetricNativeStacksBillableResources, 24)
+	assertNoInstrument(t, view1, nativemetrics.MetricNativeAgentCount)
+
+	// Case 2: add a 4m-old non-suppressed gauge (< 5m MaxSampleAge, > 3m snapshot stale window).
+	// The 4m-old gauge must be omitted as expired without expiring the fresh gauge in ReadAt.
+	fetcher.body = []byte(strings.Join([]string{
+		"# TYPE terraform_stacks_billable_resources gauge",
+		`terraform_stacks_billable_resources{organization_id="org-example-01"} 24 ` + freshTS,
+		"# TYPE terraform_team_token_age_count gauge",
+		`terraform_team_token_age_count{age_bucket="0-30d",organization_id="org-example-01"} 5 ` + old4mTS,
+		"# TYPE terraform_tfc_agents gauge",
+		`terraform_tfc_agents{agent_pool_id="apool-ex-01",organization_id="org-example-01",status="idle"} 2 ` + old4mTS,
+	}, "\n") + "\n")
+
+	res2, err := collector.CollectOnce(context.Background())
+	if err != nil {
+		t.Fatalf("CollectOnce #2: %v", err)
+	}
+	if res2.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("Coverage #2 = %q, want %q", res2.Coverage, snapshot.CoveragePartial)
+	}
+	view2 := store.ReadAt(now)
+	assertHasGauge(t, view2, nativemetrics.MetricNativeStacksBillableResources, 24)
+	assertNoInstrument(t, view2, nativemetrics.MetricNativeTeamTokenAgeCount)
+	assertNoInstrument(t, view2, nativemetrics.MetricNativeAgentCount)
+	assertCollectionStatus(t, view2, nativemetrics.CollectorName, snapshot.CoveragePartial)
+}
+
+func TestWorkspaceCounterChurnPrunesEvictedWorkspacesAndKeepsRollups(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	cat, err := nativemetrics.DefaultCatalogueWithExtra()
+	if err != nil {
+		t.Fatalf("DefaultCatalogueWithExtra: %v", err)
+	}
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	wsLimit := 1
+	fetcher := &stubFetcher{
+		origin: "https://api.cloud.hashicorp.com",
+		org:    "example-org",
+		body: []byte(strings.Join([]string{
+			"# TYPE terraform_vcs_ingress_request_total counter",
+			`terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-1",workspace="ws-a",vcs_provider="github",status="200"} 3`,
+		}, "\n") + "\n"),
+	}
+
+	collector, err := nativemetrics.NewCollector(nativemetrics.Config{
+		Client:         fetcher,
+		OrganizationID: "org-example-01",
+		WorkspaceLimit: &wsLimit,
+		Catalogue:      cat,
+		Writer:         store,
+		Clock:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	if _, err := collector.CollectOnce(context.Background()); err != nil {
+		t.Fatalf("CollectOnce #1: %v", err)
+	}
+	view1 := store.ReadAt(now)
+	if n := countCounterByScope(view1, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeWorkspace); n != 1 {
+		t.Fatalf("scrape 1 workspace counters = %d, want 1", n)
+	}
+	assertHasCounterScope(t, view1, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeWorkspace, "prj-1", "ws-a", 3)
+
+	// Scrape 2 replaces ws-a with ws-b: only ws-b must remain at workspace scope while org and project rollups stay complete.
+	fetcher.body = []byte(strings.Join([]string{
+		"# TYPE terraform_vcs_ingress_request_total counter",
+		`terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-2",workspace="ws-b",vcs_provider="github",status="200"} 4`,
+	}, "\n") + "\n")
+	if _, err := collector.CollectOnce(context.Background()); err != nil {
+		t.Fatalf("CollectOnce #2: %v", err)
+	}
+	view2 := store.ReadAt(now)
+	if n := countCounterByScope(view2, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeWorkspace); n != 1 {
+		t.Fatalf("scrape 2 workspace counters = %d, want 1 (evicted ws-a must be pruned)", n)
+	}
+	assertHasCounterScope(t, view2, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeWorkspace, "prj-2", "ws-b", 4)
+	assertHasCounterScope(t, view2, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeOrganization, "", "", 7)
+	assertHasCounterScope(t, view2, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeProject, "prj-1", "", 3)
+	assertHasCounterScope(t, view2, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeProject, "prj-2", "", 4)
 }
 
 func assertHasCollectionAge(t *testing.T, view *snapshot.ReadView, collector string, wantSeconds float64) {

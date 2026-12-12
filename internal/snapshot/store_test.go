@@ -1454,3 +1454,55 @@ func TestRemoveCountersScopesByOrgAndInstrument(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainCountersPrunesEvictedWorkspacesWhileKeepingRollups(t *testing.T) {
+	store, err := snapshot.NewStore()
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	orgObs := telemetry.NewCounter(telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-1", 10,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_apply"},
+	)
+	projObs := telemetry.NewCounter(telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-1", 10,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_apply"},
+	)
+	projObs.Scope = telemetry.ScopeProject
+	projObs.ProjectID = "prj-1"
+
+	wsAObs := projObs.Clone()
+	wsAObs.Scope = telemetry.ScopeWorkspace
+	wsAObs.WorkspaceID = "ws-a"
+	wsAObs.Value = 4
+
+	wsBObs := projObs.Clone()
+	wsBObs.Scope = telemetry.ScopeWorkspace
+	wsBObs.WorkspaceID = "ws-b"
+	wsBObs.Value = 6
+
+	if err := store.ApplyDeltas(orgObs, projObs, wsAObs, wsBObs); err != nil {
+		t.Fatalf("ApplyDeltas: %v", err)
+	}
+
+	removed := store.RetainCounters("org-1", telemetry.MetricRunCompleted, func(obs telemetry.Observation) bool {
+		if obs.Scope != telemetry.ScopeWorkspace {
+			return true
+		}
+		return obs.WorkspaceID == "ws-b"
+	})
+	if removed != 1 {
+		t.Fatalf("RetainCounters removed = %d, want 1", removed)
+	}
+
+	view := store.Read()
+	if len(view.Counters) != 3 {
+		t.Fatalf("counters = %d, want 3 (org, proj, ws-b)", len(view.Counters))
+	}
+	for _, cp := range view.Counters {
+		if cp.Observation.WorkspaceID == "ws-a" {
+			t.Fatalf("evicted workspace counter ws-a still present")
+		}
+	}
+}

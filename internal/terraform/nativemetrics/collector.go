@@ -53,6 +53,11 @@ type Config struct {
 	// may be before it is rejected as stale. Zero defaults to DefaultMaxSampleAge;
 	// negative disables stale-sample age rejection while preserving timestamps.
 	MaxSampleAge time.Duration
+	// StaleMultiplier bounds how many polling intervals a retained gauge sample's
+	// explicit timestamp may lag before it is omitted so older samples do not
+	// expire unrelated fresh gauges in the snapshot partition. Defaults to
+	// snapshot.DefaultStaleMultiplier (3).
+	StaleMultiplier int
 	// OverlapPolicy controls precedence with API collectors (defaults to OverlapPreferAPI).
 	OverlapPolicy OverlapPolicy
 	// WorkspaceLimit caps workspace-scoped series per organisation (defaults to
@@ -89,6 +94,10 @@ type counterRemover interface {
 	RemoveCounters(organizationID, instrument string) int
 }
 
+type counterRetainer interface {
+	RetainCounters(organizationID, instrument string, keep func(obs telemetry.Observation) bool) int
+}
+
 type counterBaseline struct {
 	instrument string
 	prevValue  float64
@@ -100,19 +109,20 @@ type counterBaseline struct {
 // sample-age checks, and API overlap precedence, and publishes gauges and
 // monotonic counter deltas into a snapshot.Writer.
 type Collector struct {
-	client        NativeMetricsFetcher
-	orgID         string
-	orgName       string
-	principal     string
-	partitionKey  snapshot.PartitionKey
-	interval      time.Duration
-	maxSampleAge  time.Duration
-	overlapPolicy OverlapPolicy
-	admitter      *telemetry.EntityAdmitter
-	catalogue     *telemetry.Catalogue
-	reader        snapshot.Reader
-	writer        snapshot.Writer
-	clock         func() time.Time
+	client          NativeMetricsFetcher
+	orgID           string
+	orgName         string
+	principal       string
+	partitionKey    snapshot.PartitionKey
+	interval        time.Duration
+	maxSampleAge    time.Duration
+	staleMultiplier int
+	overlapPolicy   OverlapPolicy
+	admitter        *telemetry.EntityAdmitter
+	catalogue       *telemetry.Catalogue
+	reader          snapshot.Reader
+	writer          snapshot.Writer
+	clock           func() time.Time
 
 	scrapeMu     sync.Mutex
 	mu           sync.Mutex
@@ -178,6 +188,11 @@ func NewCollector(cfg Config) (*Collector, error) {
 		maxSampleAge = DefaultMaxSampleAge
 	}
 
+	staleMultiplier := cfg.StaleMultiplier
+	if staleMultiplier <= 0 {
+		staleMultiplier = snapshot.DefaultStaleMultiplier
+	}
+
 	cat := cfg.Catalogue
 	if cat == nil {
 		var err error
@@ -215,20 +230,21 @@ func NewCollector(cfg Config) (*Collector, error) {
 	}
 
 	return &Collector{
-		client:        cfg.Client,
-		orgID:         orgID,
-		orgName:       orgName,
-		principal:     principal,
-		partitionKey:  partKey,
-		interval:      interval,
-		maxSampleAge:  maxSampleAge,
-		overlapPolicy: cfg.OverlapPolicy.Effective(),
-		admitter:      admitter,
-		catalogue:     cat,
-		reader:        reader,
-		writer:        cfg.Writer,
-		clock:         clk,
-		prevCounters:  make(map[string]counterBaseline),
+		client:          cfg.Client,
+		orgID:           orgID,
+		orgName:         orgName,
+		principal:       principal,
+		partitionKey:    partKey,
+		interval:        interval,
+		maxSampleAge:    maxSampleAge,
+		staleMultiplier: staleMultiplier,
+		overlapPolicy:   cfg.OverlapPolicy.Effective(),
+		admitter:        admitter,
+		catalogue:       cat,
+		reader:          reader,
+		writer:          cfg.Writer,
+		clock:           clk,
+		prevCounters:    make(map[string]counterBaseline),
 	}, nil
 }
 
@@ -282,7 +298,7 @@ func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time
 	}
 
 	staged := c.snapshotBaselines()
-	gauges, counterDeltas, suppressed, suppressedCounters, err := c.materialize(parsed, decision, staged)
+	mat, err := c.materialize(parsed, decision, staged, now)
 	if err != nil {
 		if c.writer != nil {
 			_ = c.writer.RecordFailure(c.partitionKey, snapshot.CoverageUnavailable, c.interval, now, err.Error())
@@ -290,16 +306,16 @@ func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time
 		return nil, err
 	}
 
-	coverage := classifyCoverage(parsed)
+	coverage := classifyScrapeCoverage(parsed, mat)
 	collectedAt := now
-	if parsed.Stats.HasExplicitTimestamps && !parsed.Stats.OldestSampleAt.IsZero() {
-		collectedAt = parsed.Stats.OldestSampleAt
+	if mat.hasRetainedGaugeTS && !mat.oldestRetainedGaugeAt.IsZero() {
+		collectedAt = mat.oldestRetainedGaugeAt
 	}
 
 	if c.writer != nil {
 		if err := c.writer.Publish(snapshot.PartitionUpdate{
 			Key:          c.partitionKey,
-			Observations: gauges,
+			Observations: mat.gauges,
 			Coverage:     coverage,
 			CollectedAt:  collectedAt,
 			Interval:     c.interval,
@@ -307,29 +323,42 @@ func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time
 		}); err != nil {
 			return nil, err
 		}
-		if len(counterDeltas) > 0 {
-			if err := c.writer.ApplyDeltas(counterDeltas...); err != nil {
+		if len(mat.counterDeltas) > 0 {
+			if err := c.writer.ApplyDeltas(mat.counterDeltas...); err != nil {
 				return nil, err
 			}
 		}
 		if remover, ok := c.writer.(counterRemover); ok {
-			for _, instName := range suppressedCounters {
+			for _, instName := range mat.suppressedCounters {
 				remover.RemoveCounters(c.orgID, instName)
+			}
+		}
+		if retainer, ok := c.writer.(counterRetainer); ok {
+			for _, instName := range mat.emittedWorkspaceCounters {
+				retainer.RetainCounters(c.orgID, instName, func(obs telemetry.Observation) bool {
+					if obs.Scope != telemetry.ScopeWorkspace {
+						return true
+					}
+					return mat.admission.IsAdmitted(obs.WorkspaceID)
+				})
 			}
 		}
 	}
 
 	c.commitBaselines(staged)
 
+	stats := parsed.Stats
+	stats.StaleSamplesDropped += mat.expiredGauges
+
 	return &ScrapeResult{
 		Partition:                     c.partitionKey,
 		CollectedAt:                   collectedAt,
 		Coverage:                      coverage,
 		Overlap:                       decision,
-		OverlappingFamiliesSuppressed: suppressed,
-		Gauges:                        gauges,
-		CounterDeltas:                 counterDeltas,
-		Stats:                         parsed.Stats,
+		OverlappingFamiliesSuppressed: mat.suppressed,
+		Gauges:                        mat.gauges,
+		CounterDeltas:                 mat.counterDeltas,
+		Stats:                         stats,
 	}, nil
 }
 
@@ -345,30 +374,43 @@ func (c *Collector) commitBaselines(staged map[string]counterBaseline) {
 	c.prevCounters = staged
 }
 
+type materializeResult struct {
+	gauges                   []telemetry.Observation
+	counterDeltas            []telemetry.Observation
+	suppressed               int
+	suppressedCounters       []string
+	emittedWorkspaceCounters []string
+	admission                telemetry.AdmissionResult
+	expiredGauges            int
+	hasRetainedGaugeTS       bool
+	oldestRetainedGaugeAt    time.Time
+}
+
 func (c *Collector) materialize(
 	parsed *ParseResult,
 	decision OverlapDecision,
 	staged map[string]counterBaseline,
-) (gauges []telemetry.Observation, counterDeltas []telemetry.Observation, suppressed int, suppressedCounters []string, err error) {
+	now time.Time,
+) (materializeResult, error) {
 	byFamily := make(map[string][]ParsedSample)
-	wsIDs := make([]string, 0)
 	for _, s := range parsed.Samples {
 		byFamily[s.Family.SourceName] = append(byFamily[s.Family.SourceName], s)
-		if s.Observation.WorkspaceID != "" {
-			wsIDs = append(wsIDs, s.Observation.WorkspaceID)
-		}
-	}
-
-	admission, err := c.admitter.Admit(c.orgID, wsIDs)
-	if err != nil {
-		return nil, nil, 0, nil, err
 	}
 
 	suppressedSet := make(map[string]struct{})
+	var suppressedCounters []string
+	var emittedWorkspaceCounters []string
 	for _, spec := range allowedFamilySpecs {
-		if spec.ExpectedType == dto.MetricType_COUNTER && !decision.ShouldEmit(spec) {
+		if spec.ExpectedType != dto.MetricType_COUNTER {
+			continue
+		}
+		if !decision.ShouldEmit(spec) {
 			suppressedCounters = append(suppressedCounters, spec.InstrumentName)
 			suppressedSet[spec.InstrumentName] = struct{}{}
+			continue
+		}
+		if isWorkspaceScopedCounter(spec.SourceName) {
+			emittedWorkspaceCounters = append(emittedWorkspaceCounters, spec.InstrumentName)
 		}
 	}
 	for k, st := range staged {
@@ -384,11 +426,18 @@ func (c *Collector) materialize(
 	}
 	slices.Sort(familyNames)
 
+	staleWindow := time.Duration(c.staleMultiplier) * c.interval
+	retainedByFamily := make(map[string][]ParsedSample, len(familyNames))
+	wsIDs := make([]string, 0)
+	var suppressed int
+	var expiredGauges int
+	var hasRetainedGaugeTS bool
+	var oldestRetainedGaugeAt time.Time
+
 	for _, famName := range familyNames {
 		samples := byFamily[famName]
 		spec := samples[0].Family
-		emit := decision.ShouldEmit(spec)
-		if !emit {
+		if !decision.ShouldEmit(spec) {
 			suppressed++
 			// Keep counter baselines current while suppressed so an eventual
 			// fallback to native metrics never double-counts prior totals.
@@ -400,18 +449,64 @@ func (c *Collector) materialize(
 			continue
 		}
 
+		if spec.ExpectedType == dto.MetricType_GAUGE {
+			kept := make([]ParsedSample, 0, len(samples))
+			for _, s := range samples {
+				if s.ExplicitTimestamp && staleWindow > 0 && now.Sub(s.Observation.ObservedAt) > staleWindow {
+					expiredGauges++
+					continue
+				}
+				kept = append(kept, s)
+				if s.ExplicitTimestamp {
+					if !hasRetainedGaugeTS || s.Observation.ObservedAt.Before(oldestRetainedGaugeAt) {
+						hasRetainedGaugeTS = true
+						oldestRetainedGaugeAt = s.Observation.ObservedAt
+					}
+				}
+				if s.Observation.WorkspaceID != "" {
+					wsIDs = append(wsIDs, s.Observation.WorkspaceID)
+				}
+			}
+			if len(kept) > 0 {
+				retainedByFamily[famName] = kept
+			}
+			continue
+		}
+
+		for _, s := range samples {
+			if s.Observation.WorkspaceID != "" {
+				wsIDs = append(wsIDs, s.Observation.WorkspaceID)
+			}
+		}
+		retainedByFamily[famName] = samples
+	}
+
+	admission, err := c.admitter.Admit(c.orgID, wsIDs)
+	if err != nil {
+		return materializeResult{}, err
+	}
+
+	var gauges []telemetry.Observation
+	var counterDeltas []telemetry.Observation
+
+	for _, famName := range familyNames {
+		samples, ok := retainedByFamily[famName]
+		if !ok || len(samples) == 0 {
+			continue
+		}
+		spec := samples[0].Family
 		switch spec.ExpectedType {
 		case dto.MetricType_GAUGE:
 			built, err := c.materializeGaugeFamily(spec, samples, admission)
 			if err != nil {
-				return nil, nil, 0, nil, err
+				return materializeResult{}, err
 			}
 			gauges = append(gauges, built...)
 
 		case dto.MetricType_COUNTER:
 			built, err := c.materializeCounterFamily(spec, samples, admission, staged)
 			if err != nil {
-				return nil, nil, 0, nil, err
+				return materializeResult{}, err
 			}
 			counterDeltas = append(counterDeltas, built...)
 		}
@@ -419,7 +514,22 @@ func (c *Collector) materialize(
 
 	slices.SortFunc(gauges, compareObservation)
 	slices.SortFunc(counterDeltas, compareObservation)
-	return gauges, counterDeltas, suppressed, suppressedCounters, nil
+	return materializeResult{
+		gauges:                   gauges,
+		counterDeltas:            counterDeltas,
+		suppressed:               suppressed,
+		suppressedCounters:       suppressedCounters,
+		emittedWorkspaceCounters: emittedWorkspaceCounters,
+		admission:                admission,
+		expiredGauges:            expiredGauges,
+		hasRetainedGaugeTS:       hasRetainedGaugeTS,
+		oldestRetainedGaugeAt:    oldestRetainedGaugeAt,
+	}, nil
+}
+
+func isWorkspaceScopedCounter(sourceName string) bool {
+	return sourceName == "terraform_vcs_ingress_request_total" ||
+		sourceName == "terraform_vcs_egress_request_total"
 }
 
 func (c *Collector) materializeGaugeFamily(
@@ -702,11 +812,12 @@ func attrKey(attrs []telemetry.Attribute) string {
 	return b.String()
 }
 
-func classifyCoverage(parsed *ParseResult) snapshot.Coverage {
-	if len(parsed.Samples) == 0 && parsed.Stats.StaleSamplesDropped > 0 {
+func classifyScrapeCoverage(parsed *ParseResult, mat materializeResult) snapshot.Coverage {
+	totalStale := parsed.Stats.StaleSamplesDropped + mat.expiredGauges
+	if len(mat.gauges) == 0 && len(mat.counterDeltas) == 0 && totalStale > 0 {
 		return snapshot.CoverageStale
 	}
-	if parsed.Stats.StaleSamplesDropped > 0 ||
+	if totalStale > 0 ||
 		parsed.Stats.InvalidSamplesDropped > 0 ||
 		parsed.Stats.CrossOrgSamplesDropped > 0 ||
 		parsed.Stats.TypeMismatchesDropped > 0 {
