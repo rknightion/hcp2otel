@@ -11,10 +11,16 @@ Release versions are managed from a single source of truth:
 
 ## Explicit release approval workflow
 
-Two separate workflows control release preparation and artifact publication:
+Release preparation and artifact publication use an intentional two-step approval flow so merging to `main` or creating a tag with `GITHUB_TOKEN` never publishes binaries, images, or charts unapproved:
 
-1. **Release preparation ([.github/workflows/release-please.yml](../.github/workflows/release-please.yml))** - self-contained workflow triggered only by `workflow_dispatch` with confirmation input `release-please` and gated by the GitHub `release` environment. Running it opens or updates the release pull request, or tags `vX.Y.Z` and creates the GitHub Release after a release pull request is approved and merged.
-2. **Artifact publication ([.github/workflows/release.yml](../.github/workflows/release.yml))** - triggered only by `workflow_dispatch` (with `release_tag` and confirmation input `release`) or `release: types: [published]`. Its `approve` job enforces the GitHub `release` environment before validating the Helm chart, building static binaries, and publishing the container image and OCI Helm chart. Both release workflows set `cancel-in-progress: false` on shared concurrency groups so releases serialise and never cancel mid-publish.
+1. **Prepare and cut the release ([.github/workflows/release-please.yml](../.github/workflows/release-please.yml))** - self-contained workflow triggered only by `workflow_dispatch` with confirmation input `release-please` and gated by the GitHub `release` environment. Run it to open or update the release pull request, merge that pull request once ready, and re-run `release-please.yml` to tag `vX.Y.Z` and create the GitHub Release.
+2. **Explicitly publish release artifacts ([.github/workflows/release.yml](../.github/workflows/release.yml))** - because GitHub Actions suppresses automatic `release: published` workflow triggers for releases created by `GITHUB_TOKEN`, cutting a release with `release-please.yml` prints the required dispatch command in its job summary rather than publishing automatically. Run `release.yml` via `workflow_dispatch` and approve the `release` environment gate:
+
+```sh
+gh workflow run release.yml -f release_tag="vX.Y.Z" -f confirm=release
+```
+
+`release.yml` also accepts `release: types: [published]` (for releases created or published manually in the GitHub UI) and still gates all builds and uploads behind its `approve` job (`environment: release`). Both release workflows set `cancel-in-progress: false` on shared concurrency groups so releases serialise and never cancel mid-publish.
 
 ## Release artifact inventory
 

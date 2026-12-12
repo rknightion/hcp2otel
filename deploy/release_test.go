@@ -184,6 +184,8 @@ func TestReleaseVersionConsistency(t *testing.T) {
 		"https://github.com/rknightion/.github/.github/workflows/container-publish.yml@" + ciPin,
 		"--certificate-github-workflow-repository",
 		"rknightion/hcp2otel",
+		"gh workflow run release.yml",
+		"GITHUB_TOKEN",
 	} {
 		if !strings.Contains(docText, needle) {
 			t.Errorf("docs/release.md missing verification/tooling reference %q", needle)
@@ -542,6 +544,9 @@ func TestReleaseWorkflowsSecurityAndGates(t *testing.T) {
 		if wf.relPath == ".github/workflows/release.yml" {
 			assertReleaseHelmValidatePinnedRevision(t, jobs)
 		}
+		if wf.relPath == ".github/workflows/release-please.yml" {
+			assertReleasePleasePublishHandoff(t, jobs)
+		}
 	}
 
 	if actionlintBin, err := exec.LookPath("actionlint"); err == nil {
@@ -564,6 +569,44 @@ func TestReleaseWorkflowsSecurityAndGates(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("zizmor failed: %v\n%s", err, string(out))
 		}
+	}
+}
+
+func assertReleasePleasePublishHandoff(t *testing.T, jobs map[string]any) {
+	t.Helper()
+	rp, ok := jobs["release-please"].(map[string]any)
+	if !ok {
+		t.Fatalf("release-please.yml missing release-please job")
+	}
+	steps, ok := rp["steps"].([]any)
+	if !ok {
+		t.Fatalf("release-please.yml missing steps")
+	}
+	var hasReleaseID, hasReleaseCreatedGuard, hasTagEnv, hasDispatchHint bool
+	for _, rawStep := range steps {
+		stepMap, ok := rawStep.(map[string]any)
+		if !ok {
+			continue
+		}
+		if uses, _ := stepMap["uses"].(string); strings.HasPrefix(uses, "googleapis/release-please-action@") {
+			if id, _ := stepMap["id"].(string); id == "release" {
+				hasReleaseID = true
+			}
+		}
+		if ifExpr, _ := stepMap["if"].(string); strings.Contains(ifExpr, "steps.release.outputs.release_created") {
+			hasReleaseCreatedGuard = true
+			envMap, _ := stepMap["env"].(map[string]any)
+			if tagVal, _ := envMap["TAG"].(string); strings.Contains(tagVal, "steps.release.outputs.tag_name") {
+				hasTagEnv = true
+			}
+			if runScript, _ := stepMap["run"].(string); strings.Contains(runScript, "gh workflow run release.yml") && strings.Contains(runScript, "GITHUB_STEP_SUMMARY") {
+				hasDispatchHint = true
+			}
+		}
+	}
+	if !hasReleaseID || !hasReleaseCreatedGuard || !hasTagEnv || !hasDispatchHint {
+		t.Errorf("release-please.yml must consume release outputs to print required release.yml dispatch summary (id=%v guard=%v tagEnv=%v hint=%v)",
+			hasReleaseID, hasReleaseCreatedGuard, hasTagEnv, hasDispatchHint)
 	}
 }
 
