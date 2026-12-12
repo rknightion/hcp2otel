@@ -508,7 +508,13 @@ type CheckpointConfig struct {
 
 // AdminConfig controls the private admin, liveness, readiness, and status listener.
 type AdminConfig struct {
-	Listen string `yaml:"listen,omitempty" json:"listen,omitempty" jsonschema_description:"Host:port for the private admin and health listener (default 127.0.0.1:8080)."`
+	Listen     string `yaml:"listen,omitempty" json:"listen,omitempty" jsonschema_description:"Host:port for the private admin and health listener (default 127.0.0.1:8080)."`
+	StatusPage *bool  `yaml:"status_page,omitempty" json:"status_page,omitempty" jsonschema_description:"Enable the read-only HTML admin status page on the admin listener (default true)."`
+}
+
+// StatusPageEnabled reports whether the read-only HTML admin status page is enabled.
+func (a AdminConfig) StatusPageEnabled() bool {
+	return a.StatusPage == nil || *a.StatusPage
 }
 
 // WebhookConfig controls the webhook ingress listener kept separate from admin/scrape listeners.
