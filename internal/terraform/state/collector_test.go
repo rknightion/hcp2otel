@@ -45,6 +45,15 @@ func (p *staticInventoryProvider) Set(orgName string, inv inventory.OrgInventory
 	p.snaps[orgName] = inv.Clone()
 }
 
+func (p *staticInventoryProvider) RefreshCollectedAt(orgName string, collectedAt time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if inv, ok := p.snaps[orgName]; ok {
+		inv.CollectedAt = collectedAt
+		p.snaps[orgName] = inv
+	}
+}
+
 func (p *staticInventoryProvider) Snapshot(orgName string) (inventory.OrgInventory, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -387,6 +396,7 @@ func TestReplayImportsDeletionsMissingCountsAndSerialResets(t *testing.T) {
 
 	// Tick 2: Import on ws-1 (20 -> 35, +15), deletion on ws-2 (15 -> 9, -6).
 	clk.Advance(30 * time.Minute)
+	invProvider.RefreshCollectedAt("example-org", clk.Now())
 	mu.Lock()
 	responses["ws-1"] = svSpec{
 		statusCode:       http.StatusOK,
@@ -443,6 +453,7 @@ func TestReplayImportsDeletionsMissingCountsAndSerialResets(t *testing.T) {
 	// Tick 3: Missing/null resource count on ws-1 (even though inventory still holds old 20!).
 	// Must omit ws-1 delta and NOT fabricate 0 (no false -35 deletion!).
 	clk.Advance(30 * time.Minute)
+	invProvider.RefreshCollectedAt("example-org", clk.Now())
 	mu.Lock()
 	responses["ws-1"] = svSpec{
 		statusCode:       http.StatusOK,
@@ -474,6 +485,7 @@ func TestReplayImportsDeletionsMissingCountsAndSerialResets(t *testing.T) {
 
 	// Tick 4: ws-1 recovers count=38 (+3 from 35), AND ws-2 experiences a serial reset (13 -> 1, count=4).
 	clk.Advance(30 * time.Minute)
+	invProvider.RefreshCollectedAt("example-org", clk.Now())
 	mu.Lock()
 	responses["ws-1"] = svSpec{
 		statusCode:       http.StatusOK,
@@ -532,6 +544,7 @@ func TestReplayImportsDeletionsMissingCountsAndSerialResets(t *testing.T) {
 
 	// Tick 5: Post-reset apply on ws-2 (serial 1 -> 2, count 4 -> 7, +3 added).
 	clk.Advance(30 * time.Minute)
+	invProvider.RefreshCollectedAt("example-org", clk.Now())
 	mu.Lock()
 	responses["ws-2"] = svSpec{
 		statusCode:       http.StatusOK,
@@ -876,6 +889,7 @@ func TestDenied403PartialAndFullAndTransientBaselinePreservation(t *testing.T) {
 	// 2. Transient 500 on ws-2 after ws-1 advances (10 -> 14) -> whole scan fails cleanly
 	//    WITHOUT committing ws-1's new baseline, so retry still detects +4!
 	clk.Advance(30 * time.Minute)
+	invProvider.RefreshCollectedAt("cov-org", clk.Now())
 	mu.Lock()
 	mode = "transient_on_ws2"
 	ws1Serial = 6
@@ -900,6 +914,7 @@ func TestDenied403PartialAndFullAndTransientBaselinePreservation(t *testing.T) {
 
 	// 4. All workspaces denied (403) -> CoverageDenied and classified ErrorDenied.
 	clk.Advance(30 * time.Minute)
+	invProvider.RefreshCollectedAt("cov-org", clk.Now())
 	mu.Lock()
 	mode = "all_denied"
 	mu.Unlock()
@@ -1379,5 +1394,167 @@ func TestAmbiguous404HiddenStateCoverage(t *testing.T) {
 	view3 := store.ReadAt(clk.Now())
 	if len(view3.Partitions) != 1 || view3.Partitions[0].Coverage != snapshot.CoverageHealthy {
 		t.Fatalf("expected CoverageHealthy after recovery + confirmed empty ws-2, got %+v", view3.Partitions)
+	}
+}
+
+func TestStaleAndZeroTimestampInventoryRejected(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	var upstreamHits atomic.Int64
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"id":   "sv-fresh-1",
+				"type": "state-versions",
+				"attributes": map[string]any{
+					"serial":             9,
+					"created-at":         start.Add(-2 * time.Minute).Format(time.RFC3339),
+					"size":               1024,
+					"status":             "finalized",
+					"billable-rum-count": 12,
+				},
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	admitter, err := telemetry.NewEntityAdmitter(100)
+	if err != nil {
+		t.Fatalf("NewEntityAdmitter: %v", err)
+	}
+	admission, err := admitter.Admit("org-stale-01", []string{"ws-1"})
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+
+	invProvider := newStaticInventoryProvider()
+	invProvider.Set("stale-org", inventory.OrgInventory{
+		OrganizationName: "stale-org",
+		OrganizationID:   "org-stale-01",
+		Host:             strings.TrimPrefix(apiSrv.URL, "http://"),
+		CollectedAt:      start,
+		Workspaces: map[string]inventory.WorkspaceRecord{
+			"ws-1": {ID: "ws-1", ProjectID: "prj-1", ResourceCount: intPtr(12)},
+		},
+		Admission: admission,
+	})
+
+	coll, err := state.NewCollector(state.Config{
+		Writer:    store,
+		Inventory: invProvider,
+		Catalogue: cat,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	orgCfg := config.OrganizationConfig{
+		Name:   "stale-org",
+		ID:     "org-stale-01",
+		APIURL: apiSrv.URL,
+	}
+	client := newTestClient(t, apiSrv.URL, orgCfg.EffectiveName(), clk)
+	ctx := context.Background()
+
+	// 1. Initial scan with fresh inventory succeeds and sets LastSuccessAt = start.
+	if _, err := coll.Collect(ctx, orgCfg, client); err != nil {
+		t.Fatalf("initial Collect: %v", err)
+	}
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("upstreamHits = %d, want 1", upstreamHits.Load())
+	}
+	view1 := store.ReadAt(clk.Now())
+	if len(view1.Partitions) != 1 || view1.Partitions[0].Coverage != snapshot.CoverageHealthy || !view1.Partitions[0].LastSuccessAt.Equal(start) {
+		t.Fatalf("expected healthy partition with LastSuccessAt=%v, got %+v", start, view1.Partitions)
+	}
+
+	// 2. Advance clock past DefaultInventoryMaxAge (15m) without refreshing inventory.
+	//    Must fail with CoverageUnavailable, NOT publish CoverageHealthy, NOT advance
+	//    LastSuccessAt, and perform 0 upstream state calls.
+	clk.Advance(state.DefaultInventoryMaxAge + time.Second)
+	if _, err := coll.Collect(ctx, orgCfg, client); err == nil {
+		t.Fatal("expected error when inventory snapshot is stale")
+	}
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("expected 0 upstream requests on stale inventory, total hits = %d", upstreamHits.Load())
+	}
+	view2 := store.ReadAt(clk.Now())
+	if len(view2.Partitions) != 1 {
+		t.Fatalf("expected 1 partition, got %d", len(view2.Partitions))
+	}
+	if view2.Partitions[0].Coverage != snapshot.CoverageUnavailable {
+		t.Fatalf("coverage = %q, want %q", view2.Partitions[0].Coverage, snapshot.CoverageUnavailable)
+	}
+	if !view2.Partitions[0].LastSuccessAt.Equal(start) {
+		t.Fatalf("LastSuccessAt advanced to %v, want preserved %v", view2.Partitions[0].LastSuccessAt, start)
+	}
+
+	// 3. Stale empty inventory on a fresh store must NOT publish CoverageHealthy or advance LastSuccessAt.
+	storeEmpty, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore(empty): %v", err)
+	}
+	emptyAdmission, err := admitter.Admit("org-empty-01", nil)
+	if err != nil {
+		t.Fatalf("Admit(empty): %v", err)
+	}
+	emptyProvider := newStaticInventoryProvider()
+	emptyProvider.Set("empty-org", inventory.OrgInventory{
+		OrganizationName: "empty-org",
+		OrganizationID:   "org-empty-01",
+		Host:             strings.TrimPrefix(apiSrv.URL, "http://"),
+		CollectedAt:      clk.Now().Add(-(state.DefaultInventoryMaxAge + time.Minute)),
+		Workspaces:       map[string]inventory.WorkspaceRecord{},
+		Admission:        emptyAdmission,
+	})
+	emptyColl, err := state.NewCollector(state.Config{
+		Writer:    storeEmpty,
+		Inventory: emptyProvider,
+		Catalogue: cat,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector(empty): %v", err)
+	}
+	if _, err := emptyColl.Collect(ctx, config.OrganizationConfig{
+		Name:   "empty-org",
+		ID:     "org-empty-01",
+		APIURL: apiSrv.URL,
+	}, newTestClient(t, apiSrv.URL, "empty-org", clk)); err == nil {
+		t.Fatal("expected error for stale empty inventory")
+	}
+	viewEmpty := storeEmpty.ReadAt(clk.Now())
+	if len(viewEmpty.Partitions) != 1 || viewEmpty.Partitions[0].Coverage == snapshot.CoverageHealthy || viewEmpty.Partitions[0].HasSuccess {
+		t.Fatalf("stale empty inventory must not publish healthy coverage or success: %+v", viewEmpty.Partitions)
+	}
+
+	// 4. Zero CollectedAt on inventory must also be rejected as unavailable.
+	emptyProvider.Set("empty-org", inventory.OrgInventory{
+		OrganizationName: "empty-org",
+		OrganizationID:   "org-empty-01",
+		Host:             strings.TrimPrefix(apiSrv.URL, "http://"),
+		CollectedAt:      time.Time{},
+		Workspaces:       map[string]inventory.WorkspaceRecord{},
+		Admission:        emptyAdmission,
+	})
+	if _, err := emptyColl.Collect(ctx, config.OrganizationConfig{
+		Name:   "empty-org",
+		ID:     "org-empty-01",
+		APIURL: apiSrv.URL,
+	}, newTestClient(t, apiSrv.URL, "empty-org", clk)); err == nil {
+		t.Fatal("expected error for zero CollectedAt inventory")
+	}
+	viewZero := storeEmpty.ReadAt(clk.Now())
+	if len(viewZero.Partitions) != 1 || viewZero.Partitions[0].Coverage != snapshot.CoverageUnavailable || viewZero.Partitions[0].HasSuccess {
+		t.Fatalf("zero-timestamp inventory must report CoverageUnavailable with HasSuccess=false: %+v", viewZero.Partitions)
 	}
 }

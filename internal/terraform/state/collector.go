@@ -49,11 +49,12 @@ type workspaceBaseline struct {
 // resource trends and serial resets across ticks, and publishes gauges and
 // cumulative trend counters to snapshot.Writer.
 type Collector struct {
-	writer    snapshot.Writer
-	inventory inventory.Provider
-	catalogue *telemetry.Catalogue
-	interval  time.Duration
-	clock     func() time.Time
+	writer          snapshot.Writer
+	inventory       inventory.Provider
+	catalogue       *telemetry.Catalogue
+	interval        time.Duration
+	inventoryMaxAge time.Duration
+	clock           func() time.Time
 
 	mu        sync.RWMutex
 	baselines map[string]map[string]workspaceBaseline
@@ -83,20 +84,25 @@ func NewCollector(cfg Config) (*Collector, error) {
 	if interval <= 0 {
 		interval = DefaultInterval
 	}
+	invMaxAge := cfg.InventoryMaxAge
+	if invMaxAge <= 0 {
+		invMaxAge = DefaultInventoryMaxAge
+	}
 	clk := cfg.Clock
 	if clk == nil {
 		clk = time.Now
 	}
 
 	return &Collector{
-		writer:    cfg.Writer,
-		inventory: cfg.Inventory,
-		catalogue: cat,
-		interval:  interval,
-		clock:     clk,
-		baselines: make(map[string]map[string]workspaceBaseline),
-		snapshots: make(map[string]OrgStateSnapshot),
-		aliases:   make(map[string]string),
+		writer:          cfg.Writer,
+		inventory:       cfg.Inventory,
+		catalogue:       cat,
+		interval:        interval,
+		inventoryMaxAge: invMaxAge,
+		clock:           clk,
+		baselines:       make(map[string]map[string]workspaceBaseline),
+		snapshots:       make(map[string]OrgStateSnapshot),
+		aliases:         make(map[string]string),
 	}, nil
 }
 
@@ -176,6 +182,11 @@ func (c *Collector) CollectAt(
 		OrganizationID: orgID,
 		Collector:      collectorName,
 		Scope:          telemetry.ScopeOrganization,
+	}
+
+	if err := c.validateInventoryFreshness(effectiveName, inv, collectedAt); err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return OrgStateSnapshot{}, err
 	}
 
 	wsIDs := make([]string, 0, len(inv.Workspaces))
@@ -792,6 +803,17 @@ func (c *Collector) buildCounterDeltas(
 	}
 
 	return deltas, nil
+}
+
+func (c *Collector) validateInventoryFreshness(effectiveName string, inv inventory.OrgInventory, collectedAt time.Time) error {
+	if inv.CollectedAt.IsZero() {
+		return fmt.Errorf("state: inventory snapshot for %q has zero CollectedAt", effectiveName)
+	}
+	age := collectedAt.Sub(inv.CollectedAt.UTC())
+	if age > c.inventoryMaxAge {
+		return fmt.Errorf("state: inventory snapshot for %q is stale (age %s > max %s)", effectiveName, age, c.inventoryMaxAge)
+	}
+	return nil
 }
 
 func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.OrgInventory, bool) {

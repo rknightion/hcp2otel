@@ -4,6 +4,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/rknightion/hcp2otel/internal/config"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
@@ -13,6 +14,10 @@ const (
 	// DefaultInterval is the default polling interval for state metadata and
 	// resource trend collection (DESIGN.md: 30m).
 	DefaultInterval = 30 * time.Minute
+
+	// DefaultInventoryMaxAge bounds how old an upstream inventory snapshot may
+	// be before state collection treats it as stale (3 x 5m inventory intervals).
+	DefaultInventoryMaxAge = snapshot.DefaultStaleMultiplier * config.DefaultInventoryInterval
 
 	// ManagedResourceBreakdownAvailable records that Explorer and safe
 	// state-version metadata do not expose per-resource breakdowns without
@@ -147,6 +152,9 @@ type Config struct {
 	// Interval is the target polling interval recorded on snapshot partitions
 	// (defaults to DefaultInterval = 30m).
 	Interval time.Duration
+	// InventoryMaxAge bounds how old an inventory.OrgInventory snapshot may be
+	// before it is rejected as stale (defaults to DefaultInventoryMaxAge = 15m).
+	InventoryMaxAge time.Duration
 	// Clock supplies current UTC time when Collect is called directly (defaults to time.Now).
 	Clock func() time.Time
 }
