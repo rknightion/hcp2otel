@@ -1,0 +1,238 @@
+package access
+
+import (
+	"maps"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/snapshot"
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+)
+
+// Extra OTLP metric names exported by ExtraInstruments() beyond the built-in
+// telemetry.MetricTokenCount instrument.
+const (
+	MetricTeamCount         = "hcp.terraform.team.count"
+	MetricMembershipCount   = "hcp.terraform.membership.count"
+	MetricGrantCount        = "hcp.terraform.grant.count"
+	MetricRevokedTokenCount = "hcp.terraform.token.revoked.count" //nolint:gosec // metric instrument name, not a credential
+)
+
+// Bounded dimension keys for access collector extra instruments.
+const (
+	AttrVisibility  = "visibility"
+	AttrTokenAccess = "token_access" //nolint:gosec // metric attribute key, not a credential
+	AttrMemberType  = "member_type"
+	AttrGrantType   = "grant_type"
+)
+
+// Bounded enumeration values for access collector extra instruments.
+var (
+	TeamVisibilities  = []string{"organization", "secret", telemetry.ValueUnknown}
+	TokenAccessStates = []string{"accessible", "denied", telemetry.ValueUnknown}
+	MemberTypes       = []string{"user", "service_account", telemetry.ValueUnknown}
+	GrantTypes        = []string{"organization_access", "token_management", telemetry.ValueUnknown}
+)
+
+// ExtraInstruments returns the validated team, membership, grant, and revoked
+// token instruments beyond telemetry.MetricTokenCount. Callers compose them via
+// telemetry.DefaultCatalogue().WithExtra(access.ExtraInstruments()...).
+func ExtraInstruments() []telemetry.Instrument {
+	orgOnly := []telemetry.Scope{telemetry.ScopeOrganization}
+	defs := []telemetry.Instrument{
+		{
+			Name:          MetricTeamCount,
+			Description:   "Number of visible HCP Terraform teams partitioned by visibility and token endpoint accessibility.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{team}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           AttrVisibility,
+					Description:   "Team visibility scope.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: TeamVisibilities,
+					Required:      true,
+				},
+				{
+					Key:           AttrTokenAccess,
+					Description:   "Whether the team's authentication tokens endpoint was accessible.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: TokenAccessStates,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      telemetry.DefaultOptIn,
+			Availability: "All HCP Terraform editions with team read access (scoped tokens see only visible teams).",
+			Sensitivity:  telemetry.SensitivityMedium,
+		},
+		{
+			Name:          MetricMembershipCount,
+			Description:   "Number of team memberships across visible HCP Terraform teams where membership counts are accessible.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{membership}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           AttrMemberType,
+					Description:   "Membership account category when reported separately.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: MemberTypes,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      telemetry.DefaultOptIn,
+			Availability: "All HCP Terraform editions with team read access (omitted when upstream membership counts are unavailable).",
+			Sensitivity:  telemetry.SensitivityMedium,
+		},
+		{
+			Name:          MetricGrantCount,
+			Description:   "Number of enabled organization-level access and token-management grants across visible teams.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{grant}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           AttrGrantType,
+					Description:   "Category of team access grant.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: GrantTypes,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      telemetry.DefaultOptIn,
+			Availability: "All HCP Terraform editions with team read access (omitted when grant attributes are unavailable).",
+			Sensitivity:  telemetry.SensitivityMedium,
+		},
+		{
+			Name:          MetricRevokedTokenCount,
+			Description:   "Number of revoked team authentication tokens separated from active expiry bands.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{token}",
+			AllowedScopes: orgOnly,
+			Collector:     "tokens",
+			Default:       telemetry.DefaultOptIn,
+			Availability:  "Organization token or explicit team token read grant.",
+			Sensitivity:   telemetry.SensitivityMedium,
+		},
+	}
+
+	out := make([]telemetry.Instrument, len(defs))
+	for i, inst := range defs {
+		out[i] = inst.Clone()
+	}
+	return out
+}
+
+// OrgAccessSummary is an immutable, privacy-safe summary of one organization's
+// access, membership, grant, and team token collection scan. It never contains
+// token values, token IDs, descriptions, team names, user IDs, usernames, or
+// email addresses.
+type OrgAccessSummary struct {
+	OrganizationName       string
+	OrganizationID         string
+	Host                   string
+	CollectedAt            time.Time
+	Coverage               snapshot.Coverage
+	TeamsDenied            bool
+	TokensDenied           bool
+	VisibleTeams           int
+	AccessibleTokenTeams   int
+	InaccessibleTokenTeams int
+	TeamsByVisibility      map[string]int
+	KnownMemberships       int
+	UnknownMembershipTeams int
+	MembershipsByType      map[string]int
+	GrantsByType           map[string]int
+	UnknownGrantTeams      int
+	ActiveTokensByBand     map[string]int
+	RevokedTokens          int
+}
+
+// Clone returns a deep copy of s so callers cannot mutate shared state.
+func (s OrgAccessSummary) Clone() OrgAccessSummary {
+	out := s
+	if s.TeamsByVisibility != nil {
+		out.TeamsByVisibility = maps.Clone(s.TeamsByVisibility)
+	}
+	if s.MembershipsByType != nil {
+		out.MembershipsByType = maps.Clone(s.MembershipsByType)
+	}
+	if s.GrantsByType != nil {
+		out.GrantsByType = maps.Clone(s.GrantsByType)
+	}
+	if s.ActiveTokensByBand != nil {
+		out.ActiveTokensByBand = maps.Clone(s.ActiveTokensByBand)
+	}
+	return out
+}
+
+// Config configures an access Collector.
+type Config struct {
+	// Writer receives published access/token gauge partitions and failure coverage.
+	Writer snapshot.Writer
+	// Catalogue validates emitted telemetry observations. When nil, it uses
+	// Writer's catalogue if Writer implements snapshot.Reader, otherwise
+	// telemetry.DefaultCatalogue().WithExtra(ExtraInstruments()...).
+	Catalogue *telemetry.Catalogue
+	// Inventory optionally supplies cached OrganizationID lookups from the
+	// inventory collector without extra upstream HTTP calls.
+	Inventory inventory.Provider
+	// Interval is the target polling interval recorded on snapshot partitions (defaults to 1h).
+	Interval time.Duration
+	// CapabilityRecheckInterval controls how long denied reads remain suspended (defaults to 1h).
+	CapabilityRecheckInterval time.Duration
+	// PageSize optionally sets page[size] (1..100) on paginated list queries.
+	// Zero lets the upstream server or fixture default apply.
+	PageSize int
+	// Clock supplies current UTC time when Collect is called directly (defaults to time.Now).
+	Clock func() time.Time
+}
+
+// JobOption customizes the scheduler.Job returned by Collector.Job.
+type JobOption func(*jobOptions)
+
+type jobOptions struct {
+	interval                  time.Duration
+	timeout                   time.Duration
+	maxJitter                 time.Duration
+	capabilityRecheckInterval time.Duration
+}
+
+// WithJobInterval overrides the polling interval for the access/tokens job.
+func WithJobInterval(d time.Duration) JobOption {
+	return func(o *jobOptions) {
+		if d > 0 {
+			o.interval = d
+		}
+	}
+}
+
+// WithJobTimeout configures a per-run timeout on the scheduled job.
+func WithJobTimeout(d time.Duration) JobOption {
+	return func(o *jobOptions) {
+		if d > 0 {
+			o.timeout = d
+		}
+	}
+}
+
+// WithJobMaxJitter overrides initial startup jitter on the scheduled job
+// (pass scheduler.NoJitter to start immediately).
+func WithJobMaxJitter(d time.Duration) JobOption {
+	return func(o *jobOptions) {
+		o.maxJitter = d
+	}
+}
+
+// WithJobCapabilityRecheckInterval overrides the denied-read suspension interval.
+func WithJobCapabilityRecheckInterval(d time.Duration) JobOption {
+	return func(o *jobOptions) {
+		if d > 0 {
+			o.capabilityRecheckInterval = d
+		}
+	}
+}
