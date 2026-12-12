@@ -559,7 +559,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		invCollector:        invCollector,
 		runsCollector:       runsCollector,
 		auditDeliverers:     auditDeliverers,
-		webhookHooks:        slices.Clone(so.webhookHooks),
+		webhookHooks:        resolveWebhookHooks(normCfg, so.webhookHooks),
 		otlpMetricsInterval: metricsInterval,
 		outboxDrainInterval: outboxInterval,
 		stateSaveInterval:   stateInterval,

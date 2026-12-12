@@ -1,0 +1,361 @@
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha512"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rknightion/hcp2otel/internal/app"
+	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/scheduler"
+	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
+	"github.com/rknightion/hcp2otel/internal/terraform/webhooks"
+)
+
+func signWebhookBody(secret string, body []byte) string {
+	mac := hmac.New(sha512.New, []byte(secret))
+	_, _ = mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func makeTestTLSConfigs(t *testing.T) (*tls.Config, *tls.Config) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "webhooks.example.invalid"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost"},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("X509KeyPair: %v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPEM)
+	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}},
+		&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
+}
+
+func reserveFreeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ephemeral: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func TestBuildCatalogue_IncludesWebhookInstruments(t *testing.T) {
+	cat, err := app.BuildCatalogue()
+	if err != nil {
+		t.Fatalf("BuildCatalogue: %v", err)
+	}
+	for _, inst := range webhooks.ExtraInstruments() {
+		if _, ok := cat.Lookup(inst.Name); !ok {
+			t.Errorf("BuildCatalogue missing webhook instrument %q", inst.Name)
+		}
+		if _, ok := cat.Prometheus(inst.Name); !ok {
+			t.Errorf("BuildCatalogue missing Prometheus translation for %q", inst.Name)
+		}
+	}
+}
+
+func TestService_WebhooksDisabledByDefault(t *testing.T) {
+	_, ts, err := fixture.StartTestServer(fixture.Options{
+		RequireAuth: true,
+		ValidTokens: []string{"CANARY_EXAMPLE_TOKEN_111"},
+	})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	unusedAddr := reserveFreeLoopbackAddr(t)
+	otlpEnabled := false
+	cfg := config.Config{
+		Terraform: config.TerraformConfig{
+			APIURL: ts.URL,
+			Organizations: []config.OrganizationConfig{
+				{
+					Name:   "example-org",
+					ID:     "org-ex-01",
+					APIURL: ts.URL,
+					Token:  config.NewSecret("CANARY_EXAMPLE_TOKEN_111"),
+				},
+			},
+		},
+		OTLP: config.OTLPConfig{Enabled: &otlpEnabled},
+		Prometheus: config.PrometheusConfig{
+			Enabled: true,
+			Listen:  config.DefaultPrometheusListen,
+			Path:    config.DefaultPrometheusPath,
+		},
+		Checkpoint: config.CheckpointConfig{Directory: t.TempDir()},
+		Admin:      config.AdminConfig{Listen: config.DefaultAdminListen},
+		Webhook:    config.WebhookConfig{Listen: unusedAddr},
+	}
+
+	svc, err := app.New(cfg,
+		app.WithAdminListen("127.0.0.1:0"),
+		app.WithPrometheusListen("127.0.0.1:0"),
+		app.WithSchedulerInitialJitter(scheduler.NoJitter),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("svc.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	// Webhook listener must NOT be bound when no organisation enables webhooks.
+	conn, dialErr := net.DialTimeout("tcp", unusedAddr, 200*time.Millisecond)
+	if dialErr == nil {
+		_ = conn.Close()
+		t.Fatalf("expected webhook listen address %q to remain unbound when webhooks are disabled", unusedAddr)
+	}
+}
+
+func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
+	_, ts, err := fixture.StartTestServer(fixture.Options{
+		RequireAuth: true,
+		ValidTokens: []string{"CANARY_EXAMPLE_TOKEN_111"},
+	})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	const webhookSecret = "CANARY_APP_WIRE_SECRET_333"
+	serverTLS, clientTLS := makeTestTLSConfigs(t)
+
+	otlpEnabled := false
+	invDisabled := false
+	assessDisabled := false
+	agentsDisabled := false
+	cfg := config.Config{
+		Terraform: config.TerraformConfig{
+			APIURL: ts.URL,
+			Organizations: []config.OrganizationConfig{
+				{
+					Name:   "example-org",
+					ID:     "org-ex-01",
+					APIURL: ts.URL,
+					Token:  config.NewSecret("CANARY_EXAMPLE_TOKEN_111"),
+					Collectors: config.OrganizationCollectorsConfig{
+						Inventory:   &invDisabled,
+						Assessments: &assessDisabled,
+						Agents:      &agentsDisabled,
+					},
+					Webhook: config.OrganizationWebhookConfig{
+						Enabled: true,
+						Path:    "/webhooks/terraform/example-org",
+						Secret:  config.NewSecret(webhookSecret),
+					},
+				},
+			},
+		},
+		OTLP: config.OTLPConfig{Enabled: &otlpEnabled},
+		Prometheus: config.PrometheusConfig{
+			Enabled: true,
+			Listen:  config.DefaultPrometheusListen,
+			Path:    config.DefaultPrometheusPath,
+		},
+		Scheduler: config.SchedulerConfig{
+			// Long polling interval so the initial run-ex-01 reconciliation
+			// is visibly driven by the signed HTTPS webhook hint.
+			RunsInterval: config.Duration(10 * time.Minute),
+		},
+		Checkpoint: config.CheckpointConfig{Directory: t.TempDir()},
+		Admin:      config.AdminConfig{Listen: config.DefaultAdminListen},
+		Webhook:    config.WebhookConfig{Listen: config.DefaultWebhookListen},
+	}
+
+	hook := app.NewWebhookHook(
+		webhooks.WithListen("127.0.0.1:0"),
+		webhooks.WithTLSConfig(serverTLS),
+	)
+	svc, err := app.New(cfg,
+		app.WithAdminListen("127.0.0.1:0"),
+		app.WithPrometheusListen("127.0.0.1:0"),
+		app.WithSchedulerInitialJitter(5*time.Minute),
+		app.WithWebhookHooks(hook),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("svc.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	if hook.Addr() == nil || hook.URL() == "" {
+		t.Fatal("expected webhook hook to bind an isolated HTTPS listener")
+	}
+	if hook.Addr().String() == svc.AdminAddr().String() || hook.Addr().String() == svc.PrometheusAddr().String() {
+		t.Fatalf("webhook listener %q must be isolated from admin %q and prometheus %q",
+			hook.Addr(), svc.AdminAddr(), svc.PrometheusAddr())
+	}
+
+	httpsClient := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: clientTLS},
+	}
+
+	// Verify admin/metrics routes are NOT exposed on the webhook listener.
+	for _, forbiddenPath := range []string{"/healthz", "/readyz", "/status", "/metrics"} {
+		resp, err := httpsClient.Get(hook.URL() + forbiddenPath)
+		if err != nil {
+			t.Fatalf("GET %s on webhook listener: %v", forbiddenPath, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Fatalf("webhook listener unexpectedly served %s with 200 OK", forbiddenPath)
+		}
+	}
+
+	// Verify webhook path is NOT exposed on admin or Prometheus listeners.
+	adminPost, err := http.Post(svc.AdminURL()+"/webhooks/terraform/example-org", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("POST webhook path on admin listener: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, adminPost.Body)
+	_ = adminPost.Body.Close()
+	if adminPost.StatusCode != http.StatusNotFound {
+		t.Fatalf("admin listener served webhook path with status %d, want 404", adminPost.StatusCode)
+	}
+
+	// Send real signed HTTPS verification request.
+	verifyBody, err := fixture.LoadWebhookFixture("verification")
+	if err != nil {
+		t.Fatalf("LoadWebhookFixture(verification): %v", err)
+	}
+	vReq, _ := http.NewRequest(http.MethodPost, hook.URL()+"/webhooks/terraform/example-org", bytes.NewReader(verifyBody))
+	vReq.Header.Set("Content-Type", "application/json")
+	vReq.Header.Set(webhooks.SignatureHeader, signWebhookBody(webhookSecret, verifyBody))
+	vResp, err := httpsClient.Do(vReq)
+	if err != nil {
+		t.Fatalf("POST verification: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, vResp.Body)
+	_ = vResp.Body.Close()
+	if vResp.StatusCode != http.StatusOK {
+		t.Fatalf("verification status = %d, want 200", vResp.StatusCode)
+	}
+
+	// Send real signed HTTPS run_applied notification -> triggers ReconcileRun and updates Prometheus /metrics!
+	runBody, err := fixture.LoadWebhookFixture("run_applied")
+	if err != nil {
+		t.Fatalf("LoadWebhookFixture(run_applied): %v", err)
+	}
+	rReq, _ := http.NewRequest(http.MethodPost, hook.URL()+"/webhooks/terraform/example-org", bytes.NewReader(runBody))
+	rReq.Header.Set("Content-Type", "application/json")
+	rReq.Header.Set(webhooks.SignatureHeader, signWebhookBody(webhookSecret, runBody))
+	rResp, err := httpsClient.Do(rReq)
+	if err != nil {
+		t.Fatalf("POST run_applied: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, rResp.Body)
+	_ = rResp.Body.Close()
+	if rResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("run_applied status = %d, want 202", rResp.StatusCode)
+	}
+
+	// Poll Prometheus /metrics until the webhook-triggered ReconcileRun publishes
+	// hcp_terraform_run_completed_total and hcp2otel_webhook_* counters.
+	waitUntil(t, 5*time.Second, "Prometheus exposes webhook and reconciled run metrics", func() bool {
+		st, body := httpGetBytes(t, svc.PrometheusURL())
+		if st != http.StatusOK {
+			return false
+		}
+		text := string(body)
+		return strings.Contains(text, "hcp2otel_webhook_delivery_count_total") &&
+			strings.Contains(text, "hcp2otel_webhook_reconcile_count_total") &&
+			strings.Contains(text, `hcp_terraform_run_completed_total`) &&
+			strings.Contains(text, `outcome="applied"`)
+	})
+
+	// Confirm secret never leaks onto Prometheus metrics or admin /status.
+	_, promBody := httpGetBytes(t, svc.PrometheusURL())
+	_, statusBody := httpGetBytes(t, svc.AdminURL()+"/status")
+	if strings.Contains(string(promBody), webhookSecret) || strings.Contains(string(statusBody), webhookSecret) {
+		t.Fatal("webhook secret leaked into Prometheus metrics or admin status")
+	}
+
+	// Also prove automatic attachment when app.New(cfg) is called with NO explicit WithWebhookHooks!
+	autoAddr := reserveFreeLoopbackAddr(t)
+	autoCfg := cfg
+	autoCfg.Checkpoint = config.CheckpointConfig{Directory: t.TempDir()}
+	autoCfg.Webhook = config.WebhookConfig{Listen: autoAddr}
+
+	autoSvc, err := app.New(autoCfg,
+		app.WithAdminListen("127.0.0.1:0"),
+		app.WithPrometheusListen("127.0.0.1:0"),
+		app.WithSchedulerInitialJitter(5*time.Minute),
+	)
+	if err != nil {
+		t.Fatalf("app.New(auto): %v", err)
+	}
+	if err := autoSvc.Start(context.Background()); err != nil {
+		t.Fatalf("autoSvc.Start: %v", err)
+	}
+
+	autoReq, _ := http.NewRequest(http.MethodPost, "http://"+autoAddr+"/webhooks/terraform/example-org", bytes.NewReader(verifyBody))
+	autoReq.Header.Set("Content-Type", "application/json")
+	autoReq.Header.Set(webhooks.SignatureHeader, signWebhookBody(webhookSecret, verifyBody))
+	autoResp, err := http.DefaultClient.Do(autoReq)
+	if err != nil {
+		t.Fatalf("POST auto-wired webhook listener: %v", err)
+	}
+	_, _ = io.ReadAll(autoResp.Body)
+	_ = autoResp.Body.Close()
+	if autoResp.StatusCode != http.StatusOK {
+		t.Fatalf("auto-wired verification status = %d, want 200", autoResp.StatusCode)
+	}
+
+	if err := autoSvc.Shutdown(context.Background()); err != nil {
+		t.Fatalf("autoSvc.Shutdown: %v", err)
+	}
+	if err := svc.Shutdown(context.Background()); err != nil {
+		t.Fatalf("svc.Shutdown: %v", err)
+	}
+}
