@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
+	"math"
 	"time"
 )
 
@@ -90,7 +91,7 @@ func decodeEnvelope(raw []byte, dst any) error {
 		return fmt.Errorf("%w: record checksum mismatch (got 0x%08x, want 0x%08x)", ErrCorrupt, gotCRC, wantCRC)
 	}
 	if err := json.Unmarshal(payload, dst); err != nil {
-		return fmt.Errorf("%w: invalid record payload: %v", ErrCorrupt, err)
+		return fmt.Errorf("%w: invalid record payload: %w", ErrCorrupt, err)
 	}
 	return nil
 }
@@ -108,7 +109,10 @@ func encodeStreamKey(k StreamKey) []byte {
 	buf = append(buf, 'v', '1')
 	var lenBuf [4]byte
 	for _, p := range parts {
-		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(p)))
+		if len(p) > math.MaxUint32 {
+			panic("checkpoint: stream key component exceeds uint32 length")
+		}
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(p))) //nolint:gosec // bounds checked above
 		buf = append(buf, lenBuf[:]...)
 		buf = append(buf, p...)
 	}
@@ -134,7 +138,9 @@ func decodeSeqKey(k []byte) (uint64, error) {
 // big-endian byte comparison preserves chronological order across negative and
 // positive timestamps.
 func encodeOrderedUnixNano(ns int64) uint64 {
-	return uint64(ns) ^ (1 << 63)
+	// Flip the sign bit on the two's-complement bit pattern so unsigned byte
+	// order matches signed chronological order.
+	return uint64(ns) ^ (1 << 63) //nolint:gosec // intentional bit-pattern reinterpretation
 }
 
 // encodeDedupIndexKey builds the ordered index key [orderedUnixNano:8][eventID].
@@ -151,6 +157,6 @@ func decodeDedupIndexKey(k []byte) (int64, string, error) {
 		return 0, "", fmt.Errorf("%w: truncated dedup index key (%d bytes)", ErrCorrupt, len(k))
 	}
 	ordered := binary.BigEndian.Uint64(k[:8])
-	ns := int64(ordered ^ (1 << 63))
+	ns := int64(ordered ^ (1 << 63)) //nolint:gosec // inverse of encodeOrderedUnixNano bit-pattern encoding
 	return ns, string(k[8:]), nil
 }

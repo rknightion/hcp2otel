@@ -362,7 +362,7 @@ func verifyTx(tx *bbolt.Tx) error {
 		checkErrs = append(checkErrs, chkErr)
 	}
 	if len(checkErrs) > 0 {
-		return fmt.Errorf("%w: bbolt consistency check failed: %v", ErrCorrupt, errors.Join(checkErrs...))
+		return fmt.Errorf("%w: bbolt consistency check failed: %w", ErrCorrupt, errors.Join(checkErrs...))
 	}
 
 	mb := tx.Bucket(bucketMeta)
@@ -441,7 +441,7 @@ func verifyStreamBucket(encodedKey []byte, sb *bbolt.Bucket) (int64, error) {
 		return 0, fmt.Errorf("stream metadata: %w", err)
 	}
 	if err := meta.Key.Validate(); err != nil {
-		return 0, fmt.Errorf("%w: invalid stored stream key: %v", ErrCorrupt, err)
+		return 0, fmt.Errorf("%w: invalid stored stream key: %w", ErrCorrupt, err)
 	}
 	if !bytes.Equal(encodedKey, encodeStreamKey(meta.Key)) {
 		return 0, fmt.Errorf("%w: stream bucket key does not match metadata key %s", ErrCorrupt, meta.Key)
