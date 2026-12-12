@@ -636,6 +636,7 @@
           "cost",
           "audit",
           "native_metrics",
+          "state",
           "unknown"
         ]
       }
@@ -685,6 +686,7 @@
           "cost",
           "audit",
           "native_metrics",
+          "state",
           "unknown"
         ]
       }
@@ -734,6 +736,7 @@
           "cost",
           "audit",
           "native_metrics",
+          "state",
           "unknown"
         ]
       },

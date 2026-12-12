@@ -1409,3 +1409,100 @@ func TestConcurrentReadersDuringReplacementExpiryAndWorkspaceDeletion(t *testing
 		t.Fatalf("final histogram = %+v, want count %d", finalView.Histograms, iterations)
 	}
 }
+
+func TestRemoveCountersScopesByOrgAndInstrument(t *testing.T) {
+	store, err := snapshot.NewStore()
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	c1 := telemetry.NewCounter(telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-1", 3,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_apply"},
+	)
+	c2 := telemetry.NewCounter(telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-2", 5,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_apply"},
+	)
+	c3 := telemetry.NewCounter(telemetry.MetricRequestCount, telemetry.ScopeOrganization, "org-1", 7,
+		telemetry.Attribute{Key: telemetry.AttrRouteTemplate, Value: "organizations_runs"},
+		telemetry.Attribute{Key: telemetry.AttrStatusClass, Value: "2xx"},
+	)
+	if err := store.ApplyDeltas(c1, c2, c3); err != nil {
+		t.Fatalf("ApplyDeltas: %v", err)
+	}
+
+	genBefore := store.Read().Generation
+	removed := store.RemoveCounters("org-1", telemetry.MetricRunCompleted)
+	if removed != 1 {
+		t.Fatalf("RemoveCounters = %d, want 1", removed)
+	}
+	if again := store.RemoveCounters("org-1", telemetry.MetricRunCompleted); again != 0 {
+		t.Fatalf("second RemoveCounters = %d, want 0", again)
+	}
+
+	view := store.Read()
+	if view.Generation <= genBefore {
+		t.Fatalf("expected generation increment after RemoveCounters, before=%d after=%d", genBefore, view.Generation)
+	}
+	if len(view.Counters) != 2 {
+		t.Fatalf("remaining counters = %d, want 2 (%+v)", len(view.Counters), view.Counters)
+	}
+	for _, cp := range view.Counters {
+		if cp.Observation.OrganizationID == "org-1" && cp.Observation.Instrument == telemetry.MetricRunCompleted {
+			t.Fatalf("removed counter still present in ReadView: %+v", cp.Observation)
+		}
+	}
+}
+
+func TestRetainCountersPrunesEvictedWorkspacesWhileKeepingRollups(t *testing.T) {
+	store, err := snapshot.NewStore()
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	orgObs := telemetry.NewCounter(telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-1", 10,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_apply"},
+	)
+	projObs := telemetry.NewCounter(telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-1", 10,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_apply"},
+	)
+	projObs.Scope = telemetry.ScopeProject
+	projObs.ProjectID = "prj-1"
+
+	wsAObs := projObs.Clone()
+	wsAObs.Scope = telemetry.ScopeWorkspace
+	wsAObs.WorkspaceID = "ws-a"
+	wsAObs.Value = 4
+
+	wsBObs := projObs.Clone()
+	wsBObs.Scope = telemetry.ScopeWorkspace
+	wsBObs.WorkspaceID = "ws-b"
+	wsBObs.Value = 6
+
+	if err := store.ApplyDeltas(orgObs, projObs, wsAObs, wsBObs); err != nil {
+		t.Fatalf("ApplyDeltas: %v", err)
+	}
+
+	removed := store.RetainCounters("org-1", telemetry.MetricRunCompleted, func(obs telemetry.Observation) bool {
+		if obs.Scope != telemetry.ScopeWorkspace {
+			return true
+		}
+		return obs.WorkspaceID == "ws-b"
+	})
+	if removed != 1 {
+		t.Fatalf("RetainCounters removed = %d, want 1", removed)
+	}
+
+	view := store.Read()
+	if len(view.Counters) != 3 {
+		t.Fatalf("counters = %d, want 3 (org, proj, ws-b)", len(view.Counters))
+	}
+	for _, cp := range view.Counters {
+		if cp.Observation.WorkspaceID == "ws-a" {
+			t.Fatalf("evicted workspace counter ws-a still present")
+		}
+	}
+}

@@ -117,6 +117,7 @@ var (
 		"cost",
 		"audit",
 		"native_metrics",
+		"state",
 		ValueUnknown,
 	}
 
