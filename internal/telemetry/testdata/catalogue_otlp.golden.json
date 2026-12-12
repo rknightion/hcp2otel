@@ -637,6 +637,11 @@
           "audit",
           "native_metrics",
           "state",
+          "stacks",
+          "registry",
+          "governance",
+          "rundetail",
+          "webhooks",
           "unknown"
         ]
       }
@@ -687,6 +692,11 @@
           "audit",
           "native_metrics",
           "state",
+          "stacks",
+          "registry",
+          "governance",
+          "rundetail",
+          "webhooks",
           "unknown"
         ]
       }
@@ -737,6 +747,11 @@
           "audit",
           "native_metrics",
           "state",
+          "stacks",
+          "registry",
+          "governance",
+          "rundetail",
+          "webhooks",
           "unknown"
         ]
       },

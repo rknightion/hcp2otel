@@ -118,6 +118,11 @@ var (
 		"audit",
 		"native_metrics",
 		"state",
+		"stacks",
+		"registry",
+		"governance",
+		"rundetail",
+		"webhooks",
 		ValueUnknown,
 	}
 
