@@ -257,6 +257,31 @@ func TestFixtureIntegrationAndInventoryOrgResolution(t *testing.T) {
 		assertGauge(t, rvSbx.Gauges, telemetry.MetricTokenCount, "org-sandbox-02", 0,
 			telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: band})
 	}
+
+	// Inject 403 on example-org /team-tokens on fixture server -> CoveragePartial on fresh store, no token zeros.
+	srv.AddFault(fixture.FaultRule{
+		Route: "/api/v2/organizations/example-org/team-tokens",
+		Kind:  fixture.FaultForbidden,
+	})
+	_, storePartial := newExtendedStore(t, clk)
+	collPartial, err := access.NewCollector(access.Config{Writer: storePartial, Catalogue: cat, Inventory: invColl, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("access.NewCollector(partial): %v", err)
+	}
+	partialSummary, err := collPartial.Collect(ctx, orgExample, clientExample)
+	if err != nil {
+		t.Fatalf("access.Collect(fixture team-tokens 403): %v", err)
+	}
+	if !partialSummary.TokensDenied || partialSummary.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("expected TokensDenied + CoveragePartial, got %+v", partialSummary)
+	}
+	rvFixPartial := storePartial.ReadAt(start)
+	assertCollectionStatus(t, rvFixPartial.Gauges, "org-example-01", "tokens", snapshot.CoveragePartial, 1)
+	for _, g := range rvFixPartial.Gauges {
+		if g.Instrument == telemetry.MetricTokenCount || g.Instrument == access.MetricRevokedTokenCount {
+			t.Fatalf("fabricated token metric when fixture /team-tokens returned 403: %+v", g)
+		}
+	}
 }
 
 func TestExactUTCBoundariesAndRevokedSeparation(t *testing.T) {
@@ -279,33 +304,33 @@ func TestExactUTCBoundariesAndRevokedSeparation(t *testing.T) {
 	// Token page 1 and page 2 share a duplicate ID (ttok-dup) to verify page-churn deduplication.
 	sevenDays := now.Add(7 * 24 * time.Hour)
 	thirtyDays := now.Add(30 * 24 * time.Hour)
-	srv.teamTokens["team-a"] = [][]syntheticToken{
+	srv.orgTokenPages = [][]syntheticToken{
 		{
-			{ID: "ttok-expired-1ns", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(-time.Nanosecond).Format(time.RFC3339Nano))},
-			{ID: "ttok-expired-exact", HasExpiredAt: true, ExpiredAt: strPtr(now.Format(time.RFC3339Nano))},
-			{ID: "ttok-0-7d-1ns", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(time.Nanosecond).Format(time.RFC3339Nano))},
-			{ID: "ttok-0-7d-exact", HasExpiredAt: true, ExpiredAt: strPtr(sevenDays.Format(time.RFC3339Nano))},
-			{ID: "ttok-7-30d-1ns", HasExpiredAt: true, ExpiredAt: strPtr(sevenDays.Add(time.Nanosecond).Format(time.RFC3339Nano))},
-			{ID: "ttok-7-30d-exact", HasExpiredAt: true, ExpiredAt: strPtr(thirtyDays.Format(time.RFC3339Nano))},
-			{ID: "ttok-dup", HasExpiredAt: true, ExpiredAt: strPtr(thirtyDays.Add(time.Nanosecond).Format(time.RFC3339Nano))},
+			{ID: "ttok-expired-1ns", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(-time.Nanosecond).Format(time.RFC3339Nano))},
+			{ID: "ttok-expired-exact", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(now.Format(time.RFC3339Nano))},
+			{ID: "ttok-0-7d-1ns", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(time.Nanosecond).Format(time.RFC3339Nano))},
+			{ID: "ttok-0-7d-exact", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(sevenDays.Format(time.RFC3339Nano))},
+			{ID: "ttok-7-30d-1ns", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(sevenDays.Add(time.Nanosecond).Format(time.RFC3339Nano))},
+			{ID: "ttok-7-30d-exact", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(thirtyDays.Format(time.RFC3339Nano))},
+			{ID: "ttok-dup", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(thirtyDays.Add(time.Nanosecond).Format(time.RFC3339Nano))},
 		},
 		{
 			// Duplicate from page 1 must not be double-counted.
-			{ID: "ttok-dup", HasExpiredAt: true, ExpiredAt: strPtr(thirtyDays.Add(time.Nanosecond).Format(time.RFC3339Nano))},
+			{ID: "ttok-dup", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(thirtyDays.Add(time.Nanosecond).Format(time.RFC3339Nano))},
 			// Old created-at but future expired-at: proves expiry is NEVER inferred from age.
-			{ID: "ttok-old-created-later", CreatedAt: "2020-01-01T00:00:00Z", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(90 * 24 * time.Hour).Format(time.RFC3339))},
+			{ID: "ttok-old-created-later", TeamID: "team-a", CreatedAt: "2020-01-01T00:00:00Z", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(90 * 24 * time.Hour).Format(time.RFC3339))},
 			// Explicit null -> none.
-			{ID: "ttok-none", HasExpiredAt: true, ExpiredAt: nil},
+			{ID: "ttok-none", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: nil},
 			// Missing field -> unknown.
-			{ID: "ttok-missing", HasExpiredAt: false},
+			{ID: "ttok-missing", TeamID: "team-a", HasExpiredAt: false},
 			// Malformed date -> unknown.
-			{ID: "ttok-malformed", HasExpiredAt: true, ExpiredAt: strPtr("not-a-timestamp")},
+			{ID: "ttok-malformed", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr("not-a-timestamp")},
 			// Empty date -> unknown.
-			{ID: "ttok-empty", HasExpiredAt: true, ExpiredAt: strPtr("")},
+			{ID: "ttok-empty", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr("")},
 			// Revoked via boolean (even with 0-7d expiry) -> excluded from active bands!
-			{ID: "ttok-revoked-bool", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(24 * time.Hour).Format(time.RFC3339)), Revoked: boolPtr(true)},
+			{ID: "ttok-revoked-bool", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(24 * time.Hour).Format(time.RFC3339)), Revoked: boolPtr(true)},
 			// Revoked via revoked-at (even with null expiry) -> excluded from active bands!
-			{ID: "ttok-revoked-at", HasExpiredAt: true, ExpiredAt: nil, RevokedAt: strPtr("2026-12-11T00:00:00Z")},
+			{ID: "ttok-revoked-at", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: nil, RevokedAt: strPtr("2026-12-11T00:00:00Z")},
 		},
 	}
 
@@ -366,12 +391,12 @@ func TestInaccessibleTeamsPartialAndAllDeniedCoverage(t *testing.T) {
 	srv := newSyntheticAccessServer()
 	srv.teams = []syntheticTeam{
 		{ID: "team-open", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)},
-		{ID: "team-denied", Visibility: "secret", UsersCount: intPtr(3), AllowMemberTokenManagement: boolPtr(false)},
+		{ID: "team-secret", Visibility: "secret", UsersCount: intPtr(3), AllowMemberTokenManagement: boolPtr(false)},
 	}
-	srv.teamTokens["team-open"] = [][]syntheticToken{
-		{{ID: "ttok-1", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(48 * time.Hour).Format(time.RFC3339))}},
+	srv.orgTokenPages = [][]syntheticToken{
+		{{ID: "ttok-1", TeamID: "team-open", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(48 * time.Hour).Format(time.RFC3339))}},
 	}
-	srv.teamStatus["team-denied"] = http.StatusForbidden
+	srv.teamTokensStatus = http.StatusForbidden
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -385,45 +410,73 @@ func TestInaccessibleTeamsPartialAndAllDeniedCoverage(t *testing.T) {
 	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
 	ctx := context.Background()
 
-	// 1. One accessible team + one 403 team -> CoveragePartial.
+	// 1. /teams accessible + /team-tokens 403 -> CoveragePartial, team/membership/grant emitted, NO fabricated token zeros!
 	summary, err := coll.Collect(ctx, org, client)
 	if err != nil {
-		t.Fatalf("Collect(partial): %v", err)
+		t.Fatalf("Collect(team-tokens 403): %v", err)
 	}
-	if summary.Coverage != snapshot.CoveragePartial || summary.AccessibleTokenTeams != 1 || summary.InaccessibleTokenTeams != 1 {
+	if summary.Coverage != snapshot.CoveragePartial || !summary.TokensDenied || summary.AccessibleTokenTeams != 0 || summary.InaccessibleTokenTeams != 2 {
 		t.Fatalf("unexpected partial summary: %+v", summary)
 	}
 	rvPartial := store.ReadAt(now)
 	assertCollectionStatus(t, rvPartial.Gauges, "org-synth-1", "tokens", snapshot.CoveragePartial, 1)
-	assertGauge(t, rvPartial.Gauges, telemetry.MetricTokenCount, "org-synth-1", 1,
-		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "0-7d"})
 	assertGauge(t, rvPartial.Gauges, access.MetricTeamCount, "org-synth-1", 1,
 		telemetry.Attribute{Key: access.AttrVisibility, Value: "organization"},
-		telemetry.Attribute{Key: access.AttrTokenAccess, Value: "accessible"})
+		telemetry.Attribute{Key: access.AttrTokenAccess, Value: "denied"})
 	assertGauge(t, rvPartial.Gauges, access.MetricTeamCount, "org-synth-1", 1,
 		telemetry.Attribute{Key: access.AttrVisibility, Value: "secret"},
 		telemetry.Attribute{Key: access.AttrTokenAccess, Value: "denied"})
+	for _, g := range rvPartial.Gauges {
+		if g.Instrument == telemetry.MetricTokenCount || g.Instrument == access.MetricRevokedTokenCount {
+			t.Fatalf("fabricated token metric when /team-tokens denied: %+v", g)
+		}
+	}
 
-	// 2. 404 on team-denied must also be treated as hidden/denied -> CoveragePartial.
-	srv.setTeamStatus("team-denied", http.StatusNotFound)
+	// 2. 404 on /team-tokens must also be treated as hidden/denied -> CoveragePartial.
+	srv.setTeamTokensStatus(http.StatusNotFound)
 	t2 := now.Add(time.Hour)
 	clk.Set(t2)
 	summary404, err := coll.Collect(ctx, org, client)
-	if err != nil || summary404.Coverage != snapshot.CoveragePartial {
-		t.Fatalf("expected CoveragePartial on 404 team tokens, got summary=%+v err=%v", summary404, err)
+	if err != nil || summary404.Coverage != snapshot.CoveragePartial || !summary404.TokensDenied {
+		t.Fatalf("expected CoveragePartial on 404 team-tokens, got summary=%+v err=%v", summary404, err)
 	}
 
-	// 3. All teams return 403 -> CoverageDenied and NO fabricated zero token metrics!
+	// 3. /teams 403 + /team-tokens 200 -> CoveragePartial, token counts emitted, NO fabricated team/membership/grant zeros!
+	_, storeTeamsDenied := newExtendedStore(t, clk)
+	collTeamsDenied, err := access.NewCollector(access.Config{Writer: storeTeamsDenied, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector(teams denied): %v", err)
+	}
+	srv.setTeamsListStatus(http.StatusForbidden)
+	srv.setTeamTokensStatus(http.StatusOK)
+	summaryTD, err := collTeamsDenied.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("Collect(teams 403, team-tokens 200): %v", err)
+	}
+	if !summaryTD.TeamsDenied || summaryTD.TokensDenied || summaryTD.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("unexpected teams-denied summary: %+v", summaryTD)
+	}
+	rvTD := storeTeamsDenied.ReadAt(t2)
+	assertCollectionStatus(t, rvTD.Gauges, "org-synth-1", "tokens", snapshot.CoveragePartial, 1)
+	assertGauge(t, rvTD.Gauges, telemetry.MetricTokenCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "0-7d"})
+	for _, g := range rvTD.Gauges {
+		if g.Instrument == access.MetricTeamCount || g.Instrument == access.MetricMembershipCount || g.Instrument == access.MetricGrantCount {
+			t.Fatalf("fabricated team/membership/grant metric when /teams denied: %+v", g)
+		}
+	}
+
+	// 4. Both /teams and /team-tokens return 403 -> CoverageDenied and NO fabricated zeros!
 	_, storeDenied := newExtendedStore(t, clk)
 	collDenied, err := access.NewCollector(access.Config{Writer: storeDenied, Clock: clk.Now})
 	if err != nil {
 		t.Fatalf("NewCollector(all denied): %v", err)
 	}
-	srv.setTeamStatus("team-open", http.StatusForbidden)
-	srv.setTeamStatus("team-denied", http.StatusForbidden)
+	srv.setTeamsListStatus(http.StatusForbidden)
+	srv.setTeamTokensStatus(http.StatusForbidden)
 	_, err = collDenied.Collect(ctx, org, client)
 	if err == nil || !transport.IsDeniedOrHidden(err) {
-		t.Fatalf("expected denied error when all team token reads fail, got %v", err)
+		t.Fatalf("expected denied error when both endpoints denied, got %v", err)
 	}
 	rvDenied := storeDenied.ReadAt(t2)
 	if len(rvDenied.Partitions) != 1 || rvDenied.Partitions[0].Coverage != snapshot.CoverageDenied {
@@ -431,20 +484,27 @@ func TestInaccessibleTeamsPartialAndAllDeniedCoverage(t *testing.T) {
 	}
 	assertCollectionStatus(t, rvDenied.Gauges, "org-synth-1", "tokens", snapshot.CoverageDenied, 1)
 	for _, g := range rvDenied.Gauges {
-		if g.Instrument == telemetry.MetricTokenCount || g.Instrument == access.MetricRevokedTokenCount {
-			t.Fatalf("fabricated token metric when all teams denied: %+v", g)
+		if g.Instrument == telemetry.MetricTokenCount || g.Instrument == access.MetricRevokedTokenCount || g.Instrument == access.MetricTeamCount {
+			t.Fatalf("fabricated metric when all endpoints denied: %+v", g)
 		}
 	}
 
-	// 4. 503 transient failure on an existing partition preserves prior generation and surfaces CoverageUnavailable.
-	srv.setTeamStatus("team-open", http.StatusServiceUnavailable)
+	// 5. Healthy tick followed by 503 transient failure on /team-tokens preserves prior generation and surfaces CoverageUnavailable.
+	srv.setTeamsListStatus(http.StatusOK)
+	srv.setTeamTokensStatus(http.StatusOK)
 	t3 := t2.Add(time.Hour)
 	clk.Set(t3)
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("Collect(healthy): %v", err)
+	}
+	srv.setTeamTokensStatus(http.StatusServiceUnavailable)
+	t4 := t3.Add(time.Hour)
+	clk.Set(t4)
 	_, err = coll.Collect(ctx, org, client)
 	if err == nil || !transport.IsTransient(err) {
 		t.Fatalf("expected transient error on 503, got %v", err)
 	}
-	rvUnavail := store.ReadAt(t3)
+	rvUnavail := store.ReadAt(t4)
 	assertCollectionStatus(t, rvUnavail.Gauges, "org-synth-1", "tokens", snapshot.CoverageUnavailable, 1)
 	assertGauge(t, rvUnavail.Gauges, telemetry.MetricTokenCount, "org-synth-1", 1,
 		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "0-7d"})
@@ -456,6 +516,7 @@ func TestSchedulerJobClassStandardSuspensionAndRecovery(t *testing.T) {
 
 	srv := newSyntheticAccessServer()
 	srv.teamsListStatus = http.StatusForbidden
+	srv.teamTokensStatus = http.StatusForbidden
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -514,13 +575,14 @@ func TestSchedulerJobClassStandardSuspensionAndRecovery(t *testing.T) {
 	rvDenied := store.ReadAt(clk.Now())
 	assertCollectionStatus(t, rvDenied.Gauges, "org-synth-1", "tokens", snapshot.CoverageDenied, 1)
 
-	// Restore teams visibility and advance past 1h recheck.
+	// Restore visibility and advance past 1h recheck.
 	srv.setTeamsListStatus(http.StatusOK)
+	srv.setTeamTokensStatus(http.StatusOK)
 	srv.setTeams([]syntheticTeam{
 		{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)},
 	})
-	srv.setTeamTokens("team-a", [][]syntheticToken{
-		{{ID: "ttok-recovered", HasExpiredAt: true, ExpiredAt: nil}},
+	srv.setOrgTokenPages([][]syntheticToken{
+		{{ID: "ttok-recovered", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: nil}},
 	})
 
 	clk.Advance(1 * time.Hour)
@@ -557,8 +619,7 @@ func TestFilteredMembershipAndGrantPartialVisibility(t *testing.T) {
 			HasOrgAccess: false,
 		},
 	}
-	srv.teamTokens["team-visible"] = [][]syntheticToken{{}}
-	srv.teamTokens["team-filtered"] = [][]syntheticToken{{}}
+	srv.orgTokenPages = [][]syntheticToken{{}}
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -597,7 +658,6 @@ func TestFilteredMembershipAndGrantPartialVisibility(t *testing.T) {
 	srv.setTeams([]syntheticTeam{
 		{ID: "team-opaque", Visibility: "organization", UsersCount: nil, HasOrgAccess: false},
 	})
-	srv.setTeamTokens("team-opaque", [][]syntheticToken{{}})
 	t2 := now.Add(time.Hour)
 	clk.Set(t2)
 	if _, err := coll.Collect(context.Background(), org, client); err != nil {
@@ -610,9 +670,27 @@ func TestFilteredMembershipAndGrantPartialVisibility(t *testing.T) {
 		}
 	}
 
-	// Empty org (0 teams) publishes explicit zeros and CoverageHealthy.
+	// Token referencing a hidden team not returned in /teams -> CoveragePartial.
+	srv.setTeams([]syntheticTeam{
+		{ID: "team-visible", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)},
+	})
+	srv.setOrgTokenPages([][]syntheticToken{
+		{{ID: "ttok-hidden-team", TeamID: "team-hidden-01", HasExpiredAt: true, ExpiredAt: nil}},
+	})
+	tHidden := t2.Add(time.Hour)
+	clk.Set(tHidden)
+	hiddenTeamSummary, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect(hidden team ref): %v", err)
+	}
+	if hiddenTeamSummary.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("expected CoveragePartial when token references team missing from /teams, got %+v", hiddenTeamSummary)
+	}
+
+	// Empty org (0 teams, 0 tokens) publishes explicit zeros and CoverageHealthy.
 	srv.setTeams(nil)
-	t3 := t2.Add(time.Hour)
+	srv.setOrgTokenPages(nil)
+	t3 := tHidden.Add(time.Hour)
 	clk.Set(t3)
 	emptySummary, err := coll.Collect(context.Background(), org, client)
 	if err != nil {
@@ -679,10 +757,11 @@ func TestCanarySecretsAndIdentitiesExcludedFromOutputsAndErrors(t *testing.T) {
 			AllowMemberTokenManagement: boolPtr(false),
 		},
 	}
-	srv.teamTokens[canaryTeamID] = [][]syntheticToken{
+	srv.orgTokenPages = [][]syntheticToken{
 		{
 			{
 				ID:           canaryTokenID,
+				TeamID:       canaryTeamID,
 				Description:  canaryTokenDesc,
 				TokenValue:   canaryTokenValue,
 				HasExpiredAt: true,
@@ -695,7 +774,7 @@ func TestCanarySecretsAndIdentitiesExcludedFromOutputsAndErrors(t *testing.T) {
 			},
 		},
 	}
-	srv.teamStatus["team-canary-denied"] = http.StatusForbidden
+	srv.teamTokensStatus = http.StatusOK
 	srv.errorDetail = fmt.Sprintf("team %s (%s) denied for %s token %s", canaryTeamName, canaryTeamID, canaryEmail, canaryTokenValue)
 
 	ts := httptest.NewServer(srv)
@@ -711,7 +790,7 @@ func TestCanarySecretsAndIdentitiesExcludedFromOutputsAndErrors(t *testing.T) {
 
 	summary, err := coll.Collect(context.Background(), org, client)
 	if err != nil {
-		t.Fatalf("Collect(partial with canaries): %v", err)
+		t.Fatalf("Collect(with canaries): %v", err)
 	}
 
 	assertNoCanaries(t, fmt.Sprintf("%+v", summary), canaries)
@@ -741,12 +820,13 @@ func TestCanarySecretsAndIdentitiesExcludedFromOutputsAndErrors(t *testing.T) {
 	}
 
 	// Verify 403 error string & PartitionStatus.LastError strip upstream canary detail!
-	srv.setTeamStatus(canaryTeamID, http.StatusForbidden)
+	srv.setTeamsListStatus(http.StatusForbidden)
+	srv.setTeamTokensStatus(http.StatusForbidden)
 	t2 := now.Add(time.Hour)
 	clk.Set(t2)
 	_, err = coll.Collect(context.Background(), org, client)
 	if err == nil {
-		t.Fatal("expected error when all teams denied")
+		t.Fatal("expected error when both endpoints denied")
 	}
 	assertNoCanaries(t, err.Error(), canaries)
 	rvErr := store.ReadAt(t2)
@@ -844,6 +924,7 @@ type syntheticTeam struct {
 
 type syntheticToken struct {
 	ID              string
+	TeamID          string
 	Description     string
 	TokenValue      string
 	CreatedAt       string
@@ -856,20 +937,19 @@ type syntheticToken struct {
 }
 
 type syntheticAccessServer struct {
-	mu              sync.RWMutex
-	teamsListStatus int
-	teams           []syntheticTeam
-	teamTokens      map[string][][]syntheticToken
-	teamStatus      map[string]int
-	errorDetail     string
+	mu               sync.RWMutex
+	teamsListStatus  int
+	teamTokensStatus int
+	teams            []syntheticTeam
+	orgTokenPages    [][]syntheticToken
+	errorDetail      string
 }
 
 func newSyntheticAccessServer() *syntheticAccessServer {
 	return &syntheticAccessServer{
-		teamsListStatus: http.StatusOK,
-		teamTokens:      make(map[string][][]syntheticToken),
-		teamStatus:      make(map[string]int),
-		errorDetail:     "Access denied by test server",
+		teamsListStatus:  http.StatusOK,
+		teamTokensStatus: http.StatusOK,
+		errorDetail:      "Access denied by test server",
 	}
 }
 
@@ -879,10 +959,10 @@ func (s *syntheticAccessServer) setTeamsListStatus(code int) {
 	s.teamsListStatus = code
 }
 
-func (s *syntheticAccessServer) setTeamStatus(teamID string, code int) {
+func (s *syntheticAccessServer) setTeamTokensStatus(code int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.teamStatus[teamID] = code
+	s.teamTokensStatus = code
 }
 
 func (s *syntheticAccessServer) setTeams(teams []syntheticTeam) {
@@ -891,10 +971,10 @@ func (s *syntheticAccessServer) setTeams(teams []syntheticTeam) {
 	s.teams = slices.Clone(teams)
 }
 
-func (s *syntheticAccessServer) setTeamTokens(teamID string, pages [][]syntheticToken) {
+func (s *syntheticAccessServer) setOrgTokenPages(pages [][]syntheticToken) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.teamTokens[teamID] = pages
+	s.orgTokenPages = pages
 }
 
 func (s *syntheticAccessServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -949,16 +1029,15 @@ func (s *syntheticAccessServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if strings.HasPrefix(r.URL.Path, "/api/v2/teams/") && strings.HasSuffix(r.URL.Path, "/authentication-tokens") {
-		teamID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/teams/"), "/authentication-tokens")
-		if code, ok := s.teamStatus[teamID]; ok && code != http.StatusOK {
-			w.WriteHeader(code)
+	if r.URL.Path == "/api/v2/organizations/synth-org/team-tokens" {
+		if s.teamTokensStatus != http.StatusOK {
+			w.WriteHeader(s.teamTokensStatus)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"errors": []map[string]any{{"status": fmt.Sprintf("%d", code), "title": "Error", "detail": s.errorDetail}},
+				"errors": []map[string]any{{"status": fmt.Sprintf("%d", s.teamTokensStatus), "title": "Error", "detail": s.errorDetail}},
 			})
 			return
 		}
-		pages := s.teamTokens[teamID]
+		pages := s.orgTokenPages
 		if len(pages) == 0 {
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
 			return
@@ -1006,12 +1085,19 @@ func (s *syntheticAccessServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 				"type":       "authentication-tokens",
 				"attributes": attrs,
 			}
-			if tok.CreatedByID != "" {
-				item["relationships"] = map[string]any{
-					"created-by": map[string]any{
-						"data": map[string]any{"id": tok.CreatedByID, "type": "users"},
-					},
+			rels := map[string]any{}
+			if tok.TeamID != "" {
+				rels["team"] = map[string]any{
+					"data": map[string]any{"id": tok.TeamID, "type": "teams"},
 				}
+			}
+			if tok.CreatedByID != "" {
+				rels["created-by"] = map[string]any{
+					"data": map[string]any{"id": tok.CreatedByID, "type": "users"},
+				}
+			}
+			if len(rels) > 0 {
+				item["relationships"] = rels
 			}
 			items = append(items, item)
 		}

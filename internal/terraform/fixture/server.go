@@ -527,17 +527,6 @@ func (s *Server) buildRoutes() []routeDef {
 			},
 		},
 		{
-			template: "/api/v2/teams/{team_id}/authentication-tokens",
-			methods:  readMethods,
-			handle: func(w http.ResponseWriter, r *http.Request, p map[string]string, shaping []FaultRule) int {
-				if _, ok := s.dataset.findByID(s.dataset.teams, p["team_id"]); !ok {
-					return notFoundResource(w, "team", p["team_id"])
-				}
-				items := s.dataset.filterByRel(s.dataset.teamTokens, "team", p["team_id"])
-				return s.serveList(w, r, items, true, shaping)
-			},
-		},
-		{
 			template: "/api/v2/organizations/{organization_name}/team-tokens",
 			methods:  readMethods,
 			handle: func(w http.ResponseWriter, r *http.Request, p map[string]string, shaping []FaultRule) int {

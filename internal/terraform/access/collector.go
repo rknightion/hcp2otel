@@ -210,7 +210,14 @@ func (c *Collector) CollectAt(
 		Scope:          telemetry.ScopeOrganization,
 	}
 
-	teams, err := c.fetchTeams(ctx, org.Name, client)
+	teams, teamsDenied, err := c.fetchTeams(ctx, org.Name, client)
+	if err != nil {
+		safeErr := sanitizeUpstreamError(err)
+		c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+		return OrgAccessSummary{}, safeErr
+	}
+
+	tokens, tokensDenied, err := c.fetchOrgTeamTokens(ctx, org.Name, client)
 	if err != nil {
 		safeErr := sanitizeUpstreamError(err)
 		c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
@@ -222,11 +229,27 @@ func (c *Collector) CollectAt(
 		OrganizationID:     orgID,
 		Host:               host,
 		CollectedAt:        collectedAt,
+		TeamsDenied:        teamsDenied,
+		TokensDenied:       tokensDenied,
 		VisibleTeams:       len(teams),
 		TeamsByVisibility:  make(map[string]int),
 		MembershipsByType:  make(map[string]int),
 		GrantsByType:       make(map[string]int),
 		ActiveTokensByBand: newBandCounter(),
+	}
+
+	if teamsDenied && tokensDenied {
+		summary.Coverage = snapshot.CoverageDenied
+		deniedErr := &transport.Error{
+			Class:         transport.ClassDenied,
+			AuthScope:     transport.AuthScopeAPI,
+			RouteTemplate: "team_tokens",
+			PathTemplate:  "/api/v2/organizations/{organization_name}/team-tokens",
+			StatusCode:    http.StatusForbidden,
+			Message:       "teams and team authentication token reads denied or hidden",
+		}
+		c.recordFailure(ctx, partKey, interval, collectedAt, deniedErr)
+		return summary.Clone(), deniedErr
 	}
 
 	type teamKey struct {
@@ -238,65 +261,66 @@ func (c *Collector) CollectAt(
 		hasOrgAccessGrants     bool
 		hasTokenMgmtGrants     bool
 		partialGrantVisibility bool
-		seenTokenIDs           = make(map[string]struct{})
-		lastDeniedErr          error
+		partialTeamVisibility  bool
+		visibleTeamIDs         = make(map[string]struct{}, len(teams))
 	)
 
-	for _, tm := range teams {
-		summary.TeamsByVisibility[tm.visibility]++
-		if tm.hasMembershipCount {
-			summary.KnownMemberships += tm.membershipTotal
-			if tm.hasMemberBreakdown {
-				summary.MembershipsByType["user"] += tm.nonServiceUsers
-				summary.MembershipsByType["service_account"] += tm.serviceUsers
-			} else {
-				summary.MembershipsByType[telemetry.ValueUnknown] += tm.membershipTotal
-			}
+	if !teamsDenied {
+		tokenAccessState := "accessible"
+		if tokensDenied {
+			tokenAccessState = "denied"
+			summary.InaccessibleTokenTeams = len(teams)
 		} else {
-			summary.UnknownMembershipTeams++
+			summary.AccessibleTokenTeams = len(teams)
 		}
 
-		if tm.hasOrgAccess {
-			hasOrgAccessGrants = true
-			summary.GrantsByType["organization_access"] += tm.orgAccessGrants
-		}
-		if tm.hasTokenMgmt {
-			hasTokenMgmtGrants = true
-			if tm.tokenMgmtAllowed {
-				summary.GrantsByType["token_management"]++
+		for _, tm := range teams {
+			visibleTeamIDs[tm.id] = struct{}{}
+			summary.TeamsByVisibility[tm.visibility]++
+			teamCounts[teamKey{visibility: tm.visibility, tokenAccess: tokenAccessState}]++
+
+			if tm.hasMembershipCount {
+				summary.KnownMemberships += tm.membershipTotal
+				if tm.hasMemberBreakdown {
+					summary.MembershipsByType["user"] += tm.nonServiceUsers
+					summary.MembershipsByType["service_account"] += tm.serviceUsers
+				} else {
+					summary.MembershipsByType[telemetry.ValueUnknown] += tm.membershipTotal
+				}
+			} else {
+				summary.UnknownMembershipTeams++
+			}
+
+			if tm.hasOrgAccess {
+				hasOrgAccessGrants = true
+				summary.GrantsByType["organization_access"] += tm.orgAccessGrants
+			}
+			if tm.hasTokenMgmt {
+				hasTokenMgmtGrants = true
+				if tm.tokenMgmtAllowed {
+					summary.GrantsByType["token_management"]++
+				}
+			}
+			if !tm.hasOrgAccess && !tm.hasTokenMgmt {
+				summary.UnknownGrantTeams++
 			}
 		}
-		if !tm.hasOrgAccess && !tm.hasTokenMgmt {
-			summary.UnknownGrantTeams++
-		}
 
-		tokens, denied, tokErr := c.fetchTeamTokens(ctx, tm.id, client)
-		if tokErr != nil {
-			safeErr := sanitizeUpstreamError(tokErr)
-			c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
-			return OrgAccessSummary{}, safeErr
-		}
-		if denied {
-			summary.InaccessibleTokenTeams++
-			lastDeniedErr = &transport.Error{
-				Class:         transport.ClassDenied,
-				AuthScope:     transport.AuthScopeAPI,
-				RouteTemplate: "team_tokens",
-				PathTemplate:  "/api/v2/teams/{team_id}/authentication-tokens",
-				StatusCode:    http.StatusForbidden,
-				Message:       "team authentication tokens denied or hidden",
+		for _, tm := range teams {
+			if (hasOrgAccessGrants && !tm.hasOrgAccess) || (hasTokenMgmtGrants && !tm.hasTokenMgmt) {
+				partialGrantVisibility = true
+				break
 			}
-			teamCounts[teamKey{visibility: tm.visibility, tokenAccess: "denied"}]++
-			continue
 		}
+	}
 
-		summary.AccessibleTokenTeams++
-		teamCounts[teamKey{visibility: tm.visibility, tokenAccess: "accessible"}]++
+	if !tokensDenied {
 		for _, tok := range tokens {
-			if _, dup := seenTokenIDs[tok.id]; dup {
-				continue
+			if !teamsDenied && tok.teamID != "" {
+				if _, ok := visibleTeamIDs[tok.teamID]; !ok {
+					partialTeamVisibility = true
+				}
 			}
-			seenTokenIDs[tok.id] = struct{}{}
 			if tok.revoked {
 				summary.RevokedTokens++
 				continue
@@ -306,69 +330,50 @@ func (c *Collector) CollectAt(
 		}
 	}
 
-	// All visible teams denied access to their token lists: publish CoverageDenied
-	// without fabricating zero counts for denied teams.
-	if len(teams) > 0 && summary.AccessibleTokenTeams == 0 && summary.InaccessibleTokenTeams == len(teams) {
-		summary.Coverage = snapshot.CoverageDenied
-		if lastDeniedErr == nil {
-			lastDeniedErr = &transport.Error{
-				Class:         transport.ClassDenied,
-				AuthScope:     transport.AuthScopeAPI,
-				RouteTemplate: "team_tokens",
-				PathTemplate:  "/api/v2/teams/{team_id}/authentication-tokens",
-				StatusCode:    http.StatusForbidden,
-				Message:       "all team authentication token reads denied or hidden",
-			}
-		}
-		c.recordFailure(ctx, partKey, interval, collectedAt, lastDeniedErr)
-		return summary.Clone(), lastDeniedErr
-	}
-
-	for _, tm := range teams {
-		if (hasOrgAccessGrants && !tm.hasOrgAccess) || (hasTokenMgmtGrants && !tm.hasTokenMgmt) {
-			partialGrantVisibility = true
-			break
-		}
-	}
-
 	coverage := snapshot.CoverageHealthy
-	if summary.InaccessibleTokenTeams > 0 || summary.UnknownMembershipTeams > 0 || summary.UnknownGrantTeams > 0 || partialGrantVisibility {
+	if teamsDenied || tokensDenied || summary.UnknownMembershipTeams > 0 || summary.UnknownGrantTeams > 0 || partialGrantVisibility || partialTeamVisibility {
 		coverage = snapshot.CoveragePartial
 	}
 	summary.Coverage = coverage
 
 	observations := make([]telemetry.Observation, 0, len(telemetry.TokenExpiryBands)+len(teamCounts)+8)
 
-	// Emit token expiry bands only when teams are empty or at least one team's
-	// token list was accessible (never fabricate zeros when all are denied).
-	for _, band := range telemetry.TokenExpiryBands {
-		observations = append(observations, telemetry.NewGauge(
-			telemetry.MetricTokenCount,
-			telemetry.ScopeOrganization,
-			orgID,
-			float64(summary.ActiveTokensByBand[band]),
-			telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: band},
-		).WithObservedAt(collectedAt))
+	// Emit token expiry bands only when /team-tokens was accessible (never
+	// fabricate zero token counts when token reads were denied).
+	if !tokensDenied {
+		for _, band := range telemetry.TokenExpiryBands {
+			observations = append(observations, telemetry.NewGauge(
+				telemetry.MetricTokenCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				float64(summary.ActiveTokensByBand[band]),
+				telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: band},
+			).WithObservedAt(collectedAt))
+		}
+
+		if c.hasRevokedMetric {
+			observations = append(observations, telemetry.NewGauge(
+				MetricRevokedTokenCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				float64(summary.RevokedTokens),
+			).WithObservedAt(collectedAt))
+		}
 	}
 
-	if c.hasRevokedMetric {
-		observations = append(observations, telemetry.NewGauge(
-			MetricRevokedTokenCount,
-			telemetry.ScopeOrganization,
-			orgID,
-			float64(summary.RevokedTokens),
-		).WithObservedAt(collectedAt))
-	}
-
-	if c.hasTeamMetric {
+	if !teamsDenied && c.hasTeamMetric {
 		if len(teams) == 0 {
+			tokenAccessVal := telemetry.ValueUnknown
+			if tokensDenied {
+				tokenAccessVal = "denied"
+			}
 			observations = append(observations, telemetry.NewGauge(
 				MetricTeamCount,
 				telemetry.ScopeOrganization,
 				orgID,
 				0,
 				telemetry.Attribute{Key: AttrVisibility, Value: telemetry.ValueUnknown},
-				telemetry.Attribute{Key: AttrTokenAccess, Value: telemetry.ValueUnknown},
+				telemetry.Attribute{Key: AttrTokenAccess, Value: tokenAccessVal},
 			).WithObservedAt(collectedAt))
 		} else {
 			keys := make([]teamKey, 0, len(teamCounts))
@@ -394,7 +399,7 @@ func (c *Collector) CollectAt(
 		}
 	}
 
-	if c.hasMemberMetric {
+	if !teamsDenied && c.hasMemberMetric {
 		if len(teams) == 0 {
 			observations = append(observations, telemetry.NewGauge(
 				MetricMembershipCount,
@@ -428,7 +433,7 @@ func (c *Collector) CollectAt(
 		}
 	}
 
-	if c.hasGrantMetric {
+	if !teamsDenied && c.hasGrantMetric {
 		if len(teams) == 0 {
 			observations = append(observations, telemetry.NewGauge(
 				MetricGrantCount,
@@ -659,10 +664,10 @@ func (c *Collector) fetchTeams(
 	ctx context.Context,
 	orgName string,
 	client *transport.Client,
-) ([]teamRecord, error) {
+) ([]teamRecord, bool, error) {
 	escapedOrg, err := transport.EscapePathSegment(orgName)
 	if err != nil {
-		return nil, &transport.Error{
+		return nil, false, &transport.Error{
 			Class:   transport.ClassMalformed,
 			Message: "invalid organization name",
 		}
@@ -729,13 +734,20 @@ func (c *Collector) fetchTeams(
 		opts...,
 	)
 	if err != nil {
-		return nil, err
+		if transport.IsDeniedOrHidden(err) {
+			var te *transport.Error
+			if errors.As(err, &te) && te.StatusCode == http.StatusUnauthorized {
+				return nil, false, err
+			}
+			return nil, true, nil
+		}
+		return nil, false, err
 	}
 
 	slices.SortFunc(teams, func(a, b teamRecord) int {
 		return strings.Compare(a.id, b.id)
 	})
-	return teams, nil
+	return teams, false, nil
 }
 
 func normalizeVisibility(raw string) string {
@@ -792,31 +804,38 @@ func (o *optionalTimestamp) UnmarshalJSON(data []byte) error {
 
 type tokenRecord struct {
 	id        string
+	teamID    string
 	revoked   bool
 	expiredAt optionalTimestamp
 }
 
-func (c *Collector) fetchTeamTokens(
+func (c *Collector) fetchOrgTeamTokens(
 	ctx context.Context,
-	teamID string,
+	orgName string,
 	client *transport.Client,
 ) ([]tokenRecord, bool, error) {
-	escapedTeamID, err := transport.EscapePathSegment(teamID)
+	escapedOrg, err := transport.EscapePathSegment(orgName)
 	if err != nil {
 		return nil, false, &transport.Error{
 			Class:   transport.ClassMalformed,
-			Message: "invalid team identifier",
+			Message: "invalid organization name",
 		}
 	}
 
 	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	seen := make(map[string]struct{})
 	var tokens []tokenRecord
 
 	err = client.IterateJSONAPI(
 		ctx,
-		"/api/v2/teams/"+escapedTeamID+"/authentication-tokens",
+		"/api/v2/organizations/"+escapedOrg+"/team-tokens",
 		func(page *transport.JSONAPIPage) error {
 			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+
 				var attrs teamTokenAttributes
 				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
 					return &transport.Error{
@@ -829,9 +848,11 @@ func (c *Collector) fetchTeamTokens(
 				if !revoked && attrs.RevokedAt != nil && strings.TrimSpace(*attrs.RevokedAt) != "" {
 					revoked = true
 				}
+				teamID, _ := item.RelationshipID("team")
 
 				tokens = append(tokens, tokenRecord{
 					id:        item.ID,
+					teamID:    teamID,
 					revoked:   revoked,
 					expiredAt: attrs.ExpiredAt,
 				})

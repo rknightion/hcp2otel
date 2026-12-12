@@ -11,18 +11,17 @@
 // bearer token:
 //
 //   - Organization owner or organization token: sees all teams (including secret
-//     teams), team membership headcounts, organization-access grants, and
-//     authentication tokens across all teams.
+//     teams), team membership headcounts, organization-access grants, and all
+//     team authentication tokens via GET /api/v2/organizations/{organization_name}/team-tokens.
 //   - Scoped user or team token: sees organization-visible teams and secret teams
-//     to which the principal belongs. Per-team token reads
-//     (GET /api/v2/teams/{team_id}/authentication-tokens) succeed only for teams
-//     where the credential holds token access; denied or hidden teams (403/404)
-//     publish CoveragePartial and never fabricate zero tokens for those teams.
-//   - Read-only token without token access: may still see team metadata and
-//     membership counts while all per-team token endpoints return 403/404,
-//     publishing CoverageDenied without fabricating token counts. When the teams
-//     list itself returns 403/404, the partition records CoverageDenied and
-//     suspends until the next capability recheck.
+//     to which the principal belongs, and only the team tokens permitted by the
+//     credential's access grants. If /organizations/{organization_name}/teams or
+//     /organizations/{organization_name}/team-tokens returns 403/404 while the
+//     other remains accessible, the collector publishes CoveragePartial and never
+//     fabricates zero counts for the denied surface.
+//   - Read-only or unprivileged token denied on both endpoints: records
+//     CoverageDenied without fabricating counts and suspends until the next
+//     capability recheck.
 //   - Non-team credentials: user personal tokens, agent pool tokens, and
 //     organization tokens are outside this collector's scope.
 //

@@ -137,6 +137,8 @@ type OrgAccessSummary struct {
 	Host                   string
 	CollectedAt            time.Time
 	Coverage               snapshot.Coverage
+	TeamsDenied            bool
+	TokensDenied           bool
 	VisibleTeams           int
 	AccessibleTokenTeams   int
 	InaccessibleTokenTeams int
