@@ -2,6 +2,7 @@ package otlp
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -23,9 +24,10 @@ var (
 	reURLQuery   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^\s?#]+)\?[^\s#]+`)
 	reAuthScheme = regexp.MustCompile(`(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{6,}`)
 	reHCPToken   = regexp.MustCompile(`\batlasv1\.[A-Za-z0-9._-]{8,}`)
-	rePrefToken  = regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|glpat|xoxb|xoxp)-[A-Za-z0-9_-]{8,}|\bAKIA[0-9A-Z]{16}\b`)
+	rePrefToken  = regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|glpat|xoxb|xoxp|tok|tfe)-[A-Za-z0-9._-]{8,}|\bAKIA[0-9A-Z]{16}\b`)
 	reEmail      = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	reIPv4       = regexp.MustCompile(`\b(?:(?:25[0-5]|2[0-4]\d|1?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|1?\d\d?)\b`)
+	reIPv6Cand   = regexp.MustCompile(`[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:]*`)
 )
 
 // forbiddenTelemetryKeys covers keys that must never appear on exported logs or
@@ -218,6 +220,12 @@ func ScrubSensitiveText(raw string) string {
 	s = rePrefToken.ReplaceAllString(s, `[REDACTED_TOKEN]`)
 	s = reEmail.ReplaceAllString(s, `[REDACTED_EMAIL]`)
 	s = reIPv4.ReplaceAllString(s, `[REDACTED_IP]`)
+	s = reIPv6Cand.ReplaceAllStringFunc(s, func(cand string) string {
+		if ip := net.ParseIP(cand); ip != nil && ip.To4() == nil {
+			return `[REDACTED_IP]`
+		}
+		return cand
+	})
 	return stripControlChars(s)
 }
 
@@ -369,7 +377,9 @@ func sanitizeTraceStringValue(normKey, val string) string {
 	switch normKey {
 	case "url_full", "http_url":
 		val = sanitizeTraceURL(val)
-	case "server_address", "url_scheme", "url_path", "http_request_method":
+	case "server_address", "url_path":
+		val = ScrubSensitiveText(val)
+	case "url_scheme", "http_request_method":
 		val = stripControlChars(reURLCreds.ReplaceAllString(val, `${1}[REDACTED]@`))
 		val = reEmail.ReplaceAllString(val, `[REDACTED_EMAIL]`)
 	default:
@@ -390,5 +400,5 @@ func sanitizeTraceURL(raw string) string {
 		u.RawQuery = "[REDACTED]"
 	}
 	u.Fragment = ""
-	return stripControlChars(reEmail.ReplaceAllString(u.String(), `[REDACTED_EMAIL]`))
+	return ScrubSensitiveText(u.String())
 }

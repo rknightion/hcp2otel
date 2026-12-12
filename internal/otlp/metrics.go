@@ -397,10 +397,7 @@ func BuildResourceMetrics(
 	}
 
 	for _, c := range view.Counters {
-		t := c.UpdatedAt
-		if t.IsZero() {
-			t = view.GeneratedAt
-		}
+		t := cumulativeSampleTime(view.GeneratedAt, c.UpdatedAt, c.StartTime)
 		counterGroups[c.Observation.Instrument] = append(counterGroups[c.Observation.Instrument], metricdata.DataPoint[float64]{
 			Attributes: toOTELAttributes(c.Observation.AllAttributes()),
 			StartTime:  c.StartTime,
@@ -414,10 +411,7 @@ func BuildResourceMetrics(
 		if h.Observation.Histogram == nil {
 			continue
 		}
-		t := h.UpdatedAt
-		if t.IsZero() {
-			t = view.GeneratedAt
-		}
+		t := cumulativeSampleTime(view.GeneratedAt, h.UpdatedAt, h.StartTime)
 		histogramGroups[h.Observation.Instrument] = append(histogramGroups[h.Observation.Instrument], metricdata.HistogramDataPoint[float64]{
 			Attributes:   toOTELAttributes(h.Observation.AllAttributes()),
 			StartTime:    h.StartTime,
@@ -527,4 +521,20 @@ func effectiveTimeout(d time.Duration) time.Duration {
 		return config.DefaultOTLPTimeout
 	}
 	return d
+}
+
+func cumulativeSampleTime(generatedAt, updatedAt, startTime time.Time) time.Time {
+	t := generatedAt
+	if t.IsZero() {
+		t = updatedAt
+	}
+	if t.IsZero() {
+		t = time.Now().UTC()
+	} else {
+		t = t.UTC()
+	}
+	if !startTime.IsZero() && t.Before(startTime) {
+		t = startTime.UTC()
+	}
+	return t
 }

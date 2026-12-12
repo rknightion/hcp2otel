@@ -240,6 +240,7 @@ type sanitizedReadOnlySpan struct {
 	sdktrace.ReadOnlySpan
 	name   string
 	attrs  []attribute.KeyValue
+	links  []sdktrace.Link
 	events []sdktrace.Event
 	status sdktrace.Status
 }
@@ -250,6 +251,10 @@ func (s *sanitizedReadOnlySpan) Name() string {
 
 func (s *sanitizedReadOnlySpan) Attributes() []attribute.KeyValue {
 	return s.attrs
+}
+
+func (s *sanitizedReadOnlySpan) Links() []sdktrace.Link {
+	return s.links
 }
 
 func (s *sanitizedReadOnlySpan) Events() []sdktrace.Event {
@@ -263,6 +268,15 @@ func (s *sanitizedReadOnlySpan) Status() sdktrace.Status {
 func sanitizeSpan(raw sdktrace.ReadOnlySpan) sdktrace.ReadOnlySpan {
 	if raw == nil {
 		return nil
+	}
+	rawLinks := raw.Links()
+	var links []sdktrace.Link
+	if len(rawLinks) > 0 {
+		links = make([]sdktrace.Link, len(rawLinks))
+		for i, lk := range rawLinks {
+			lk.Attributes = SanitizeTraceAttributes(lk.Attributes)
+			links[i] = lk
+		}
 	}
 	rawEvents := raw.Events()
 	var events []sdktrace.Event
@@ -281,6 +295,7 @@ func sanitizeSpan(raw sdktrace.ReadOnlySpan) sdktrace.ReadOnlySpan {
 		ReadOnlySpan: raw,
 		name:         SanitizeErrorMessage(raw.Name()),
 		attrs:        SanitizeTraceAttributes(raw.Attributes()),
+		links:        links,
 		events:       events,
 		status:       st,
 	}

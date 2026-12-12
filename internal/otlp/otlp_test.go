@@ -1354,3 +1354,214 @@ otlp:
 		t.Errorf("expected base traces path /base/v1/traces, got %v", gotPaths)
 	}
 }
+
+func TestMetrics_CumulativeTimestampsAdvanceAtSnapshotReadTime(t *testing.T) {
+	rcv := newLocalOTLPReceiver(t, nil)
+	res := newTestResource(t)
+
+	t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(10 * time.Second)
+	t2 := t0.Add(70 * time.Second)
+
+	cur := t0
+	var mu sync.Mutex
+	st, err := snapshot.NewStore(
+		snapshot.WithResource(res),
+		snapshot.WithClock(func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return cur
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	if err := st.AddCounter(telemetry.NewCounter(
+		telemetry.MetricRunCompleted,
+		telemetry.ScopeOrganization,
+		"org-123",
+		2,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_apply"},
+	)); err != nil {
+		t.Fatalf("AddCounter: %v", err)
+	}
+	if err := st.RecordHistogramSample(telemetry.NewHistogram(
+		telemetry.MetricRunDuration,
+		telemetry.ScopeOrganization,
+		"org-123",
+		nil,
+		telemetry.Attribute{Key: telemetry.AttrPhase, Value: "apply"},
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+	), 5.0); err != nil {
+		t.Fatalf("RecordHistogramSample: %v", err)
+	}
+
+	cfg := testOTLPConfig(rcv.HTTPURL(), "http/protobuf", "none", nil, config.OTLPTLSConfig{Insecure: boolPtr(true)})
+	ctx := context.Background()
+	pipe, err := otlp.NewPipeline(ctx, cfg, res)
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	defer func() { _ = pipe.Shutdown(ctx) }()
+
+	// First export at t1, second export at t2 with NO intervening increments.
+	mu.Lock()
+	cur = t1
+	mu.Unlock()
+	if err := pipe.ExportSnapshot(ctx, st.Read()); err != nil {
+		t.Fatalf("ExportSnapshot t1: %v", err)
+	}
+
+	mu.Lock()
+	cur = t2
+	mu.Unlock()
+	if err := pipe.ExportSnapshot(ctx, st.Read()); err != nil {
+		t.Fatalf("ExportSnapshot t2: %v", err)
+	}
+
+	rms := rcv.allResourceMetrics()
+	if len(rms) != 2 {
+		t.Fatalf("expected 2 ResourceMetrics exports, got %d", len(rms))
+	}
+
+	extractTimes := func(rm *metricpb.ResourceMetrics) (cStart, cTime, hStart, hTime uint64) {
+		for _, sm := range rm.GetScopeMetrics() {
+			for _, m := range sm.GetMetrics() {
+				switch m.GetName() {
+				case telemetry.MetricRunCompleted:
+					dp := m.GetSum().GetDataPoints()[0]
+					cStart, cTime = dp.GetStartTimeUnixNano(), dp.GetTimeUnixNano()
+				case telemetry.MetricRunDuration:
+					dp := m.GetHistogram().GetDataPoints()[0]
+					hStart, hTime = dp.GetStartTimeUnixNano(), dp.GetTimeUnixNano()
+				}
+			}
+		}
+		return cStart, cTime, hStart, hTime
+	}
+
+	cStart1, cTime1, hStart1, hTime1 := extractTimes(rms[0])
+	cStart2, cTime2, hStart2, hTime2 := extractTimes(rms[1])
+
+	wantStart := uint64(t0.UnixNano())
+	if cStart1 != wantStart || cStart2 != wantStart || hStart1 != wantStart || hStart2 != wantStart {
+		t.Fatalf("StartTime changed across snapshots: c=(%d,%d) h=(%d,%d) want=%d", cStart1, cStart2, hStart1, hStart2, wantStart)
+	}
+	if cTime1 != uint64(t1.UnixNano()) || cTime2 != uint64(t2.UnixNano()) {
+		t.Fatalf("counter timestamps = (%d, %d), want (%d, %d)", cTime1, cTime2, t1.UnixNano(), t2.UnixNano())
+	}
+	if hTime1 != uint64(t1.UnixNano()) || hTime2 != uint64(t2.UnixNano()) {
+		t.Fatalf("histogram timestamps = (%d, %d), want (%d, %d)", hTime1, hTime2, t1.UnixNano(), t2.UnixNano())
+	}
+}
+
+func TestRedaction_TraceSpanLinkAttributes(t *testing.T) {
+	rcv := newLocalOTLPReceiver(t, nil)
+	res := newTestResource(t)
+	cfg := testOTLPConfig(rcv.HTTPURL(), "http/protobuf", "none", nil, config.OTLPTLSConfig{Insecure: boolPtr(true)})
+
+	ctx := context.Background()
+	pipe, err := otlp.NewPipeline(ctx, cfg, res)
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	canaryEmail := strings.Join([]string{"link-user", "example.invalid"}, "@")
+	canaryBearer := "Bearer " + "CANARY_LINK_BEARER_SECRET"
+	canaryPayload := "CANARY_LINK_RAW_PAYLOAD"
+
+	tr := pipe.TracerProvider().Tracer("test")
+	_, parent := tr.Start(ctx, "parent.span")
+	parentSC := parent.SpanContext()
+	parent.End()
+
+	_, sp := tr.Start(ctx, "linked.span", oteltrace.WithLinks(oteltrace.Link{
+		SpanContext: parentSC,
+		Attributes: []attribute.KeyValue{
+			attribute.String("link.kind", "retry"),
+			attribute.String("authorization", canaryBearer),
+			attribute.String("email", canaryEmail),
+			attribute.String("raw_payload", canaryPayload),
+			attribute.String("note", "retried with "+canaryBearer+" for "+canaryEmail),
+		},
+	}))
+	sp.End()
+
+	if err := pipe.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	_, _, traceReqs, _ := rcv.SnapshotCaptured()
+	if len(traceReqs) == 0 {
+		t.Fatalf("expected captured trace requests")
+	}
+	var rawBytes []byte
+	for _, req := range traceReqs {
+		b, _ := proto.Marshal(req)
+		rawBytes = append(rawBytes, b...)
+	}
+	payload := string(rawBytes)
+	for _, needle := range []string{"CANARY_LINK_BEARER_SECRET", canaryEmail, canaryPayload} {
+		if strings.Contains(payload, needle) {
+			t.Errorf("trace protobuf payload leaked span link secret %q", needle)
+		}
+	}
+	if !strings.Contains(payload, "retry") {
+		t.Errorf("expected safe span link attribute 'retry' preserved")
+	}
+}
+
+func TestRedaction_TraceURLAndServerAddressIPLiteralsAndPathTokens(t *testing.T) {
+	rcv := newLocalOTLPReceiver(t, nil)
+	res := newTestResource(t)
+	cfg := testOTLPConfig(rcv.HTTPURL(), "http/protobuf", "none", nil, config.OTLPTLSConfig{Insecure: boolPtr(true)})
+
+	ctx := context.Background()
+	pipe, err := otlp.NewPipeline(ctx, cfg, res)
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	ip4 := strings.Join([]string{"198", "51", "100", "10"}, ".")
+	ip6 := strings.Join([]string{"2001", "db8", "", "1"}, ":")
+	pathTok := "tok-" + "CANARY_URL_PATH_TOKEN"
+	v6Tok := "atlasv1." + "CANARY_V6_PATH_TOKEN"
+
+	tr := pipe.TracerProvider().Tracer("test")
+	_, sp := tr.Start(ctx, "http.ip.span")
+	sp.SetAttributes(
+		attribute.String("server.address", ip4),
+		attribute.String("url.path", "/api/v2/"+pathTok),
+		attribute.String("url.full", "https://"+ip4+"/api/v2/"+pathTok),
+	)
+	sp.End()
+
+	_, sp6 := tr.Start(ctx, "http.ipv6.span")
+	sp6.SetAttributes(
+		attribute.String("server.address", ip6),
+		attribute.String("url.full", "https://["+ip6+"]:8443/api/v2/"+v6Tok),
+	)
+	sp6.End()
+
+	if err := pipe.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	_, _, traceReqs, _ := rcv.SnapshotCaptured()
+	if len(traceReqs) == 0 {
+		t.Fatalf("expected captured trace requests")
+	}
+	var rawBytes []byte
+	for _, req := range traceReqs {
+		b, _ := proto.Marshal(req)
+		rawBytes = append(rawBytes, b...)
+	}
+	payload := string(rawBytes)
+	for _, needle := range []string{ip4, ip6, "CANARY_URL_PATH_TOKEN", "CANARY_V6_PATH_TOKEN"} {
+		if strings.Contains(payload, needle) {
+			t.Errorf("trace protobuf payload leaked sensitive URL/IP value %q", needle)
+		}
+	}
+}
