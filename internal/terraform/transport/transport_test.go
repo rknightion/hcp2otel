@@ -467,6 +467,31 @@ func TestTokenScrubbedFromUpstreamErrorEcho(t *testing.T) {
 	}
 }
 
+func TestRawJSONAPIDetailOmittedFromTransportError(t *testing.T) {
+	const rawDetailCanary = "CANARY_RAW_UPSTREAM_DETAIL_999"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `{"errors":[{"status":"403","title":"Forbidden","detail":"internal policy note: %s"}]}`, rawDetailCanary)
+	}))
+	defer ts.Close()
+
+	client, err := transport.NewClient(transport.ClientConfig{
+		Origin: ts.URL,
+		Token:  config.NewSecret("tok-safe-123"),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	_, err = client.GetJSONAPIPage(context.Background(), "/api/v2/organizations/example-org/workspaces")
+	if !transport.IsDenied(err) {
+		t.Fatalf("expected ClassDenied, got %v", err)
+	}
+	if strings.Contains(err.Error(), rawDetailCanary) {
+		t.Fatalf("transport error leaked raw JSON:API detail: %q", err.Error())
+	}
+}
+
 func TestReadOnlyAndOriginEnforcementInRoundTripper(t *testing.T) {
 	var hits atomic.Int32
 	boundServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

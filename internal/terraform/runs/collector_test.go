@@ -3040,3 +3040,67 @@ func TestActiveRunReconciliationRotatesPastFailingDetailReads(t *testing.T) {
 		t.Fatalf("expected run-ok-b applied counter = 1, got ok=%v val=%v", ok, cp.Observation.Value)
 	}
 }
+
+func TestRunsPrunesFallbackWorkspaceCountersOnceInventoryAdmissionArrives(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	dyn := newDynamicRunServer()
+
+	dyn.setOrgRuns([]syntheticRunSpec{
+		{ID: "run-pre-a", WorkspaceID: "ws-a", Status: "applied", CreatedAt: "2026-12-12T11:55:00Z"},
+		{ID: "run-pre-b", WorkspaceID: "ws-b", Status: "applied", CreatedAt: "2026-12-12T11:54:00Z"},
+	})
+	ts := httptest.NewServer(dyn)
+	defer ts.Close()
+
+	snapStore, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	cpStore := openTestCheckpointStore(t, t.TempDir(), clk, nil)
+	defer func() { _ = cpStore.Close() }()
+
+	invProv := newStaticInventoryProvider()
+	limit := 1
+	coll, err := runs.NewCollector(runs.Config{
+		Writer:         snapStore,
+		Checkpoints:    cpStore,
+		Inventory:      invProv,
+		WorkspaceLimit: &limit,
+		Clock:          clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "example-org", ID: "org-example-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, "example-org", clk)
+	ctx := context.Background()
+
+	// Tick 1 (pre-inventory): runs sees ws-a and ws-b, admits one of them.
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("Collect tick 1: %v", err)
+	}
+
+	// Now authoritative inventory arrives admitting ONLY ws-c (capacity 1, excluding both ws-a and ws-b).
+	inv := buildTestInventory(t, "example-org", "org-example-01", mustURLHost(t, ts.URL), map[string]string{
+		"ws-c": "prj-1",
+	}, 1)
+	invProv.mu.Lock()
+	invProv.snaps["example-org"] = inv
+	invProv.mu.Unlock()
+
+	clk.Advance(1 * time.Minute)
+	if _, err := coll.Collect(ctx, org, client); err != nil {
+		t.Fatalf("Collect tick 2: %v", err)
+	}
+
+	rv := snapStore.ReadAt(clk.Now())
+	for _, cp := range rv.Counters {
+		if cp.Observation.Instrument == telemetry.MetricRunCompleted && cp.Observation.Scope == telemetry.ScopeWorkspace {
+			t.Fatalf("expected evicted fallback workspace counter %q to be pruned, got %+v", cp.Observation.WorkspaceID, cp.Observation)
+		}
+	}
+	if cp, ok := findCounter(rv.Counters, telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-example-01", "", "", map[string]string{
+		telemetry.AttrOutcome: "applied", telemetry.AttrOperation: "plan_apply",
+	}); !ok || cp.Observation.Value != 2 {
+		t.Fatalf("expected org rollup preserved = 2, got ok=%v val=%v", ok, cp.Observation.Value)
+	}
+}

@@ -304,16 +304,20 @@ func summarizeAPIErrors(items []APIErrorItem, fallback string) string {
 		return fallback
 	}
 	first := items[0]
-	switch {
-	case first.Title != "" && first.Detail != "":
-		return first.Title + ": " + first.Detail
-	case first.Detail != "":
-		return first.Detail
-	case first.Title != "":
-		return first.Title
-	default:
-		return fallback
+	title := first.Title
+	if title == "" {
+		title = fallback
 	}
+	if strings.Contains(first.Detail, "[REDACTED]") {
+		if title != "" {
+			return title + ": [REDACTED]"
+		}
+		return "[REDACTED]"
+	}
+	if title != "" {
+		return title
+	}
+	return fallback
 }
 
 func sanitizeText(s string, secret config.Secret) string {

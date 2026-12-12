@@ -61,6 +61,10 @@ type pendingMetricDelta struct {
 	ObservedAt     time.Time                 `json:"observed_at,omitempty"`
 }
 
+type counterRetainer interface {
+	RetainCounters(organizationID, instrument string, keep func(obs telemetry.Observation) bool) int
+}
+
 type orgRuntimeState struct {
 	opMu              sync.Mutex
 	resolvedOrgID     string
@@ -1727,6 +1731,16 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 	if err := c.drainPendingMetricDeltas(in.streamKey, in.st); err != nil {
 		c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
 		return CollectResult{}, fmt.Errorf("runs: apply completed deltas for %q: %w", in.org.EffectiveName(), err)
+	}
+
+	// Prune any pre-inventory fallback or evicted workspace-scoped counter series
+	// once the authoritative organization-wide admission set is available.
+	if in.rc.hasInventory && in.rc.inventory.Admission.OrganizationID == in.rc.orgID {
+		if retainer, ok := c.writer.(counterRetainer); ok {
+			retainer.RetainCounters(in.rc.orgID, telemetry.MetricRunCompleted, func(obs telemetry.Observation) bool {
+				return obs.Scope != telemetry.ScopeWorkspace || admission.IsAdmitted(obs.WorkspaceID)
+			})
+		}
 	}
 
 	// Publish latest active-run gauges atomically.
