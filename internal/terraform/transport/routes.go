@@ -119,6 +119,8 @@ var approvedRoutes = compileApprovedRoutes([]approvedRouteDef{
 	{AuthScopeAPI, "/api/v2/state-versions/{state_version_id}", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/stacks", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/stacks/{stack_id}", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/registry-modules", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/registry-providers", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/workspaces/{workspace_id}/notification-configurations", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/projects/{project_id}/notification-configurations", telemetry.ValueUnknown, nil},
 
