@@ -38,6 +38,12 @@ const (
 	// OutboxKindRunTransition is the checkpoint.OutboxPayload.Kind emitted for
 	// deduplicated run status transitions.
 	OutboxKindRunTransition = "run.transition"
+
+	// OutboxKindRunMetricDelta is the checkpoint.OutboxPayload.Kind used to
+	// persist completed-run counter and histogram observations atomically with
+	// terminal run deduplication keys so crashes between CommitPage and
+	// snapshot.Writer.ApplyDeltas recover without loss or double-counting.
+	OutboxKindRunMetricDelta = "run.metric_delta"
 )
 
 // StatusTimestamps records parsed UTC source timestamps from a run's

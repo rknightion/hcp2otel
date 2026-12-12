@@ -15,8 +15,13 @@
 //     creation high-water mark and reconciled directly via GET /api/v2/runs/{id}
 //     on every tick and immediately after restart.
 //   - Terminal run outcomes are deduplicated atomically under the scoped key
-//     "run:<run_id>:terminal" alongside durable cumulative counter deltas and
+//     "run:<run_id>:terminal" alongside durable cumulative counter deltas,
+//     recoverable pending metric delta payloads ("run.metric_delta"), and
 //     allowlisted transition log records ("run:<run_id>:status:<status>").
+//   - Deep organization scans that hit MaxOrgRunPages persist a resumable
+//     continuation token in checkpoint.Cursor.Token (fixing the lookback window
+//     and target high-water mark) and resume across ticks while reserving page 1
+//     for fresh runs.
 //   - Phase durations are computed strictly from ordered source status-timestamps
 //     and omitted whenever required timestamps are absent or reversed; discovery
 //     time is never used as completion time.

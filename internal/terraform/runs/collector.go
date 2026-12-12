@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +40,24 @@ type activeRunMeta struct {
 	CreatedAt     time.Time `json:"created_at,omitempty"`
 	AbsentCount   int       `json:"absent_count,omitempty"`
 	FirstAbsentAt time.Time `json:"first_absent_at,omitempty"`
+}
+
+type scanContinuation struct {
+	WindowCutoff    time.Time `json:"window_cutoff"`
+	TargetHighWater time.Time `json:"target_high_water,omitempty"`
+	ResumePage      int       `json:"resume_page"`
+}
+
+type pendingMetricDelta struct {
+	Instrument     string                    `json:"instrument"`
+	Scope          telemetry.Scope           `json:"scope"`
+	OrganizationID string                    `json:"organization_id"`
+	ProjectID      string                    `json:"project_id,omitempty"`
+	WorkspaceID    string                    `json:"workspace_id,omitempty"`
+	Attributes     []telemetry.Attribute     `json:"attributes,omitempty"`
+	Value          float64                   `json:"value,omitempty"`
+	Histogram      *telemetry.HistogramValue `json:"histogram,omitempty"`
+	ObservedAt     time.Time                 `json:"observed_at,omitempty"`
 }
 
 type orgRuntimeState struct {
@@ -280,9 +299,19 @@ func (c *Collector) CollectAt(
 	st.opMu.Lock()
 	defer st.opMu.Unlock()
 
-	rc := c.resolveOrgContext(org, client, st)
+	rc, err := c.resolveOrgContext(ctx, org, client, st)
+	if err != nil {
+		fallbackKey := c.partitionKey(extractHost(client.Origin(), org.EffectiveAPIURL()), effectiveName)
+		c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		return CollectResult{}, err
+	}
 	streamKey := c.streamKey(rc.host, rc.orgID)
 	partKey := c.partitionKey(rc.host, rc.orgID)
+
+	if err := c.drainPendingMetricDeltas(streamKey); err != nil {
+		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		return CollectResult{}, fmt.Errorf("runs: replay pending metric deltas for %q: %w", effectiveName, err)
+	}
 
 	cursor, hasCursor, err := c.checkpoints.Cursor(streamKey)
 	if err != nil {
@@ -295,9 +324,13 @@ func (c *Collector) CollectAt(
 		return CollectResult{}, fmt.Errorf("runs: read active runs for %q: %w", effectiveName, err)
 	}
 
+	activeCont, hasCont := decodeScanContinuation(cursor.Token)
 	cutoff := c.scanCutoff(cursor, hasCursor, collectedAt)
+	if hasCont {
+		cutoff = activeCont.WindowCutoff.UTC()
+	}
 
-	orgScan, err := c.scanOrganizationRuns(ctx, org, rc, st, client, cutoff, collectedAt)
+	orgScan, err := c.scanOrganizationRuns(ctx, org, rc, st, client, cutoff, collectedAt, activeCont, hasCont)
 	if err != nil && !orgScan.denied {
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return CollectResult{}, err
@@ -310,10 +343,12 @@ func (c *Collector) CollectAt(
 	maxCreatedAt := orgScan.maxCreatedAt
 	scanComplete := orgScan.complete
 	partial := orgScan.partial
+	nextCont := orgScan.nextContinuation
 	usedFallback := false
 
 	if orgScan.denied {
 		usedFallback = true
+		nextCont = nil
 		fb, fbErr := c.scanWorkspaceFallback(ctx, org, rc, st, client, cutoff)
 		if fbErr != nil {
 			// If org-runs is denied and we have no visible workspaces (and no
@@ -360,27 +395,32 @@ func (c *Collector) CollectAt(
 	}
 
 	res, err := c.commitAndPublish(ctx, commitInput{
-		org:             org,
-		rc:              rc,
-		streamKey:       streamKey,
-		partKey:         partKey,
-		cursor:          cursor,
-		hasCursor:       hasCursor,
-		cutoff:          cutoff,
-		collectedAt:     collectedAt,
-		interval:        interval,
-		coverage:        coverage,
-		usedFallback:    usedFallback,
-		advanceCursor:   scanComplete,
-		maxCreatedAt:    maxCreatedAt,
-		observed:        observed,
-		persistedActive: persistedActive,
-		retainedActive:  recOutcome.retained,
-		absentDeletes:   recOutcome.absentDeletes,
-		forceEligible:   false,
+		org:              org,
+		rc:               rc,
+		streamKey:        streamKey,
+		partKey:          partKey,
+		cursor:           cursor,
+		hasCursor:        hasCursor,
+		cutoff:           cutoff,
+		collectedAt:      collectedAt,
+		interval:         interval,
+		coverage:         coverage,
+		usedFallback:     usedFallback,
+		advanceCursor:    scanComplete,
+		nextContinuation: nextCont,
+		maxCreatedAt:     maxCreatedAt,
+		observed:         observed,
+		persistedActive:  persistedActive,
+		retainedActive:   recOutcome.retained,
+		absentDeletes:    recOutcome.absentDeletes,
+		forceEligible:    false,
 	})
 	if err != nil {
 		return CollectResult{}, err
+	}
+
+	if org.ID == "" && effectiveName != rc.orgID {
+		c.writer.RemovePartition(c.partitionKey(rc.host, effectiveName))
 	}
 
 	st.lastFullCoverage = coverage
@@ -416,9 +456,16 @@ func (c *Collector) ReconcileRun(
 	st.opMu.Lock()
 	defer st.opMu.Unlock()
 
-	rc := c.resolveOrgContext(org, client, st)
+	rc, err := c.resolveOrgContext(ctx, org, client, st)
+	if err != nil {
+		return CollectResult{}, err
+	}
 	streamKey := c.streamKey(rc.host, rc.orgID)
 	partKey := c.partitionKey(rc.host, rc.orgID)
+
+	if err := c.drainPendingMetricDeltas(streamKey); err != nil {
+		return CollectResult{}, fmt.Errorf("runs: replay pending metric deltas for %q: %w", effectiveName, err)
+	}
 
 	cursor, hasCursor, err := c.checkpoints.Cursor(streamKey)
 	if err != nil {
@@ -499,9 +546,16 @@ func (c *Collector) ReconcileWorkspace(
 	st.opMu.Lock()
 	defer st.opMu.Unlock()
 
-	rc := c.resolveOrgContext(org, client, st)
+	rc, err := c.resolveOrgContext(ctx, org, client, st)
+	if err != nil {
+		return CollectResult{}, err
+	}
 	streamKey := c.streamKey(rc.host, rc.orgID)
 	partKey := c.partitionKey(rc.host, rc.orgID)
+
+	if err := c.drainPendingMetricDeltas(streamKey); err != nil {
+		return CollectResult{}, fmt.Errorf("runs: replay pending metric deltas for %q: %w", effectiveName, err)
+	}
 
 	cursor, hasCursor, err := c.checkpoints.Cursor(streamKey)
 	if err != nil {
@@ -513,6 +567,9 @@ func (c *Collector) ReconcileWorkspace(
 	}
 
 	cutoff := c.scanCutoff(cursor, hasCursor, collectedAt)
+	if activeCont, hasCont := decodeScanContinuation(cursor.Token); hasCont {
+		cutoff = activeCont.WindowCutoff.UTC()
+	}
 	wsRuns, _, _, err := c.scanWorkspaceRuns(
 		ctx,
 		rc.orgID,
@@ -620,15 +677,26 @@ type resolvedOrgContext struct {
 	projectByWorkspace map[string]string
 }
 
+type organizationMetaAttributes struct {
+	ExternalID string `json:"external-id"`
+}
+
 func (c *Collector) resolveOrgContext(
+	ctx context.Context,
 	org config.OrganizationConfig,
 	client *transport.Client,
 	st *orgRuntimeState,
-) resolvedOrgContext {
+) (resolvedOrgContext, error) {
 	host := extractHost(client.Origin(), org.EffectiveAPIURL())
 	inv, hasInv := c.lookupInventory(org)
 
 	orgID := org.ID
+	if orgID != "" && hasInv && inv.OrganizationID != "" && orgID != inv.OrganizationID {
+		return resolvedOrgContext{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("configured organization id %q does not match inventory organization id %q", orgID, inv.OrganizationID),
+		}
+	}
 	if orgID == "" && hasInv && inv.OrganizationID != "" {
 		orgID = inv.OrganizationID
 	}
@@ -636,7 +704,11 @@ func (c *Collector) resolveOrgContext(
 		orgID = st.resolvedOrgID
 	}
 	if orgID == "" {
-		orgID = org.EffectiveName()
+		fetchedID, err := c.fetchOrganizationID(ctx, org, client)
+		if err != nil {
+			return resolvedOrgContext{}, err
+		}
+		orgID = fetchedID
 	}
 	st.resolvedOrgID = orgID
 
@@ -656,7 +728,49 @@ func (c *Collector) resolveOrgContext(
 		hasInventory:       hasInv,
 		inventory:          inv,
 		projectByWorkspace: projByWS,
+	}, nil
+}
+
+func (c *Collector) fetchOrganizationID(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+) (string, error) {
+	escapedOrg, err := transport.EscapePathSegment(org.Name)
+	if err != nil {
+		return "", &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("invalid organization name %q: %v", org.Name, err),
+			Cause:   err,
+		}
 	}
+	res, err := client.GetJSONAPIResource(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg,
+		transport.WithNotFoundAsHidden(),
+	)
+	if err != nil {
+		return "", fmt.Errorf("runs: resolve organization id for %q: %w", org.Name, err)
+	}
+	var attrs organizationMetaAttributes
+	if err := res.Data.DecodeAttributes(&attrs); err != nil {
+		return "", &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("decode organization %q attributes", org.Name),
+			Cause:   err,
+		}
+	}
+	orgID := strings.TrimSpace(attrs.ExternalID)
+	if orgID == "" {
+		orgID = strings.TrimSpace(res.Data.ID)
+	}
+	if orgID == "" {
+		return "", &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: fmt.Sprintf("organization %q metadata response missing identifier", org.Name),
+		}
+	}
+	return orgID, nil
 }
 
 func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.OrgInventory, bool) {
@@ -682,12 +796,13 @@ func (c *Collector) scanCutoff(cursor checkpoint.Cursor, hasCursor bool, collect
 }
 
 type orgScanOutcome struct {
-	runs         map[string]RunRecord
-	maxCreatedAt time.Time
-	complete     bool
-	partial      bool
-	denied       bool
-	deniedErr    error
+	runs             map[string]RunRecord
+	maxCreatedAt     time.Time
+	complete         bool
+	partial          bool
+	denied           bool
+	deniedErr        error
+	nextContinuation *scanContinuation
 }
 
 func (c *Collector) scanOrganizationRuns(
@@ -698,6 +813,8 @@ func (c *Collector) scanOrganizationRuns(
 	client *transport.Client,
 	cutoff time.Time,
 	now time.Time,
+	activeCont scanContinuation,
+	hasCont bool,
 ) (orgScanOutcome, error) {
 	if !st.orgRunsRetryAfter.IsZero() && now.Before(st.orgRunsRetryAfter) {
 		return orgScanOutcome{denied: true}, nil
@@ -713,7 +830,7 @@ func (c *Collector) scanOrganizationRuns(
 	}
 
 	path := "/api/v2/organizations/" + escapedOrg + "/runs"
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	page1Opts := c.listOptions(transport.WithNotFoundAsHidden())
 
 	runs := make(map[string]RunRecord)
 	seenPrior := make(map[string]struct{})
@@ -724,13 +841,81 @@ func (c *Collector) scanOrganizationRuns(
 	overlapDetected := false
 	repeatedFullPage := false
 	hitPageCap := false
+	nextResumePage := 0
+	pageBudget := c.maxOrgRunPages
+	startPage := 1
+
+	// When resuming a capped deep scan, reserve 1 page for page 1 (newest runs
+	// and active state) before resuming deeper pages from activeCont.ResumePage.
+	if hasCont && activeCont.ResumePage > 1 {
+		page1, p1Err := client.GetJSONAPIPage(ctx, path, page1Opts...)
+		if p1Err != nil {
+			if transport.IsDeniedOrHidden(p1Err) {
+				st.orgRunsDeniedAt = now
+				st.orgRunsRetryAfter = now.Add(c.capabilityRecheckInterval)
+				return orgScanOutcome{denied: true, deniedErr: p1Err}, p1Err
+			}
+			return orgScanOutcome{}, fmt.Errorf("runs: list organization %q runs (reserved page 1): %w", org.Name, p1Err)
+		}
+		st.orgRunsDeniedAt = time.Time{}
+		st.orgRunsRetryAfter = time.Time{}
+
+		var p1Prev time.Time
+		var p1Last time.Time
+		p1Ordered := true
+		p1Pairs := 0
+		for _, item := range page1.Data {
+			rec, decErr := decodeRunResource(item, rc.orgID, org.Name, rc.projectByWorkspace, c.norm)
+			if decErr != nil {
+				return orgScanOutcome{}, decErr
+			}
+			runs[rec.ID] = preferRunRecord(runs[rec.ID], rec)
+			if rec.CreatedAt.IsZero() {
+				p1Ordered = false
+			} else {
+				if !p1Prev.IsZero() {
+					if rec.CreatedAt.After(p1Prev) {
+						p1Ordered = false
+					} else {
+						p1Pairs++
+					}
+				}
+				p1Prev = rec.CreatedAt
+				p1Last = rec.CreatedAt
+			}
+		}
+
+		// Keep TargetHighWater fixed to the tick that initiated the deep scan so
+		// completing the backfill advances HighWaterMark only across the interval
+		// actually scanned in full ([WindowCutoff, TargetHighWater]); any runs
+		// arriving after TargetHighWater will be swept on the next normal tick.
+		targetHWM := activeCont.TargetHighWater.UTC()
+		if _, hasMore := nextPageNumber(page1, 1); !hasMore || (p1Ordered && p1Pairs >= 1 && !p1Last.IsZero() && p1Last.Before(cutoff)) {
+			return orgScanOutcome{
+				runs:             runs,
+				maxCreatedAt:     targetHWM,
+				complete:         true,
+				partial:          false,
+				nextContinuation: nil,
+			}, nil
+		}
+
+		startPage = activeCont.ResumePage
+		pageBudget = max(1, c.maxOrgRunPages-1)
+	}
+
+	iterOpts := []transport.RequestOption{transport.WithNotFoundAsHidden()}
+	if startPage > 1 || c.pageSize > 0 {
+		iterOpts = append(iterOpts, transport.WithPage(startPage, c.pageSize))
+	}
+
 	pageCount := 0
+	currentPageNum := startPage
 
 	iterErr := client.IterateJSONAPI(ctx, path, func(page *transport.JSONAPIPage) error {
 		pageCount++
-		if pageCount > c.maxOrgRunPages {
-			hitPageCap = true
-			return errStopScan
+		if page.Pagination.CurrentPage > 0 {
+			currentPageNum = page.Pagination.CurrentPage
 		}
 
 		pageIDs := make([]string, 0, len(page.Data))
@@ -785,8 +970,19 @@ func (c *Collector) scanOrganizationRuns(
 		if ordered && orderedPairs >= 1 && !pageHadOverlap && !lastCreatedAt.IsZero() && lastCreatedAt.Before(cutoff) {
 			return errStopScan
 		}
+
+		// Enforce the per-tick page budget without issuing an extra fetch for
+		// pageBudget+1, recording the exact resume page when more pages remain.
+		if pageCount >= pageBudget {
+			if nextPage, hasNext := nextPageNumber(page, currentPageNum); hasNext {
+				hitPageCap = true
+				nextResumePage = nextPage
+				return errStopScan
+			}
+		}
+		currentPageNum++
 		return nil
-	}, opts...)
+	}, iterOpts...)
 
 	if errors.Is(iterErr, errStopScan) {
 		iterErr = nil
@@ -806,11 +1002,11 @@ func (c *Collector) scanOrganizationRuns(
 	partial := hitPageCap || repeatedFullPage
 	complete := !hitPageCap && !repeatedFullPage
 
-	// If page movement shifted items across page boundaries (e.g. a new run was
-	// inserted at page 1 while walking page 2+), re-scan page 1 once so top-of-
-	// page arrivals are observed without waiting for the next tick.
-	if overlapDetected && !repeatedFullPage {
-		page1, rescanErr := client.GetJSONAPIPage(ctx, path, opts...)
+	// If page movement shifted items across page boundaries during a normal
+	// scan (e.g. a new run was inserted at page 1 while walking page 2+),
+	// re-scan page 1 once so top-of-page arrivals are observed immediately.
+	if !hasCont && overlapDetected && !repeatedFullPage {
+		page1, rescanErr := client.GetJSONAPIPage(ctx, path, page1Opts...)
 		if rescanErr != nil {
 			partial = true
 			complete = false
@@ -828,12 +1024,55 @@ func (c *Collector) scanOrganizationRuns(
 		}
 	}
 
+	var nextCont *scanContinuation
+	effectiveMaxCreated := maxCreatedAt
+	if hasCont {
+		effectiveMaxCreated = activeCont.TargetHighWater.UTC()
+	}
+
+	if hitPageCap && !repeatedFullPage && nextResumePage > 1 {
+		targetHWM := effectiveMaxCreated
+		nextCont = &scanContinuation{
+			WindowCutoff:    cutoff.UTC(),
+			TargetHighWater: targetHWM,
+			ResumePage:      nextResumePage,
+		}
+	} else if repeatedFullPage && hasCont {
+		// Preserve prior continuation position on a transient repeated-page fault.
+		preserved := activeCont
+		nextCont = &preserved
+	}
+
 	return orgScanOutcome{
-		runs:         runs,
-		maxCreatedAt: maxCreatedAt,
-		complete:     complete,
-		partial:      partial,
+		runs:             runs,
+		maxCreatedAt:     effectiveMaxCreated,
+		complete:         complete,
+		partial:          partial,
+		nextContinuation: nextCont,
 	}, nil
+}
+
+func nextPageNumber(page *transport.JSONAPIPage, currentPage int) (int, bool) {
+	if page == nil {
+		return 0, false
+	}
+	if page.Pagination.NextPage != nil && *page.Pagination.NextPage > 0 {
+		return *page.Pagination.NextPage, true
+	}
+	if page.Links.Next != nil && strings.TrimSpace(*page.Links.Next) != "" {
+		if u, err := url.Parse(strings.TrimSpace(*page.Links.Next)); err == nil {
+			if raw := strings.TrimSpace(u.Query().Get("page[number]")); raw != "" {
+				if n, convErr := strconv.Atoi(raw); convErr == nil && n > 0 {
+					return n, true
+				}
+			}
+		}
+		if currentPage > 0 {
+			return currentPage + 1, true
+		}
+		return 2, true
+	}
+	return 0, false
 }
 
 var errNoFallbackWorkspaces = errors.New("runs: no visible workspaces available for fallback")
@@ -958,11 +1197,6 @@ func (c *Collector) scanWorkspaceRuns(
 
 	iterErr := client.IterateJSONAPI(ctx, path, func(page *transport.JSONAPIPage) error {
 		pageCount++
-		if maxPages > 0 && pageCount > maxPages {
-			hitPageCap = true
-			return errStopScan
-		}
-
 		pageIDs := make([]string, 0, len(page.Data))
 		newIDs := 0
 		pageHadOverlap := false
@@ -1014,6 +1248,12 @@ func (c *Collector) scanWorkspaceRuns(
 		}
 		if !cutoff.IsZero() && ordered && orderedPairs >= 1 && !pageHadOverlap && !lastCreatedAt.IsZero() && lastCreatedAt.Before(cutoff) {
 			return errStopScan
+		}
+		if maxPages > 0 && pageCount >= maxPages {
+			if _, hasNext := nextPageNumber(page, pageCount); hasNext {
+				hitPageCap = true
+				return errStopScan
+			}
 		}
 		return nil
 	}, opts...)
@@ -1154,24 +1394,25 @@ func retainOtherActive(persisted []checkpoint.ActiveEntity, observed map[string]
 }
 
 type commitInput struct {
-	org             config.OrganizationConfig
-	rc              resolvedOrgContext
-	streamKey       checkpoint.StreamKey
-	partKey         snapshot.PartitionKey
-	cursor          checkpoint.Cursor
-	hasCursor       bool
-	cutoff          time.Time
-	collectedAt     time.Time
-	interval        time.Duration
-	coverage        snapshot.Coverage
-	usedFallback    bool
-	advanceCursor   bool
-	maxCreatedAt    time.Time
-	observed        map[string]RunRecord
-	persistedActive []checkpoint.ActiveEntity
-	retainedActive  []retainedActiveRun
-	absentDeletes   []string
-	forceEligible   bool
+	org              config.OrganizationConfig
+	rc               resolvedOrgContext
+	streamKey        checkpoint.StreamKey
+	partKey          snapshot.PartitionKey
+	cursor           checkpoint.Cursor
+	hasCursor        bool
+	cutoff           time.Time
+	collectedAt      time.Time
+	interval         time.Duration
+	coverage         snapshot.Coverage
+	usedFallback     bool
+	advanceCursor    bool
+	nextContinuation *scanContinuation
+	maxCreatedAt     time.Time
+	observed         map[string]RunRecord
+	persistedActive  []checkpoint.ActiveEntity
+	retainedActive   []retainedActiveRun
+	absentDeletes    []string
+	forceEligible    bool
 }
 
 func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (CollectResult, error) {
@@ -1257,16 +1498,6 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 
 			termSourceAt := terminalSourceTimestamp(rec)
 			if !seenTerm {
-				pageCommit.Events = append(pageCommit.Events, checkpoint.EventRecord{
-					ID:         termID,
-					SourceTime: termSourceAt,
-					CounterDeltas: []checkpoint.CounterDelta{
-						{
-							Name:  completedCounterKey(rec.Outcome, rec.Operation),
-							Delta: 1,
-						},
-					},
-				})
 				completedEvents = append(completedEvents, CompletedRunEvent{
 					EventID:         termID,
 					Run:             rec.Clone(),
@@ -1360,10 +1591,23 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 	}
 
 	nextHWM := in.cursor.HighWaterMark
-	if in.advanceCursor {
+	switch {
+	case in.advanceCursor:
 		nextHWM = computeNextHighWaterMark(in.cursor.HighWaterMark, in.maxCreatedAt, in.cutoff, c.overlap, in.collectedAt)
 		pageCommit.Cursor = &checkpoint.Cursor{
 			HighWaterMark: nextHWM,
+			Token:         "",
+			UpdatedAt:     in.collectedAt,
+		}
+	case in.nextContinuation != nil:
+		tok, encErr := encodeScanContinuation(*in.nextContinuation)
+		if encErr != nil {
+			c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, encErr)
+			return CollectResult{}, fmt.Errorf("runs: encode scan continuation: %w", encErr)
+		}
+		pageCommit.Cursor = &checkpoint.Cursor{
+			HighWaterMark: nextHWM,
+			Token:         tok,
 			UpdatedAt:     in.collectedAt,
 		}
 	}
@@ -1374,16 +1618,39 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 		return CollectResult{}, err
 	}
 
-	// Build and validate all metric observations BEFORE committing the
-	// checkpoint transaction so invalid observations never advance cursors or
-	// burn deduplication keys.
-	var deltas []telemetry.Observation
-	if len(completedEvents) > 0 {
-		deltas, err = c.buildCompletedDeltas(in.rc.orgID, admission, completedEvents, in.collectedAt)
-		if err != nil {
-			c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
-			return CollectResult{}, err
+	// Build and validate every completed run's scoped counter and duration
+	// histogram observations BEFORE committing, and attach them atomically as
+	// OutboxKindRunMetricDelta records on each terminal EventRecord so a crash
+	// between CommitPage and ApplyDeltas recovers every observation exactly once.
+	for _, ev := range completedEvents {
+		obs, buildErr := c.buildCompletedDeltas(in.rc.orgID, admission, []CompletedRunEvent{ev}, in.collectedAt)
+		if buildErr != nil {
+			c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, buildErr)
+			return CollectResult{}, buildErr
 		}
+		body, encErr := encodePendingMetricDeltas(obs)
+		if encErr != nil {
+			c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, encErr)
+			return CollectResult{}, fmt.Errorf("runs: encode pending metric deltas for %q: %w", ev.Run.ID, encErr)
+		}
+		payload := checkpoint.OutboxPayload{
+			EventID:      ev.EventID,
+			Kind:         OutboxKindRunMetricDelta,
+			SourceTime:   ev.CompletedAt,
+			ObservedTime: in.collectedAt,
+			Body:         body,
+		}
+		pageCommit.Events = append(pageCommit.Events, checkpoint.EventRecord{
+			ID:         ev.EventID,
+			SourceTime: ev.CompletedAt,
+			CounterDeltas: []checkpoint.CounterDelta{
+				{
+					Name:  completedCounterKey(ev.Outcome, ev.Operation),
+					Delta: 1,
+				},
+			},
+			Outbox: &payload,
+		})
 	}
 
 	activeRuns := make([]RunRecord, 0, len(activeByID))
@@ -1403,13 +1670,11 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 		}
 	}
 
-	// Emit completed counter and duration histogram deltas ONLY after durable
-	// checkpoint commit succeeded.
-	if len(deltas) > 0 {
-		if err := c.writer.ApplyDeltas(deltas...); err != nil {
-			c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
-			return CollectResult{}, fmt.Errorf("runs: apply completed deltas for %q: %w", in.org.EffectiveName(), err)
-		}
+	// Apply and acknowledge all pending completed-run metric deltas (including
+	// any newly committed ones) ONLY after the checkpoint commit succeeded.
+	if err := c.drainPendingMetricDeltas(in.streamKey); err != nil {
+		c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
+		return CollectResult{}, fmt.Errorf("runs: apply completed deltas for %q: %w", in.org.EffectiveName(), err)
 	}
 
 	// Publish latest active-run gauges atomically.
@@ -1838,6 +2103,112 @@ func validateCollectInputs(org config.OrganizationConfig, client *transport.Clie
 		return fmt.Errorf("runs: organization name must not be empty")
 	}
 	return nil
+}
+
+func (c *Collector) drainPendingMetricDeltas(streamKey checkpoint.StreamKey) error {
+	records, err := c.checkpoints.PeekOutbox(streamKey, 0)
+	if err != nil {
+		return fmt.Errorf("peek outbox: %w", err)
+	}
+	var deltaSeqs []uint64
+	var allObs []telemetry.Observation
+	for _, rec := range records {
+		if rec.Payload.Kind != OutboxKindRunMetricDelta {
+			continue
+		}
+		obs, decErr := decodePendingMetricDeltas(rec.Payload.Body)
+		if decErr != nil {
+			return fmt.Errorf("decode metric delta seq %d: %w", rec.Seq, decErr)
+		}
+		deltaSeqs = append(deltaSeqs, rec.Seq)
+		allObs = append(allObs, obs...)
+	}
+	if len(deltaSeqs) == 0 {
+		return nil
+	}
+	if len(allObs) > 0 {
+		if err := c.writer.ApplyDeltas(allObs...); err != nil {
+			return err
+		}
+	}
+	if _, err := c.checkpoints.AckOutbox(streamKey, deltaSeqs); err != nil {
+		return fmt.Errorf("ack metric deltas: %w", err)
+	}
+	return nil
+}
+
+func encodePendingMetricDeltas(obs []telemetry.Observation) ([]byte, error) {
+	items := make([]pendingMetricDelta, len(obs))
+	for i, o := range obs {
+		items[i] = pendingMetricDelta{
+			Instrument:     o.Instrument,
+			Scope:          o.Scope,
+			OrganizationID: o.OrganizationID,
+			ProjectID:      o.ProjectID,
+			WorkspaceID:    o.WorkspaceID,
+			Attributes:     slices.Clone(o.Attributes),
+			Value:          o.Value,
+			Histogram:      o.Histogram.Clone(),
+			ObservedAt:     o.ObservedAt.UTC(),
+		}
+	}
+	return json.Marshal(items)
+}
+
+func decodePendingMetricDeltas(raw []byte) ([]telemetry.Observation, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var items []pendingMetricDelta
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
+	}
+	out := make([]telemetry.Observation, len(items))
+	for i, it := range items {
+		out[i] = telemetry.Observation{
+			Instrument:     it.Instrument,
+			Scope:          it.Scope,
+			OrganizationID: it.OrganizationID,
+			ProjectID:      it.ProjectID,
+			WorkspaceID:    it.WorkspaceID,
+			Attributes:     slices.Clone(it.Attributes),
+			Value:          it.Value,
+			Histogram:      it.Histogram.Clone(),
+			ObservedAt:     it.ObservedAt.UTC(),
+		}
+	}
+	return out, nil
+}
+
+func encodeScanContinuation(cont scanContinuation) (string, error) {
+	cont.WindowCutoff = cont.WindowCutoff.UTC()
+	if !cont.TargetHighWater.IsZero() {
+		cont.TargetHighWater = cont.TargetHighWater.UTC()
+	}
+	raw, err := json.Marshal(cont)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func decodeScanContinuation(raw string) (scanContinuation, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return scanContinuation{}, false
+	}
+	var cont scanContinuation
+	if err := json.Unmarshal([]byte(trimmed), &cont); err != nil {
+		return scanContinuation{}, false
+	}
+	if cont.ResumePage <= 1 || cont.WindowCutoff.IsZero() {
+		return scanContinuation{}, false
+	}
+	cont.WindowCutoff = cont.WindowCutoff.UTC()
+	if !cont.TargetHighWater.IsZero() {
+		cont.TargetHighWater = cont.TargetHighWater.UTC()
+	}
+	return cont, true
 }
 
 func encodeActiveRunMeta(meta activeRunMeta) ([]byte, error) {

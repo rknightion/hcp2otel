@@ -2183,3 +2183,524 @@ func TestAdmissionLimitLookbackFloorAndOutboxDisabled(t *testing.T) {
 		}
 	})
 }
+
+// Test 10 (Repair Finding 1): Deep-scan continuation across ticks when
+// MaxOrgRunPages caps a 5-page cold-start backlog, preserving fixed lookback
+// cutoff as the clock advances, reserving page 1 for fresh runs, clearing the
+// continuation token on completion, and sweeping mid-backfill arrivals on the
+// next tick without skips or double counts.
+func TestDeepScanContinuationAcrossTicksAndMidBackfillArrivals(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	dyn := newDynamicRunServer()
+	dyn.defaultPageSize = 2
+
+	makeApplied := func(id string, created time.Time) syntheticRunSpec {
+		return syntheticRunSpec{
+			ID:          id,
+			WorkspaceID: "ws-1",
+			Status:      "applied",
+			Source:      "tfe-api",
+			CreatedAt:   created.Format(time.RFC3339),
+			UpdatedAt:   created.Add(30 * time.Second).Format(time.RFC3339),
+			StatusTimestamps: map[string]string{
+				"plan-queued-at": created.Add(5 * time.Second).Format(time.RFC3339),
+				"planning-at":    created.Add(10 * time.Second).Format(time.RFC3339),
+				"planned-at":     created.Add(20 * time.Second).Format(time.RFC3339),
+				"applying-at":    created.Add(22 * time.Second).Format(time.RFC3339),
+				"applied-at":     created.Add(30 * time.Second).Format(time.RFC3339),
+			},
+		}
+	}
+
+	// Build 5 pages (10 runs) spanning 11:10Z..11:55Z inside the 1h cold-start window (11:00Z..12:00Z).
+	var backlog []syntheticRunSpec
+	for i := 10; i >= 1; i-- {
+		ts := start.Add(-time.Duration(11-i) * 5 * time.Minute) // run-10=11:55Z .. run-01=11:10Z
+		backlog = append(backlog, makeApplied(fmt.Sprintf("run-%02d", i), ts))
+	}
+	dyn.setOrgRuns(backlog)
+
+	ts := httptest.NewServer(dyn)
+	defer ts.Close()
+
+	snapStore, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	cpStore := openTestCheckpointStore(t, t.TempDir(), clk, nil)
+	defer func() { _ = cpStore.Close() }()
+
+	coll, err := runs.NewCollector(runs.Config{
+		Writer:          snapStore,
+		Checkpoints:     cpStore,
+		InitialLookback: 1 * time.Hour,
+		PageSize:        2,
+		MaxOrgRunPages:  2,
+		Clock:           clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "example-org", ID: "org-example-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	streamKey := runs.StreamKey(mustURLHost(t, ts.URL), "org-example-01")
+	ctx := context.Background()
+
+	// Tick 1 (12:00Z): reads 2 pages (pages 1 & 2 -> run-10..run-07), saves continuation token.
+	res1, err := coll.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 1: %v", err)
+	}
+	if res1.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("tick 1 coverage = %q, want partial", res1.Coverage)
+	}
+	if len(res1.CompletedEvents) != 4 {
+		t.Fatalf("tick 1 completed = %d, want 4", len(res1.CompletedEvents))
+	}
+	if dyn.orgPageCalls != 2 {
+		t.Fatalf("tick 1 org page calls = %d, want exactly MaxOrgRunPages (2)", dyn.orgPageCalls)
+	}
+	cur1, hasCur1, err := cpStore.Cursor(streamKey)
+	if err != nil || !hasCur1 || cur1.Token == "" || !cur1.HighWaterMark.IsZero() {
+		t.Fatalf("tick 1 expected persisted continuation token with pinned zero HWM, got cur=%+v hasCur=%v err=%v", cur1, hasCur1, err)
+	}
+
+	// Advance clock 25m (12:25Z: naive cold-start lookback would become 11:25Z and drop run-01..run-03!),
+	// and insert 3 fresh runs at the top of page 1 (run-13, run-12 on page 1; run-11 spills onto page 2).
+	clk.Advance(25 * time.Minute)
+	newRuns := []syntheticRunSpec{
+		makeApplied("run-13", start.Add(24*time.Minute)),
+		makeApplied("run-12", start.Add(23*time.Minute)),
+		makeApplied("run-11", start.Add(22*time.Minute)),
+	}
+	dyn.setOrgRuns(append(newRuns, backlog...))
+
+	// Run ticks until backfill finishes and clears Cursor.Token, advancing clock 20m per tick.
+	completedBackfill := false
+	for tick := 2; tick <= 10; tick++ {
+		beforeCalls := dyn.orgPageCalls
+		res, err := coll.Collect(ctx, org, client)
+		if err != nil {
+			t.Fatalf("Collect tick %d: %v", tick, err)
+		}
+		deltaCalls := dyn.orgPageCalls - beforeCalls
+		if deltaCalls > 2 {
+			t.Fatalf("tick %d made %d org page requests, exceeding MaxOrgRunPages (2)", tick, deltaCalls)
+		}
+		// On tick 2, reserved page 1 must immediately observe newly arrived run-13 and run-12!
+		if tick == 2 {
+			seen13, seen12 := false, false
+			for _, ev := range res.CompletedEvents {
+				if ev.Run.ID == "run-13" {
+					seen13 = true
+				}
+				if ev.Run.ID == "run-12" {
+					seen12 = true
+				}
+			}
+			if !seen13 || !seen12 {
+				t.Fatalf("tick 2 reserved page 1 must discover run-13 and run-12 immediately, got %+v", res.CompletedEvents)
+			}
+		}
+
+		cur, _, err := cpStore.Cursor(streamKey)
+		if err != nil {
+			t.Fatalf("Cursor tick %d: %v", tick, err)
+		}
+		if cur.Token == "" {
+			if res.Coverage != snapshot.CoverageHealthy {
+				t.Fatalf("backfill completion tick %d coverage = %q, want healthy", tick, res.Coverage)
+			}
+			wantTargetHWM := start.Add(-5 * time.Minute) // run-10 (11:55Z)
+			if !cur.HighWaterMark.Equal(wantTargetHWM) {
+				t.Fatalf("backfill completion HWM = %v, want fixed TargetHighWater %v", cur.HighWaterMark, wantTargetHWM)
+			}
+			completedBackfill = true
+			break
+		}
+		clk.Advance(20 * time.Minute)
+	}
+	if !completedBackfill {
+		t.Fatal("deep-scan continuation did not complete within 10 ticks")
+	}
+
+	// Follow-up sweep from HWM 11:55Z (cutoff 11:50Z): page 1+2 holds [run-13, run-12, run-11, run-10(11:55Z)],
+	// so tick A discovers run-11 and saves resume_page=3; tick B reads page 3 ([run-09(11:50Z), run-08(11:45Z)<11:50Z]),
+	// early-terminates, clears Token, and advances HWM to 12:24Z with zero double-counting!
+	clk.Advance(1 * time.Minute)
+	resFollow1, err := coll.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("Collect follow-up tick 1: %v", err)
+	}
+	if len(resFollow1.CompletedEvents) != 1 || resFollow1.CompletedEvents[0].Run.ID != "run-11" {
+		t.Fatalf("expected follow-up tick 1 to sweep only run-11, got %+v", resFollow1.CompletedEvents)
+	}
+	clk.Advance(1 * time.Minute)
+	resFollow2, err := coll.Collect(ctx, org, client)
+	if err != nil {
+		t.Fatalf("Collect follow-up tick 2: %v", err)
+	}
+	if len(resFollow2.CompletedEvents) != 0 || resFollow2.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("expected follow-up tick 2 to complete cleanly with 0 duplicates and healthy coverage, got completed=%d cov=%q", len(resFollow2.CompletedEvents), resFollow2.Coverage)
+	}
+	curFinal, _, err := cpStore.Cursor(streamKey)
+	if err != nil {
+		t.Fatalf("Cursor final: %v", err)
+	}
+	if curFinal.Token != "" || !curFinal.HighWaterMark.Equal(start.Add(24*time.Minute)) {
+		t.Fatalf("unexpected final cursor after follow-up: %+v", curFinal)
+	}
+
+	// Verify ALL 13 runs (run-01..run-13) were counted ONCE and duration count == 13.
+	rv := snapStore.ReadAt(clk.Now())
+	cpOrg, ok := findCounter(rv.Counters, telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-example-01", "", "", map[string]string{
+		telemetry.AttrOutcome: "applied", telemetry.AttrOperation: "plan_apply",
+	})
+	if !ok || cpOrg.Observation.Value != 13 {
+		t.Fatalf("total completed org count = ok:%v val:%v, want 13", ok, cpOrg.Observation.Value)
+	}
+	hpTotal, ok := findHistogram(rv.Histograms, telemetry.MetricRunDuration, "org-example-01", "total", "applied")
+	if !ok || hpTotal.Observation.Histogram.Count != 13 {
+		t.Fatalf("total duration count = ok:%v count:%d, want 13", ok, hpTotal.Observation.Histogram.Count)
+	}
+}
+
+type failingApplyDeltasWriter struct {
+	snapshot.Writer
+	failApply atomic.Bool
+	applyErr  error
+}
+
+func (w *failingApplyDeltasWriter) ApplyDeltas(deltas ...telemetry.Observation) error {
+	if w.failApply.Load() {
+		return w.applyErr
+	}
+	return w.Writer.ApplyDeltas(deltas...)
+}
+
+// Test 11 (Repair Finding 2): Simulates a crash strictly after CommitPage
+// succeeds and before snapshot.Writer.ApplyDeltas succeeds, then restarts with
+// a brand-new snapshot.Store (WITHOUT carrying ExportState) and reopened
+// checkpoint.Store, proving scoped counters (org/project/workspace) AND
+// duration histograms are recovered exactly once without touching transition logs.
+func TestCrashBetweenCommitPageAndApplyDeltasRecoversAllObservations(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	cpDir := t.TempDir()
+	dyn := newDynamicRunServer()
+
+	completed := syntheticRunSpec{
+		ID:          "run-crash-delta-01",
+		WorkspaceID: "ws-1",
+		Status:      "applied",
+		Source:      "tfe-api",
+		CreatedAt:   "2026-12-12T11:50:00Z",
+		UpdatedAt:   "2026-12-12T11:54:00Z",
+		StatusTimestamps: map[string]string{
+			"plan-queued-at": "2026-12-12T11:50:05Z",
+			"planning-at":    "2026-12-12T11:50:20Z", // queue = 15s
+			"planned-at":     "2026-12-12T11:51:10Z", // plan = 50s
+			"applying-at":    "2026-12-12T11:52:00Z",
+			"applied-at":     "2026-12-12T11:54:00Z", // apply = 120s, total = 240s
+		},
+	}
+	dyn.setOrgRuns([]syntheticRunSpec{completed})
+
+	ts := httptest.NewServer(dyn)
+	defer ts.Close()
+
+	inv := buildTestInventory(t, "example-org", "org-example-01", mustURLHost(t, ts.URL), map[string]string{
+		"ws-1": "prj-alpha",
+	}, 100)
+	org := config.OrganizationConfig{Name: "example-org", ID: "org-example-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	streamKey := runs.StreamKey(mustURLHost(t, ts.URL), "org-example-01")
+	ctx := context.Background()
+
+	// Process 1: CommitPage succeeds, then ApplyDeltas fails (simulated crash before writer update).
+	snap1, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	failWriter := &failingApplyDeltasWriter{
+		Writer:   snap1,
+		applyErr: errors.New("simulated crash between CommitPage and ApplyDeltas"),
+	}
+	failWriter.failApply.Store(true)
+
+	cp1 := openTestCheckpointStore(t, cpDir, clk, nil)
+	coll1, err := runs.NewCollector(runs.Config{
+		Writer:      failWriter,
+		Checkpoints: cp1,
+		Inventory:   newStaticInventoryProvider(inv),
+		Clock:       clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector 1: %v", err)
+	}
+
+	if _, err := coll1.Collect(ctx, org, client); err == nil {
+		t.Fatal("expected Collect 1 to fail when ApplyDeltas fails")
+	}
+
+	// Verify dedup key is durable in checkpoint.Store, metric delta is pending in outbox,
+	// and snap1 received zero counters/histograms.
+	hasDedup, err := cp1.HasDedup(streamKey, "run:run-crash-delta-01:terminal")
+	if err != nil || !hasDedup {
+		t.Fatalf("expected terminal dedup key to be durably committed, hasDedup=%v err=%v", hasDedup, err)
+	}
+	pendingOutbox, err := cp1.PeekOutbox(streamKey, 0)
+	if err != nil {
+		t.Fatalf("PeekOutbox after crash: %v", err)
+	}
+	metricDeltaCount, transitionCount := 0, 0
+	for _, rec := range pendingOutbox {
+		switch rec.Payload.Kind {
+		case runs.OutboxKindRunMetricDelta:
+			metricDeltaCount++
+		case runs.OutboxKindRunTransition:
+			transitionCount++
+		}
+	}
+	if metricDeltaCount != 1 || transitionCount != 1 {
+		t.Fatalf("expected 1 pending metric_delta and 1 transition in outbox after crash, got metric_delta=%d transition=%d", metricDeltaCount, transitionCount)
+	}
+	if rv1 := snap1.ReadAt(start); len(rv1.Counters) != 0 || len(rv1.Histograms) != 0 {
+		t.Fatalf("snap1 should have 0 counters/histograms after ApplyDeltas failure, got %+v / %+v", rv1.Counters, rv1.Histograms)
+	}
+	if err := cp1.Close(); err != nil {
+		t.Fatalf("cp1.Close: %v", err)
+	}
+
+	// Process 2: Reopen checkpoint store with a BRAND NEW snapshot.Store (NO ExportState/RestoreState!).
+	clk.Advance(1 * time.Minute)
+	cp2 := openTestCheckpointStore(t, cpDir, clk, nil)
+	defer func() { _ = cp2.Close() }()
+	snap2, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	coll2, err := runs.NewCollector(runs.Config{
+		Writer:      snap2,
+		Checkpoints: cp2,
+		Inventory:   newStaticInventoryProvider(inv),
+		Clock:       clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector 2: %v", err)
+	}
+
+	if _, err := coll2.Collect(ctx, org, client); err != nil {
+		t.Fatalf("Collect after restart: %v", err)
+	}
+
+	// Verify exact recovery of org, project, and workspace counters AND all 4 duration histograms!
+	rv2 := snap2.ReadAt(clk.Now())
+	attrs := map[string]string{telemetry.AttrOutcome: "applied", telemetry.AttrOperation: "plan_apply"}
+	if cp, ok := findCounter(rv2.Counters, telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-example-01", "", "", attrs); !ok || cp.Observation.Value != 1 {
+		t.Fatalf("recovered org counter = ok:%v val:%v, want 1", ok, cp.Observation.Value)
+	}
+	if cp, ok := findCounter(rv2.Counters, telemetry.MetricRunCompleted, telemetry.ScopeProject, "org-example-01", "prj-alpha", "", attrs); !ok || cp.Observation.Value != 1 {
+		t.Fatalf("recovered project counter = ok:%v val:%v, want 1", ok, cp.Observation.Value)
+	}
+	if cp, ok := findCounter(rv2.Counters, telemetry.MetricRunCompleted, telemetry.ScopeWorkspace, "org-example-01", "prj-alpha", "ws-1", attrs); !ok || cp.Observation.Value != 1 {
+		t.Fatalf("recovered workspace counter = ok:%v val:%v, want 1", ok, cp.Observation.Value)
+	}
+	for phase, want := range map[string]float64{"queue": 15, "plan": 50, "apply": 120, "total": 240} {
+		hp, ok := findHistogram(rv2.Histograms, telemetry.MetricRunDuration, "org-example-01", phase, "applied")
+		if !ok || hp.Observation.Histogram.Count != 1 {
+			t.Fatalf("recovered duration %s missing or count != 1: ok=%v hp=%+v", phase, ok, hp)
+		}
+		assertFloatNear(t, "recovered "+phase, hp.Observation.Histogram.Sum, want)
+	}
+
+	// Verify OutboxKindRunMetricDelta was acknowledged while OutboxKindRunTransition remains intact!
+	afterOutbox, err := cp2.PeekOutbox(streamKey, 0)
+	if err != nil {
+		t.Fatalf("PeekOutbox after recovery: %v", err)
+	}
+	if len(afterOutbox) != 1 || afterOutbox[0].Payload.Kind != runs.OutboxKindRunTransition {
+		t.Fatalf("expected only 1 untouched transition log left in outbox, got %+v", afterOutbox)
+	}
+
+	// Tick 3: verify zero double-counting on subsequent poll.
+	clk.Advance(1 * time.Minute)
+	if _, err := coll2.Collect(ctx, org, client); err != nil {
+		t.Fatalf("Collect tick 3: %v", err)
+	}
+	rv3 := snap2.ReadAt(clk.Now())
+	cpOrg3, _ := findCounter(rv3.Counters, telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "org-example-01", "", "", attrs)
+	if cpOrg3.Observation.Value != 1 {
+		t.Fatalf("counter double-counted after recovery: got %v, want 1", cpOrg3.Observation.Value)
+	}
+	hpTotal3, _ := findHistogram(rv3.Histograms, telemetry.MetricRunDuration, "org-example-01", "total", "applied")
+	if hpTotal3.Observation.Histogram.Count != 1 {
+		t.Fatalf("histogram double-counted after recovery: got count %d, want 1", hpTotal3.Observation.Histogram.Count)
+	}
+}
+
+// Test 12 (Repair Finding 3): When org.ID is omitted and inventory has not yet
+// published a snapshot, Collector resolves the immutable organization ID via
+// GET /api/v2/organizations/{name} BEFORE creating any checkpoint stream or
+// snapshot partition, so later inventory arrival continues seamlessly on the
+// exact same stream without double-counting or stranding active runs.
+func TestResolveImmutableOrgIDBeforeCheckpointing(t *testing.T) {
+	t.Run("resolves_immutable_id_before_inventory_and_avoids_stream_split", func(t *testing.T) {
+		start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(start)
+
+		srv, ts, err := fixture.StartTestServer(fixture.Options{
+			Clock:       clk,
+			ValidTokens: []string{"synthetic-runs-token"},
+		})
+		if err != nil {
+			t.Fatalf("StartTestServer: %v", err)
+		}
+		defer ts.Close()
+
+		snapStore, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+		cpStore := openTestCheckpointStore(t, t.TempDir(), clk, nil)
+		defer func() { _ = cpStore.Close() }()
+
+		invColl, err := inventory.NewCollector(inventory.Config{
+			Writer: snapStore,
+			Clock:  clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("inventory.NewCollector: %v", err)
+		}
+
+		runsColl, err := runs.NewCollector(runs.Config{
+			Writer:          snapStore,
+			Checkpoints:     cpStore,
+			Inventory:       invColl, // initially empty!
+			InitialLookback: 3 * time.Hour,
+			Clock:           clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("runs.NewCollector: %v", err)
+		}
+
+		// org.ID is intentionally omitted!
+		org := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+		ctx := context.Background()
+
+		// Tick 1: inventory has NOT run yet; runs collector resolves org-example-01 via /api/v2/organizations/example-org.
+		res1, err := runsColl.Collect(ctx, org, client)
+		if err != nil {
+			t.Fatalf("runs.Collect before inventory: %v", err)
+		}
+		if res1.OrganizationID != "org-example-01" {
+			t.Fatalf("resolved OrganizationID = %q, want org-example-01", res1.OrganizationID)
+		}
+		if got := srv.Accounting().RouteCount("/api/v2/organizations/{organization_name}"); got != 1 {
+			t.Fatalf("expected 1 organization metadata lookup, got %d", got)
+		}
+
+		streams1, err := cpStore.ListStreams()
+		if err != nil {
+			t.Fatalf("ListStreams: %v", err)
+		}
+		if len(streams1) != 1 || streams1[0].Organization != "org-example-01" {
+			t.Fatalf("expected single immutable-ID stream org-example-01, got %+v", streams1)
+		}
+
+		// Now inventory runs and populates OrgInventory{OrganizationID: "org-example-01", ...}.
+		if _, err := invColl.Collect(ctx, org, client); err != nil {
+			t.Fatalf("inventory.Collect: %v", err)
+		}
+		orgLookupsAfterInv := srv.Accounting().RouteCount("/api/v2/organizations/{organization_name}")
+
+		// Tick 2: runs collector continues on the EXACT same org-example-01 stream with zero extra org lookups and zero double counts!
+		clk.Advance(1 * time.Minute)
+		res2, err := runsColl.Collect(ctx, org, client)
+		if err != nil {
+			t.Fatalf("runs.Collect after inventory: %v", err)
+		}
+		if len(res2.CompletedEvents) != 0 {
+			t.Fatalf("inventory arrival caused duplicate completed counts: %+v", res2.CompletedEvents)
+		}
+		if got := srv.Accounting().RouteCount("/api/v2/organizations/{organization_name}"); got != orgLookupsAfterInv {
+			t.Fatalf("runs collector should not re-fetch org metadata once resolved, calls=%d want=%d", got, orgLookupsAfterInv)
+		}
+		streams2, err := cpStore.ListStreams()
+		if err != nil {
+			t.Fatalf("ListStreams 2: %v", err)
+		}
+		if len(streams2) != 1 || streams2[0].Organization != "org-example-01" {
+			t.Fatalf("expected still only 1 stream (org-example-01), got %+v", streams2)
+		}
+
+		rv := snapStore.ReadAt(clk.Now())
+		var totalCompleted float64
+		for _, cp := range rv.Counters {
+			if cp.Observation.Instrument == telemetry.MetricRunCompleted && cp.Observation.Scope == telemetry.ScopeOrganization {
+				totalCompleted += cp.Observation.Value
+			}
+		}
+		if totalCompleted != 4 {
+			t.Fatalf("total completed org count = %v, want 4 (no double-counting)", totalCompleted)
+		}
+	})
+
+	t.Run("failed_org_id_lookup_creates_no_name_keyed_stream_and_clears_fallback_partition_on_recovery", func(t *testing.T) {
+		start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		clk := scheduler.NewFakeClock(start)
+
+		srv, ts, err := fixture.StartTestServer(fixture.Options{
+			Clock:       clk,
+			ValidTokens: []string{"synthetic-runs-token"},
+		})
+		if err != nil {
+			t.Fatalf("StartTestServer: %v", err)
+		}
+		defer ts.Close()
+
+		srv.AddFault(fixture.FaultRule{
+			Route: "/api/v2/organizations/{organization_name}",
+			Kind:  fixture.FaultForbidden,
+		})
+
+		snapStore, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+		cpStore := openTestCheckpointStore(t, t.TempDir(), clk, nil)
+		defer func() { _ = cpStore.Close() }()
+
+		runsColl, err := runs.NewCollector(runs.Config{
+			Writer:          snapStore,
+			Checkpoints:     cpStore,
+			InitialLookback: 3 * time.Hour,
+			Clock:           clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("runs.NewCollector: %v", err)
+		}
+
+		org := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+		client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+		ctx := context.Background()
+
+		if _, err := runsColl.Collect(ctx, org, client); !transport.IsDeniedOrHidden(err) {
+			t.Fatalf("expected denied error when org metadata lookup returns 403, got %v", err)
+		}
+
+		// Zero checkpoint streams must exist (no throwaway name-keyed stream!).
+		streams, err := cpStore.ListStreams()
+		if err != nil {
+			t.Fatalf("ListStreams: %v", err)
+		}
+		if len(streams) != 0 {
+			t.Fatalf("failed org ID lookup must not create a checkpoint stream, got %+v", streams)
+		}
+
+		// Clear fault and retry: canonical org-example-01 publishes and temporary example-org failure partition is removed.
+		srv.ClearFaults()
+		clk.Advance(1 * time.Minute)
+		res, err := runsColl.Collect(ctx, org, client)
+		if err != nil {
+			t.Fatalf("Collect after clearing org metadata fault: %v", err)
+		}
+		if res.OrganizationID != "org-example-01" {
+			t.Fatalf("OrganizationID = %q, want org-example-01", res.OrganizationID)
+		}
+		rv := snapStore.ReadAt(clk.Now())
+		for _, p := range rv.Partitions {
+			if p.Key.Collector == "runs" && p.Key.OrganizationID == "example-org" {
+				t.Fatalf("stale name-keyed fallback failure partition should have been removed: %+v", p)
+			}
+		}
+	})
+}
