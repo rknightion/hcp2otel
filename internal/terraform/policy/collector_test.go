@@ -1709,6 +1709,399 @@ func TestMultiCheckRunListInProgressStageAndDiscovery(t *testing.T) {
 	}
 }
 
+func TestTerminalStageRemainsTraversableUntilChildrenCollected(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	_, store := newExtendedStore(t, clk.Now)
+	cp := openTestCheckpoints(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	srv.policyChecks["pchk-cap"] = fixture.Resource{
+		ID:         "pchk-cap",
+		Type:       "policy-checks",
+		Attributes: map[string]any{"status": "passed", "result": map[string]any{"result": true, "passed": 1}},
+	}
+	srv.taskStages["ts-cap"] = fixture.Resource{
+		ID:         "ts-cap",
+		Type:       "task-stages",
+		Attributes: map[string]any{"stage": "post_plan", "status": "passed"},
+		Relationships: map[string]any{
+			"run":                map[string]any{"data": map[string]any{"id": "run-cap", "type": "runs"}},
+			"task-results":       map[string]any{"data": []any{map[string]any{"id": "tr-cap", "type": "task-results"}}},
+			"policy-evaluations": map[string]any{"data": []any{map[string]any{"id": "pe-cap", "type": "policy-evaluations"}}},
+		},
+	}
+	srv.taskResults["tr-cap"] = fixture.Resource{
+		ID:   "tr-cap",
+		Type: "task-results",
+		Attributes: map[string]any{
+			"stage":                            "post_plan",
+			"status":                           "passed",
+			"workspace-task-enforcement-level": "mandatory",
+		},
+	}
+	srv.policyEvaluations["pe-cap"] = fixture.Resource{
+		ID:         "pe-cap",
+		Type:       "policy-evaluations",
+		Attributes: map[string]any{"policy-kind": "opa", "status": "passed"},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	// Cap at 2 fetches on tick 1: pchk-cap (1) + ts-cap (2), hitting cap right
+	// before fetching ts-cap's children (tr-cap and pe-cap).
+	coll1, err := policy.NewCollector(policy.Config{
+		Writer:            store,
+		Checkpoints:       cp,
+		MaxFetchesPerTick: 2,
+		Clock:             clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector 1: %v", err)
+	}
+
+	coll1.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:             "run-cap",
+				OrganizationID: "org-ex-01",
+				WorkspaceID:    "ws-1",
+				Status:         "applied",
+				Terminal:       true,
+				PolicyCheckIDs: []string{"pchk-cap"},
+				TaskStageIDs:   []string{"ts-cap"},
+			},
+		},
+	})
+
+	res1, err := coll1.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 1: %v", err)
+	}
+	if !res1.Capped || res1.PendingRunsRemaining != 1 {
+		t.Fatalf("expected tick 1 to cap before stage children, got capped=%v pending=%d", res1.Capped, res1.PendingRunsRemaining)
+	}
+
+	// Tick 2 with headroom: ts-cap must be traversed again to collect tr-cap
+	// and pe-cap, without double-counting ts-cap itself.
+	coll2, err := policy.NewCollector(policy.Config{
+		Writer:            store,
+		Checkpoints:       cp,
+		MaxFetchesPerTick: 10,
+		Clock:             clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector 2: %v", err)
+	}
+	clk.Advance(1 * time.Minute)
+	res2, err := coll2.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 2: %v", err)
+	}
+	if res2.Capped || res2.PendingRunsRemaining != 0 {
+		t.Fatalf("expected tick 2 to complete cleanly, got capped=%v pending=%d", res2.Capped, res2.PendingRunsRemaining)
+	}
+
+	view := store.ReadAt(clk.Now())
+	if v, ok := findCounterValue(t, view, policy.MetricTaskStageCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrStage: "post_plan", telemetry.AttrStatus: "passed",
+	}); !ok || v != 1 {
+		t.Errorf("task_stage(post_plan, passed) = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view, policy.MetricTaskResultCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrStage: "post_plan", telemetry.AttrEnforcement: "mandatory", telemetry.AttrStatus: "passed",
+	}); !ok || v != 1 {
+		t.Errorf("task_result(post_plan, mandatory, passed) = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view, policy.MetricPolicyEvaluationCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrPolicyKind: "opa", policy.AttrStage: "post_plan", telemetry.AttrResult: "passed",
+	}); !ok || v != 1 {
+		t.Errorf("policy_evaluation(opa, post_plan, passed) = (%v, %v), want (1, true)", v, ok)
+	}
+}
+
+func TestAllSurfacesTransientFailureRequeuesDrainedRuns(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	_, store := newExtendedStore(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	srv.policySetsStatus = http.StatusServiceUnavailable
+	srv.policyCheckStatusCode["pchk-503"] = http.StatusServiceUnavailable
+	srv.policyChecks["pchk-503"] = fixture.Resource{
+		ID:         "pchk-503",
+		Type:       "policy-checks",
+		Attributes: map[string]any{"status": "passed", "result": map[string]any{"result": true, "passed": 1}},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{
+		Origin: ts.URL,
+		Token:  org.Token,
+		Clock:  clk,
+		Retry:  transport.RetryPolicy{MaxAttempts: 1},
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	coll, err := policy.NewCollector(policy.Config{
+		Writer: store,
+		Clock:  clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:             "run-503",
+				OrganizationID: "org-ex-01",
+				WorkspaceID:    "ws-1",
+				Status:         "applied",
+				Terminal:       true,
+				PolicyCheckIDs: []string{"pchk-503"},
+			},
+		},
+	})
+
+	if _, err := coll.Collect(context.Background(), org, client); err == nil {
+		t.Fatal("expected Collect tick 1 to fail when all surfaces return 503")
+	}
+	if got := coll.PendingRunCount(org.EffectiveName()); got != 1 {
+		t.Fatalf("expected drained run to be requeued after all-surfaces failure, pending=%d", got)
+	}
+
+	// Recover both upstream surfaces without re-sending OnRunsChanged.
+	srv.mu.Lock()
+	srv.policySetsStatus = http.StatusOK
+	srv.policyCheckStatusCode["pchk-503"] = http.StatusOK
+	srv.mu.Unlock()
+
+	clk.Advance(1 * time.Minute)
+	res, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 2 after recovery: %v", err)
+	}
+	if res.Coverage != snapshot.CoverageHealthy || len(res.PolicyChecks) != 1 {
+		t.Fatalf("expected recovered healthy collection with 1 check, got cov=%q checks=%d", res.Coverage, len(res.PolicyChecks))
+	}
+}
+
+func TestDeferredRunsSurviveCheckpointRestartAfterCappedTick(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	cpDir := filepath.Join(t.TempDir(), "cp")
+	cp1, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("checkpoint.Open 1: %v", err)
+	}
+	_, store1 := newExtendedStore(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	for i := 1; i <= 3; i++ {
+		id := fmt.Sprintf("pchk-def-%d", i)
+		srv.policyChecks[id] = fixture.Resource{
+			ID:         id,
+			Type:       "policy-checks",
+			Attributes: map[string]any{"status": "passed", "result": map[string]any{"result": true, "passed": 1}},
+		}
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	coll1, err := policy.NewCollector(policy.Config{
+		Writer:            store1,
+		Checkpoints:       cp1,
+		MaxFetchesPerTick: 1,
+		Clock:             clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector 1: %v", err)
+	}
+
+	var changes []runs.ChangedRun
+	for i := 1; i <= 3; i++ {
+		changes = append(changes, runs.ChangedRun{
+			Kind: runs.ChangeCompleted,
+			Run: runs.RunRecord{
+				ID:             fmt.Sprintf("run-def-%d", i),
+				OrganizationID: "org-ex-01",
+				WorkspaceID:    "ws-1",
+				Status:         "applied",
+				Terminal:       true,
+				PolicyCheckIDs: []string{fmt.Sprintf("pchk-def-%d", i)},
+			},
+		})
+	}
+	coll1.OnRunsChanged(context.Background(), org, changes)
+
+	res1, err := coll1.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect tick 1: %v", err)
+	}
+	if !res1.Capped || res1.PendingRunsRemaining != 2 {
+		t.Fatalf("expected tick 1 capped with 2 deferred runs, got capped=%v pending=%d", res1.Capped, res1.PendingRunsRemaining)
+	}
+	if err := cp1.Close(); err != nil {
+		t.Fatalf("cp1.Close: %v", err)
+	}
+
+	// Reopen checkpoint store in a fresh collector (empty in-memory queue).
+	cp2, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("checkpoint.Open 2: %v", err)
+	}
+	defer func() { _ = cp2.Close() }()
+
+	_, store2 := newExtendedStore(t, clk.Now)
+	coll2, err := policy.NewCollector(policy.Config{
+		Writer:            store2,
+		Checkpoints:       cp2,
+		MaxFetchesPerTick: 10,
+		Clock:             clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector 2: %v", err)
+	}
+
+	clk.Advance(1 * time.Minute)
+	res2, err := coll2.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect after restart: %v", err)
+	}
+	if res2.Capped || len(res2.PolicyChecks) != 2 {
+		t.Fatalf("expected 2 deferred checks collected after restart, got capped=%v checks=%d", res2.Capped, len(res2.PolicyChecks))
+	}
+	view2 := store2.ReadAt(clk.Now())
+	if v, ok := findGaugeValue(t, view2, telemetry.MetricPolicyCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "unknown", telemetry.AttrResult: "passed",
+	}); !ok || v != 3 {
+		t.Errorf("MetricPolicyCount after restart = (%v, %v), want (3, true)", v, ok)
+	}
+}
+
+func TestFallbackProbeRetainsDiscoveredCheckIDsAcrossOverride(t *testing.T) {
+	clk := fixture.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	_, store := newExtendedStore(t, clk.Now)
+	cp := openTestCheckpoints(t, clk.Now)
+
+	srv := newMockPolicyServer()
+	srv.policyChecks["pchk-probe"] = fixture.Resource{
+		ID:         "pchk-probe",
+		Type:       "policy-checks",
+		Attributes: map[string]any{"status": "soft_failed", "result": map[string]any{"result": false, "soft-failed": 1}},
+		Relationships: map[string]any{
+			"run": map[string]any{"data": map[string]any{"id": "run-probe", "type": "runs"}},
+		},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-ex-01",
+		APIURL: ts.URL,
+		Token:  config.NewSecret("synth-tok"),
+	}
+	client, err := transport.NewClient(transport.ClientConfig{Origin: ts.URL, Token: org.Token, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	coll, err := policy.NewCollector(policy.Config{
+		Writer:      store,
+		Checkpoints: cp,
+		Clock:       clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	// Queue run with NO PolicyCheckIDs, triggering the fallback probe.
+	coll.OnRunsChanged(context.Background(), org, []runs.ChangedRun{
+		{
+			Kind: runs.ChangeTransition,
+			Run: runs.RunRecord{
+				ID:             "run-probe",
+				OrganizationID: "org-ex-01",
+				WorkspaceID:    "ws-1",
+				Status:         "policy_override",
+				Terminal:       false,
+			},
+		},
+	})
+
+	if _, err := coll.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("Collect tick 1: %v", err)
+	}
+	view1 := store.ReadAt(clk.Now())
+	if v, ok := findGaugeValue(t, view1, telemetry.MetricPolicyCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "soft_mandatory", telemetry.AttrResult: "soft_failed",
+	}); !ok || v != 1 {
+		t.Fatalf("tick 1 soft_failed = (%v, %v), want (1, true)", v, ok)
+	}
+
+	// Operator overrides the check; tick 2 polls using retained PolicyCheckIDs.
+	srv.mu.Lock()
+	chk := srv.policyChecks["pchk-probe"]
+	chk.Attributes["status"] = "overridden"
+	srv.policyChecks["pchk-probe"] = chk
+	srv.mu.Unlock()
+
+	clk.Advance(1 * time.Minute)
+	if _, err := coll.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("Collect tick 2: %v", err)
+	}
+	if got := srv.count("/api/v2/policy-checks/pchk-probe"); got != 1 {
+		t.Errorf("expected direct fetch to /policy-checks/pchk-probe on tick 2, got %d", got)
+	}
+
+	view2 := store.ReadAt(clk.Now())
+	if v, ok := findGaugeValue(t, view2, telemetry.MetricPolicyCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrEnforcement: "soft_mandatory", telemetry.AttrResult: "overridden",
+	}); !ok || v != 1 {
+		t.Errorf("tick 2 overridden = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := findCounterValue(t, view2, policy.MetricPolicyOverrideCount, telemetry.ScopeOrganization, map[string]string{
+		policy.AttrPolicyKind: "sentinel",
+	}); !ok || v != 1 {
+		t.Errorf("sentinel override counter = (%v, %v), want (1, true)", v, ok)
+	}
+}
+
 func extractTestHost(rawURL string) string {
 	idx := strings.Index(rawURL, "://")
 	if idx < 0 {

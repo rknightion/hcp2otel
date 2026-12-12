@@ -551,10 +551,6 @@ func (c *Collector) collectWithOptions(
 		return CollectResult{}, err
 	}
 
-	if len(detailOut.requeue) > 0 {
-		c.requeueRuns(st, detailOut.requeue)
-	}
-
 	// Determine whether any policy surface succeeded or if everything was
 	// denied/unavailable without usable prior data.
 	totalAttempted := len(workQueue)
@@ -567,6 +563,7 @@ func (c *Collector) collectWithOptions(
 		len(trackedChecks) == 0
 
 	if allFailed && totalAttempted > 0 {
+		c.requeueRuns(st, queuedRuns)
 		failErr := psOutcome.err
 		if detailOut.transientErr != nil {
 			failErr = detailOut.transientErr
@@ -592,6 +589,7 @@ func (c *Collector) collectWithOptions(
 		if c.checkpoints != nil {
 			rawMeta, encErr := json.Marshal(chk)
 			if encErr != nil {
+				c.requeueRuns(st, queuedRuns)
 				return CollectResult{}, fmt.Errorf("policy: encode tracked check %q: %w", chk.ID, encErr)
 			}
 			ts := chk.ObservedAt
@@ -610,12 +608,15 @@ func (c *Collector) collectWithOptions(
 	prunedCheckEntityIDs := pruneTrackedChecks(trackedChecks, collectedAt, c.gaugeRetention, c.maxTrackedChecks)
 	pageCommit.ActiveDeletes = append(pageCommit.ActiveDeletes, prunedCheckEntityIDs...)
 
-	// Persist runs with still-non-terminal checks/stages/evaluations, and delete
-	// completed runs from active pending storage.
-	for _, r := range detailOut.stillPending {
+	// Persist both still-pending runs and fetch-cap-deferred runs in durable
+	// checkpoint state so a restart after a capped tick does not lose queued
+	// work, and delete completed runs from active pending storage.
+	durablePending := mergeWorkQueue(detailOut.stillPending, detailOut.requeue, rc.projectByWorkspace)
+	for _, r := range durablePending {
 		if c.checkpoints != nil {
 			rawRun, encErr := json.Marshal(r)
 			if encErr != nil {
+				c.requeueRuns(st, queuedRuns)
 				return CollectResult{}, fmt.Errorf("policy: encode pending run %q: %w", r.ID, encErr)
 			}
 			pageCommit.ActiveUpserts = append(pageCommit.ActiveUpserts, checkpoint.ActiveEntity{
@@ -644,6 +645,7 @@ func (c *Collector) collectWithOptions(
 	// transactions so validation failures never burn deduplication keys.
 	admission, err := c.resolveAdmission(rc, trackedChecks, detailOut)
 	if err != nil {
+		c.requeueRuns(st, queuedRuns)
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return CollectResult{}, err
 	}
@@ -657,12 +659,14 @@ func (c *Collector) collectWithOptions(
 	omitEmptyPolicyZeros := detailOut.deniedCount > 0 || detailOut.transientErr != nil
 	gaugeObs, err := c.buildGaugeObservations(rc.orgID, admission, trackedChecks, psOutcome, omitEmptyPolicyZeros, collectedAt)
 	if err != nil {
+		c.requeueRuns(st, queuedRuns)
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return CollectResult{}, err
 	}
 
 	counterDeltas, err := c.buildCounterDeltas(rc.orgID, admission, detailOut, collectedAt)
 	if err != nil {
+		c.requeueRuns(st, queuedRuns)
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return CollectResult{}, err
 	}
@@ -670,6 +674,7 @@ func (c *Collector) collectWithOptions(
 	if c.checkpoints != nil {
 		if hasPageCommitWork(pageCommit) {
 			if _, err := c.checkpoints.CommitPage(streamKey, pageCommit); err != nil {
+				c.requeueRuns(st, queuedRuns)
 				c.recordFailure(ctx, partKey, interval, collectedAt, err)
 				return CollectResult{}, fmt.Errorf("policy: commit checkpoint for %q: %w", effectiveName, err)
 			}
@@ -687,6 +692,10 @@ func (c *Collector) collectWithOptions(
 			nextPending[r.ID] = r.Clone()
 		}
 		st.memPendingRuns = nextPending
+	}
+
+	if len(detailOut.requeue) > 0 {
+		c.requeueRuns(st, detailOut.requeue)
 	}
 
 	if len(counterDeltas) > 0 {
@@ -859,20 +868,24 @@ func (c *Collector) processWorkQueue(
 			break
 		}
 
-		res, err := c.processRun(ctx, rc, client, dedup, seen, run, &out, now)
+		runCopy := run.Clone()
+		res, err := c.processRun(ctx, rc, client, dedup, seen, &runCopy, &out, now)
 		if err != nil {
 			return out, err
 		}
 		if res.hitCap {
 			out.capped = true
 			out.partial = true
-			out.requeue = append(out.requeue, queue[idx:]...)
+			out.requeue = append(out.requeue, runCopy)
+			if idx+1 < len(queue) {
+				out.requeue = append(out.requeue, queue[idx+1:]...)
+			}
 			break
 		}
 		if res.keepPending {
-			pendingNextMap[run.ID] = run
+			pendingNextMap[runCopy.ID] = runCopy
 		} else {
-			completedIDs[run.ID] = struct{}{}
+			completedIDs[runCopy.ID] = struct{}{}
 		}
 	}
 
@@ -903,7 +916,7 @@ func (c *Collector) processRun(
 	client *transport.Client,
 	dedup *tickDedupView,
 	seen *seenTick,
-	run runs.RunRecord,
+	run *runs.RunRecord,
 	out *workQueueOutcome,
 	now time.Time,
 ) (runProcessOutcome, error) {
@@ -990,7 +1003,7 @@ func (c *Collector) processRun(
 				}
 			}
 		}
-	} else if len(run.TFPolicyEvaluationIDs) == 0 && len(run.TaskStageIDs) == 0 && runIndicatesPolicyActivity(run) {
+	} else if len(run.TFPolicyEvaluationIDs) == 0 && len(run.TaskStageIDs) == 0 && runIndicatesPolicyActivity(*run) {
 		probeKey := "probe:pchk:" + run.ID
 		probed, err := dedup.has(probeKey)
 		if err != nil {
@@ -1008,9 +1021,12 @@ func (c *Collector) processRun(
 				}
 			} else {
 				out.succeededFetches++
-				dedup.stage(probeKey)
-				out.terminalDedupIDs = append(out.terminalDedupIDs, probeKey)
+				discoveredIDs := make([]string, 0, len(items))
+				allTerminal := true
 				for _, item := range items {
+					if item.ID != "" {
+						discoveredIDs = append(discoveredIDs, item.ID)
+					}
 					if _, ok := seen.policyChecks[item.ID]; ok {
 						continue
 					}
@@ -1023,14 +1039,25 @@ func (c *Collector) processRun(
 					chk, decErr := decodePolicyCheckResource(item, rc.orgID, run.ID, run.WorkspaceID, run.ProjectID, run.Terminal, now)
 					if decErr != nil {
 						out.partial = true
+						allTerminal = false
 						continue
 					}
 					if err := c.recordPolicyCheck(chk, dedup, out, now); err != nil {
 						return runProcessOutcome{}, err
 					}
 					if !chk.Terminal {
+						allTerminal = false
 						keepPending = true
 					}
+				}
+				if len(discoveredIDs) > 0 {
+					run.PolicyCheckIDs = unionIDs(run.PolicyCheckIDs, discoveredIDs)
+				}
+				// Only retire the fallback probe once every discovered check is
+				// terminal (or when a terminal run confirmed empty checks).
+				if (len(items) > 0 && allTerminal) || (len(items) == 0 && run.Terminal) {
+					dedup.stage(probeKey)
+					out.terminalDedupIDs = append(out.terminalDedupIDs, probeKey)
 				}
 			}
 		}
@@ -1121,7 +1148,7 @@ func (c *Collector) processRun(
 
 	// 3. Task stages -> task results & stage policy evaluations.
 	if len(run.TaskStageIDs) > 0 {
-		stageRes, err := c.processRunTaskStages(ctx, rc, client, dedup, seen, run, out, now)
+		stageRes, err := c.processRunTaskStages(ctx, rc, client, dedup, seen, *run, out, now)
 		if err != nil {
 			return runProcessOutcome{}, err
 		}
@@ -1238,8 +1265,10 @@ func (c *Collector) processRunTaskStages(
 		if err := c.recordTaskStage(stage, dedup, out, now); err != nil {
 			return runProcessOutcome{}, err
 		}
+		stageChildrenIncomplete := false
 		if !stage.Terminal {
 			keepPending = true
+			stageChildrenIncomplete = true
 		}
 
 		// Fetch task results referenced by this task stage.
@@ -1267,6 +1296,7 @@ func (c *Collector) processRunTaskStages(
 				if fetchErr != nil {
 					if handleDetailError(fetchErr, out) {
 						keepPending = true
+						stageChildrenIncomplete = true
 					}
 					continue
 				}
@@ -1285,6 +1315,7 @@ func (c *Collector) processRunTaskStages(
 			}
 			if !trRec.Terminal {
 				keepPending = true
+				stageChildrenIncomplete = true
 			}
 		}
 
@@ -1301,7 +1332,17 @@ func (c *Collector) processRunTaskStages(
 			}
 			if peRes.keepPending {
 				keepPending = true
+				stageChildrenIncomplete = true
 			}
+		}
+
+		// Only retire the stage from future traversal once the stage itself is
+		// terminal AND all of its child task results and policy evaluations
+		// completed without hitting fetch caps or retryable errors.
+		if stage.Terminal && !stageChildrenIncomplete {
+			termKey := terminalTaskStageKey(stage.ID)
+			dedup.stage(termKey)
+			out.terminalDedupIDs = append(out.terminalDedupIDs, termKey)
 		}
 	}
 
@@ -1542,10 +1583,6 @@ func (c *Collector) recordTaskStage(
 		out.newTerminalStages = append(out.newTerminalStages, stage.Clone())
 		out.events = append(out.events, c.buildTaskStageEvent(stageKey, stage, now))
 	}
-
-	termKey := terminalTaskStageKey(stage.ID)
-	dedup.stage(termKey)
-	out.terminalDedupIDs = append(out.terminalDedupIDs, termKey)
 	return nil
 }
 
