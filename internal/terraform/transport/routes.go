@@ -135,6 +135,27 @@ var approvedRoutes = compileApprovedRoutes([]approvedRouteDef{
 	{AuthScopeAPI, "/api/v2/workspaces/{workspace_id}/run-triggers", telemetry.ValueUnknown, nil},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/varsets", telemetry.ValueUnknown, nil},
 
+	// Follow-up read-only metadata routes (#44, #45, #46, #47; AuthScopeAPI).
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/feature-sets", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/subscriptions/{id}", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/vcs-events", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/oauth-clients", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/github-app-installations", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/policy-evaluations/{policy_evaluation_id}/policy-set-outcomes", "policy_checks", nil},
+	{AuthScopeAPI, "/api/v2/policy-set-outcomes/{policy_set_outcome_id}", "policy_checks", nil},
+	{AuthScopeAPI, "/api/v2/tf-policy-evaluations/{tf_policy_evaluation_id}/tf-policy-set-outcomes", "policy_checks", nil},
+	{AuthScopeAPI, "/api/v2/tf-policy-set-outcomes/{id}", "policy_checks", nil},
+	{AuthScopeAPI, "/api/v2/task-results/{task_result_id}/outcomes", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/token-ttl-policies", "team_tokens", nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/authentication-token", "team_tokens", nil},
+	{AuthScopeAPI, "/api/v2/agent-pools/{agent_pool_id}/authentication-tokens", "team_tokens", nil},
+	{AuthScopeAPI, "/api/v2/stacks/{stack_id}/stack-deployments", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/stacks/{stack_id}/stack-deployments/{deployment}/stack-deployment-runs", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/recoverable-items", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/workspace-transfers", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/hyok-configurations", telemetry.ValueUnknown, nil},
+	{AuthScopeAPI, "/api/v2/hyok-configurations/{hyok_configuration_id}/hyok-customer-key-versions", telemetry.ValueUnknown, nil},
+
 	// Audit Trail API route (AuthScopeAudit only).
 	{AuthScopeAudit, "/api/v2/organization/audit-trail", "audit_trail", nil},
 
