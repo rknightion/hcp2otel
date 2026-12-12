@@ -324,6 +324,20 @@ func (rt *scopedRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			Message:   fmt.Sprintf("read-only transport rejects HTTP method %s", req.Method),
 		}
 	}
+	if req.URL.Opaque != "" {
+		return nil, &Error{
+			Class:     ClassMalformed,
+			AuthScope: rt.scope,
+			Message:   "opaque request URL blocked before attaching credentials",
+		}
+	}
+	if req.URL.User != nil {
+		return nil, &Error{
+			Class:     ClassMalformed,
+			AuthScope: rt.scope,
+			Message:   "request URL userinfo blocked before attaching credentials",
+		}
+	}
 	if !sameOrigin(rt.origin, req.URL) {
 		return nil, &Error{
 			Class:     ClassMalformed,
@@ -338,11 +352,31 @@ func (rt *scopedRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			Message:   "mismatched Host header blocked before attaching credentials",
 		}
 	}
-	if _, ok := MatchApprovedRoute(rt.scope, req.URL.Path); !ok {
+	route, ok := MatchApprovedRoute(rt.scope, req.URL.Path)
+	if !ok {
 		return nil, &Error{
 			Class:     ClassMalformed,
 			AuthScope: rt.scope,
 			Message:   fmt.Sprintf("path %q is not approved for auth scope %q", req.URL.Path, rt.scope),
+		}
+	}
+	escapedPath := req.URL.EscapedPath()
+	escapedRoute, ok := MatchApprovedRoute(rt.scope, escapedPath)
+	if !ok || escapedRoute.PathTemplate != route.PathTemplate {
+		return nil, &Error{
+			Class:     ClassMalformed,
+			AuthScope: rt.scope,
+			Message:   fmt.Sprintf("escaped path %q is not approved for auth scope %q", escapedPath, rt.scope),
+		}
+	}
+	if req.URL.RawPath != "" {
+		rawRoute, ok := MatchApprovedRoute(rt.scope, req.URL.RawPath)
+		if !ok || rawRoute.PathTemplate != route.PathTemplate || req.URL.RawPath != escapedPath {
+			return nil, &Error{
+				Class:     ClassMalformed,
+				AuthScope: rt.scope,
+				Message:   "smuggled RawPath blocked before attaching credentials",
+			}
 		}
 	}
 
@@ -1061,8 +1095,8 @@ func validateOrigin(raw string) (*url.URL, error) {
 	if u.Host == "" {
 		return nil, fmt.Errorf("origin URL %q must include a host", trimmed)
 	}
-	if u.User != nil {
-		return nil, fmt.Errorf("origin URL must not contain userinfo")
+	if u.User != nil || u.Opaque != "" {
+		return nil, fmt.Errorf("origin URL must not contain userinfo or opaque data")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return nil, fmt.Errorf("origin URL %q must not contain query or fragment", trimmed)
@@ -1077,7 +1111,7 @@ func validateOrigin(raw string) (*url.URL, error) {
 }
 
 func sameOrigin(bound, target *url.URL) bool {
-	if bound == nil || target == nil || target.User != nil {
+	if bound == nil || target == nil || target.User != nil || target.Opaque != "" {
 		return false
 	}
 	boundScheme := strings.ToLower(bound.Scheme)

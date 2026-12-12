@@ -226,6 +226,17 @@ func (c *Client) resolveNextJSONAPIPage(
 				Message:       "links.next path diverged from initial endpoint",
 			}
 		}
+		if parsed.RawPath != "" {
+			if _, ok := MatchApprovedRoute(c.base.scope, parsed.RawPath); !ok || parsed.RawPath != parsed.EscapedPath() {
+				return nil, 0, false, false, &Error{
+					Class:         ClassMalformed,
+					AuthScope:     c.base.scope,
+					RouteTemplate: route.RouteTemplate,
+					PathTemplate:  route.PathTemplate,
+					Message:       "links.next RawPath is not approved",
+				}
+			}
+		}
 		q := parsed.Query()
 		nextPage, hasPage := explicitPageNumberFromQuery(q)
 		if !hasPage && page.Pagination.NextPage != nil {

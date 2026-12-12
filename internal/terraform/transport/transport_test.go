@@ -541,6 +541,101 @@ func TestReadOnlyAndOriginEnforcementInRoundTripper(t *testing.T) {
 	}
 }
 
+func TestReadOnlyRoundTripperRejectsOpaqueAndRawPathSmuggling(t *testing.T) {
+	var hits atomic.Int32
+	var receivedAuth atomic.Value
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		receivedAuth.Store(r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	parsedOrigin, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatalf("parse server URL: %v", err)
+	}
+
+	rt, err := transport.NewReadOnlyRoundTripper(transport.ClientConfig{
+		Origin:    ts.URL,
+		AuthScope: transport.AuthScopeAPI,
+		Token:     config.NewSecret("tok-opaque-guard"),
+	})
+	if err != nil {
+		t.Fatalf("NewReadOnlyRoundTripper: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(u *url.URL)
+	}{
+		{
+			name: "opaque URL targeting sensitive vars endpoint",
+			mutate: func(u *url.URL) {
+				u.Path = "/api/v2/workspaces/ws-1"
+				u.Opaque = "//" + parsedOrigin.Host + "/api/v2/workspaces/ws-1/vars"
+			},
+		},
+		{
+			name: "opaque relative path",
+			mutate: func(u *url.URL) {
+				u.Path = "/api/v2/workspaces/ws-1"
+				u.Opaque = "/api/v2/workspaces/ws-1/vars"
+			},
+		},
+		{
+			name: "userinfo on request URL",
+			mutate: func(u *url.URL) {
+				u.Path = "/api/v2/workspaces/ws-1"
+				u.User = url.User("alice")
+			},
+		},
+		{
+			name: "smuggled RawPath pointing to vars",
+			mutate: func(u *url.URL) {
+				u.Path = "/api/v2/workspaces/ws-1"
+				u.RawPath = "/api/v2/workspaces/ws-1/vars"
+			},
+		},
+		{
+			name: "smuggled RawPath with encoded slash",
+			mutate: func(u *url.URL) {
+				u.Path = "/api/v2/workspaces/ws-1/vars"
+				u.RawPath = "/api/v2/workspaces/ws-1%2Fvars"
+			},
+		},
+		{
+			name: "smuggled RawPath with encoded dot-dot traversal",
+			mutate: func(u *url.URL) {
+				u.Path = "/api/v2/workspaces/ws-1"
+				u.RawPath = "/api/v2/workspaces/%2e%2e/workspaces/ws-1"
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/api/v2/workspaces/ws-1", nil)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			tc.mutate(req.URL)
+
+			resp, err := rt.RoundTrip(req)
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if !transport.IsMalformed(err) {
+				t.Fatalf("expected ClassMalformed, got resp=%v err=%v", resp, err)
+			}
+		})
+	}
+
+	if hits.Load() != 0 {
+		t.Fatalf("server received %d requests (auth=%v); MUST be 0", hits.Load(), receivedAuth.Load())
+	}
+}
+
 func TestRedirectsNeverFollowOrLeakCredentials(t *testing.T) {
 	var redirectTargetHits atomic.Int32
 	var leakedAuth atomic.Value
