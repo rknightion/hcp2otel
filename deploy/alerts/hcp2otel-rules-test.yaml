@@ -1,0 +1,298 @@
+rule_files:
+  - hcp2otel-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. Exporter health, staleness, drops, and hcp2otel:collector:up recording rule.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="runs",coverage="healthy"}'
+        values: '1+0x10 0+0x10'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="runs",coverage="unavailable"}'
+        values: '0+0x10 1+0x10'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",collector="runs"}'
+        values: '60+0x10 420+0x10'
+      - series: 'hcp2otel_export_dropped_total{scope="global",signal="logs",reason="queue_full"}'
+        values: '0+0x5 3+0x15'
+    promql_expr_test:
+      - expr: hcp2otel:collector:up{hcp_organization_id="org-synth-01",collector="runs"}
+        eval_time: 5m
+        exp_samples:
+          - labels: 'hcp2otel:collector:up{scope="organization",hcp_organization_id="org-synth-01",collector="runs"}'
+            value: 1
+      - expr: hcp2otel:collector:up{hcp_organization_id="org-synth-01",collector="runs"}
+        eval_time: 15m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: Hcp2OtelCollectorUnhealthy
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: Hcp2OtelCollectorUnhealthy
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: exporter
+              scope: organization
+              hcp_organization_id: org-synth-01
+              collector: runs
+              coverage: unavailable
+            exp_annotations:
+              summary: "hcp2otel collector runs is unavailable for org-synth-01"
+              description: "Collector runs for organization org-synth-01 has coverage state unavailable for at least 5m. Inspect /admin or /status for budget cooldowns, permissions, or upstream errors."
+      - eval_time: 16m
+        alertname: Hcp2OtelCollectionStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: exporter
+              scope: organization
+              hcp_organization_id: org-synth-01
+              collector: runs
+            exp_annotations:
+              summary: "hcp2otel collection age stale for runs (org-synth-01)"
+              description: "Elapsed time since the last complete collection for collector runs in organization org-synth-01 exceeded its freshness threshold (7m 0s)."
+      - eval_time: 8m
+        alertname: Hcp2OtelExportDrops
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: exporter
+              signal: logs
+              reason: queue_full
+            exp_annotations:
+              summary: "hcp2otel dropped logs records (queue_full)"
+              description: "hcp2otel dropped or parked 3 logs telemetry records over the last 10m due to queue_full."
+
+  # 2. Quiet organization and low-sample guards must never false-fire run failure alerts.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-quiet-02",collector="runs",coverage="healthy"}'
+        values: '1+0x30'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-quiet-02",collector="runs"}'
+        values: '30+0x30'
+      # Zero runs in org-quiet-02:
+      - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-quiet-02",outcome="applied",operation="plan_apply"}'
+        values: '0+0x30'
+      - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-quiet-02",outcome="errored",operation="plan_apply"}'
+        values: '0+0x30'
+      # Small-sample org (2 runs, 100% errored -> below min_samples=5):
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-tiny-03",collector="runs",coverage="healthy"}'
+        values: '1+0x30'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-tiny-03",collector="runs"}'
+        values: '30+0x30'
+      - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-tiny-03",outcome="errored",operation="plan_apply"}'
+        values: '0+0x5 2+0x25'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: Hcp2OtelRunFailureRateHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: Hcp2OtelRunErrorsBurst
+        exp_alerts: []
+
+  # 3. Failed runs alerts fire when volume + failure ratio exceed thresholds AND runs is fresh;
+  # suppressed when runs collector becomes stale or unhealthy.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="runs",coverage="healthy"}'
+        values: '1+0x30'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",collector="runs"}'
+        values: '45+0x30'
+      - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-synth-01",outcome="applied",operation="plan_apply"}'
+        values: '0+1x30'
+      - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-synth-01",outcome="errored",operation="plan_apply"}'
+        values: '0+1x30'
+      # Stale org with high errors must NOT trigger domain run alerts:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-04",collector="runs",coverage="healthy"}'
+        values: '1+0x30'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-04",collector="runs"}'
+        values: '600+0x30'
+      - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-stale-04",outcome="errored",operation="plan_apply"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: Hcp2OtelRunFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: runs
+              hcp_organization_id: org-synth-01
+            exp_annotations:
+              summary: "High HCP Terraform run failure rate in org-synth-01"
+              description: "Organization org-synth-01 run error ratio is 50% over the last 15m with fresh runs collection and sufficient sample volume."
+      - eval_time: 20m
+        alertname: Hcp2OtelRunErrorsBurst
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: runs
+              hcp_organization_id: org-synth-01
+            exp_annotations:
+              summary: "Burst of errored HCP Terraform runs in org-synth-01"
+              description: "Organization org-synth-01 recorded 15 errored runs in the last 15m."
+
+  # 4. Agent saturation and queued runs alerts with freshness guards.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="agents",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",collector="agents"}'
+        values: '90+0x20'
+      - series: 'hcp_terraform_agent_pool_saturation_ratio{scope="organization",hcp_organization_id="org-synth-01",pool="apool-synth-01"}'
+        values: '1.5+0x20'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="runs",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",collector="runs"}'
+        values: '40+0x20'
+      - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-synth-01",phase="queued"}'
+        values: '12+0x20'
+      # Stale agents org must NOT fire saturation alert:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-04",collector="agents",coverage="stale"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-04",collector="agents"}'
+        values: '500+0x20'
+      - series: 'hcp_terraform_agent_pool_saturation_ratio{scope="organization",hcp_organization_id="org-stale-04",pool="apool-stale-01"}'
+        values: '2.0+0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: Hcp2OtelAgentPoolSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: agents
+              scope: organization
+              hcp_organization_id: org-synth-01
+              pool: apool-synth-01
+            exp_annotations:
+              summary: "Agent pool apool-synth-01 saturated in org-synth-01"
+              description: "Agent pool apool-synth-01 in org-synth-01 has sustained saturation ratio 1.50 (>= 1.0) for 10m."
+      - eval_time: 12m
+        alertname: Hcp2OtelRunsQueuedHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: runs
+              hcp_organization_id: org-synth-01
+            exp_annotations:
+              summary: "Sustained queued HCP Terraform runs in org-synth-01"
+              description: "Organization org-synth-01 has 12 runs in queued phase for 10m."
+
+  # 5. Stale assessments and drift alerts with freshness guards.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="assessments",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",collector="assessments"}'
+        values: '300+0x20'
+      - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-synth-01",result="stale"}'
+        values: '2+0x20'
+      - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-synth-01",result="drifted"}'
+        values: '3+0x20'
+      # Stale assessments collector must suppress domain drift/stale alerts:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-04",collector="assessments",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-04",collector="assessments"}'
+        values: '3600+0x20'
+      - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-stale-04",result="drifted"}'
+        values: '5+0x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: Hcp2OtelAssessmentsStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: assessments
+              hcp_organization_id: org-synth-01
+            exp_annotations:
+              summary: "Stale workspace health assessments in org-synth-01"
+              description: "Organization org-synth-01 has 2 workspaces whose health assessments are overdue/stale."
+      - eval_time: 16m
+        alertname: Hcp2OtelWorkspaceDriftDetected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: assessments
+              hcp_organization_id: org-synth-01
+            exp_annotations:
+              summary: "Infrastructure drift detected in org-synth-01"
+              description: "Organization org-synth-01 has 3 drifted workspaces."
+
+  # 6. Token expiry alerts with freshness guards and non-expiring band immunity.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="tokens",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",collector="tokens"}'
+        values: '1200+0x20'
+      - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-synth-01",expiry_band="0-7d"}'
+        values: '2+0x20'
+      - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-synth-01",expiry_band="expired"}'
+        values: '1+0x20'
+      # Safe bands only + stale tokens org must NOT fire:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-safe-05",collector="tokens",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-safe-05",collector="tokens"}'
+        values: '600+0x20'
+      - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-safe-05",expiry_band="7-30d"}'
+        values: '4+0x20'
+      - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-safe-05",expiry_band="later"}'
+        values: '10+0x20'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-04",collector="tokens",coverage="denied"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-04",collector="tokens"}'
+        values: '12000+0x20'
+      - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-stale-04",expiry_band="expired"}'
+        values: '3+0x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: Hcp2OtelTokensExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: tokens
+              hcp_organization_id: org-synth-01
+            exp_annotations:
+              summary: "Team authentication tokens expiring within 7 days in org-synth-01"
+              description: "Organization org-synth-01 has 2 team authentication token(s) in expiry band 0-7d."
+      - eval_time: 6m
+        alertname: Hcp2OtelTokensExpired
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: tokens
+              hcp_organization_id: org-synth-01
+            exp_annotations:
+              summary: "Expired team authentication tokens present in org-synth-01"
+              description: "Organization org-synth-01 has 1 expired team authentication token(s) reported in UTC expiry band expired."
+
+  # 7. Persistent partial collector coverage (e.g. teams readable, team tokens denied) must surface an alert
+  # while healthy coverage must not.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-partial-06",collector="tokens",coverage="partial"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-partial-06",collector="tokens"}'
+        values: '60+0x20'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="tokens",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",collector="tokens",coverage="partial"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: Hcp2OtelCollectorPartialCoverage
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: Hcp2OtelCollectorPartialCoverage
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: exporter
+              scope: organization
+              hcp_organization_id: org-partial-06
+              collector: tokens
+              coverage: partial
+            exp_annotations:
+              summary: "hcp2otel collector tokens has persistent partial coverage for org-partial-06"
+              description: "Collector tokens for organization org-partial-06 has reported coverage=partial for at least 15m, indicating degraded visibility while healthy-only domain alerts stay suppressed. Inspect /admin or /status for denied sub-resources or skipped pages."

@@ -1,0 +1,70 @@
+# Observability: Dashboards, Alerts and Verification
+
+`hcp2otel` ships provisioned Grafana dashboards and portable Prometheus alert rules backed by the validated catalogue in [the metric reference](metrics.md) and the private listener described in [the admin guide](admin.md).
+
+## Grafana provisioning and datasource mapping
+
+Mount `deploy/grafana/provisioning/dashboards/` to `/etc/grafana/provisioning/dashboards`, `deploy/grafana/provisioning/datasources/` to `/etc/grafana/provisioning/datasources`, and `deploy/grafana/dashboards/` to `/var/lib/grafana/dashboards/hcp2otel` in Grafana.
+
+- **Datasource provisioning**: [`deploy/grafana/provisioning/datasources/datasources.yaml`](../deploy/grafana/provisioning/datasources/datasources.yaml) defines `Prometheus` (`uid: prometheus`) and `Loki` (`uid: loki`). Override their URLs for your environment or point the dashboard template variables `$datasource` and `$logs_datasource` at your existing Grafana stack datasources.
+- **UI import portability**: Every dashboard also declares `__inputs` (`DS_PROMETHEUS` and `DS_LOKI`) so the JSON files import cleanly in Grafana UIs where datasources already exist under other UIDs.
+- **Prometheus vs OTLP metric names**: Both Prometheus `/metrics` scrapes and OTLP metric pushes expose the same underlying observations. Do not ingest both paths into the same metrics backend without filtering. Queries use the canonical Prometheus names emitted by `internal/promexporter` (dots translated to underscores, UCUM units mapped such as `s` to `_seconds` and `1` to `_ratio`, counters suffixed once with `_total`, and histograms suffixed with `_bucket`, `_sum`, and `_count`).
+
+## Dashboard views and scoping
+
+Every dashboard provides `datasource`, `logs_datasource`, `organization`, and `scope` (defaulting to `organization`).
+
+1. **Fleet Overview (`hcp2otel-overview`)** - Collector health and staleness first, followed by workspace and resource counts, active and completed run rates, drift summary, structured event logs, and a link to `/admin`.
+2. **Runs and Durations (`hcp2otel-runs`)** - Active runs by phase, terminal outcomes and operations, `queue`/`plan`/`apply`/`total` P50 and P95 histograms (`scope="organization"`), policy and run-task failure separation, plan/apply completion rates, and `run_transition` log drill-down.
+3. **Drift and Assessments (`hcp2otel-drift`)** - Assessment classification counts (`clean`, `drifted`, `failed_checks`, `stale`, `never_assessed`, `unknown`), assessment last-success age, collector coverage state, and `drift_detected`/`drift_resolved` log drill-down.
+4. **Policy and Governance (`hcp2otel-governance`)** - Policy checks, evaluations, and overrides by enforcement and result, run-task stage outcomes, workspace execution/auto-apply/VCS/retention/varset governance rollups, and governance log drill-down.
+5. **Agent Capacity and Queues (`hcp2otel-capacity`)** - Agent counts by pool and status (`idle`, `busy`, `exited`, `errored`, `unknown`), offline agents, queued runs, pool saturation ratio (`hcp_terraform_agent_pool_saturation_ratio`), last contact age, and scoped pending/queued run demand.
+6. **Token Expiry and Access (`hcp2otel-expiry`)** - Team authentication token counts by UTC expiry band (`expired`, `0-7d`, `7-30d`, `later`, `none`, `unknown`), revoked tokens, team token endpoint visibility, memberships, and grants.
+7. **Exporter Health (`hcp2otel-exporter-health`)** - Per-collector coverage status and age, last success timestamps, upstream request rate by route template and status class (including `429`, `5xx`, and `error`), dropped export records, cardinality exclusions, `hcp2otel_target_info`, and `/admin` / `/status` operational references.
+
+Always filter multi-scope metrics by a single `scope` value (`organization`, `project`, or `workspace`) before summing. Organisation-only metrics (`hcp_terraform_run_duration_seconds_*`, `hcp_terraform_agent_*`, `hcp_terraform_token_*`, `hcp_terraform_team_*`, `hcp2otel_collection_*`, `hcp2otel_cardinality_excluded`) pin `scope="organization"` so changing `$scope` never blanks those panels.
+
+## Structured log drill-down correlation
+
+When OTLP logs are ingested into Loki (`service_name="hcp2otel"`), `hcp2otel` attaches bounded structural attributes (`hcp_organization_id`, `hcp_project_id`, `hcp_workspace_id`, `action`, `outcome`, and `event_id`) without secrets or raw upstream payloads.
+
+- **Overview**: filters `{service_name="hcp2otel"} | hcp_organization_id =~ "$organization"`.
+- **Runs**: filters `| action = "run_transition"` alongside `hcp_organization_id`.
+- **Drift**: filters `| action =~ "drift_detected|drift_resolved|drift_unknown"` alongside `hcp_organization_id`.
+- **Governance**: correlates policy, run-task, and audit action logs with `hcp_organization_id`.
+
+## Alert rules, freshness guards and threshold tuning
+
+[`deploy/alerts/hcp2otel-rules.yaml`](../deploy/alerts/hcp2otel-rules.yaml) provides portable Prometheus recording and alert rules across exporter health, runs, agent capacity, drift, and token expiry.
+
+- **Freshness guards**: Domain alerts require both `hcp2otel_collection_status{scope="organization",coverage="healthy"} == 1` and `hcp2otel_collection_age_seconds` within that collector's freshness limit before firing. Exporter outages, stale snapshots, or persistent partial coverage trigger `Hcp2OtelCollectorUnhealthy`, `Hcp2OtelCollectionStale`, or `Hcp2OtelCollectorPartialCoverage` instead of false-positive domain alerts.
+- **Quiet-organisation guard**: `Hcp2OtelRunFailureRateHigh` requires at least `hcp2otel:threshold:run_failure_min_samples` (default `5`) completed runs in 15m so silent or low-volume organisations never trigger failure-rate alerts.
+- **Threshold tuning**: Override recording rules in the `hcp2otel.thresholds` group (`hcp2otel:threshold:*`), or edit the inline fallback `vector(...)` defaults directly in the alert expressions.
+
+## Local synthetic verification
+
+All checks run offline against synthetic fixture data and local listeners without live HCP calls or remote Grafana Cloud stacks:
+
+```bash
+# Validate PromQL syntax, rule semantics, freshness guards, and unit test scenarios
+promtool check rules deploy/alerts/hcp2otel-rules.yaml
+promtool test rules deploy/alerts/hcp2otel-rules-test.yaml
+
+# Run Go observability contract tests (dashboards, alerts, dual-mode OTLP/Prometheus parity)
+CGO_ENABLED=1 go test -race -count=1 -v ./deploy -run TestObservability
+
+# Run full repository gate
+just check </dev/null
+```
+
+To smoke-test Grafana provisioning locally with Docker:
+
+```bash
+docker run --rm -p 127.0.0.1:3000:3000 \
+  -e GF_AUTH_ANONYMOUS_ENABLED=true \
+  -e GF_AUTH_ANONYMOUS_ORG_ROLE=Admin \
+  -v "$(pwd)/deploy/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro" \
+  -v "$(pwd)/deploy/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro" \
+  -v "$(pwd)/deploy/grafana/dashboards:/var/lib/grafana/dashboards/hcp2otel:ro" \
+  grafana/grafana:13.0.14
+```
