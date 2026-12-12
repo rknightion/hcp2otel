@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"container/heap"
 	"fmt"
 	"sort"
 
@@ -49,6 +50,10 @@ func (s *Store) PeekOutbox(key StreamKey, limit int) ([]OutboxRecord, error) {
 // ListOutbox returns up to limit pending outbox records across all streams,
 // ordered deterministically by EnqueuedAt, stream key, then sequence number.
 // A limit <= 0 returns all pending records.
+//
+// When limit > 0, ListOutbox retains at most limit candidate records in memory
+// during traversal using a bounded max-heap and returns a freshly sized slice
+// without retaining discarded payloads.
 func (s *Store) ListOutbox(limit int) ([]OutboxRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -56,7 +61,8 @@ func (s *Store) ListOutbox(limit int) ([]OutboxRecord, error) {
 		return nil, ErrClosed
 	}
 
-	var out []OutboxRecord
+	var top outboxMaxHeap
+	var all []OutboxRecord
 	err := s.db.View(func(tx *bbolt.Tx) error {
 		streamsBucket := tx.Bucket(bucketV1).Bucket(bucketStreams)
 		return streamsBucket.ForEach(func(k, _ []byte) error {
@@ -71,7 +77,16 @@ func (s *Store) ListOutbox(limit int) ([]OutboxRecord, error) {
 					return err
 				}
 				rec.SizeBytes = int64(len(v))
-				out = append(out, rec)
+				if limit > 0 {
+					if len(top) < limit {
+						heap.Push(&top, rec)
+					} else if outboxRecordBefore(rec, top[0]) {
+						top[0] = rec
+						heap.Fix(&top, 0)
+					}
+					return nil
+				}
+				all = append(all, rec)
 				return nil
 			})
 		})
@@ -80,19 +95,57 @@ func (s *Store) ListOutbox(limit int) ([]OutboxRecord, error) {
 		return nil, err
 	}
 
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].EnqueuedAt.Equal(out[j].EnqueuedAt) {
-			return out[i].EnqueuedAt.Before(out[j].EnqueuedAt)
+	if limit > 0 {
+		if len(top) == 0 {
+			return nil, nil
 		}
-		if cmp := compareStreamKey(out[i].Stream, out[j].Stream); cmp != 0 {
-			return cmp < 0
+		out := make([]OutboxRecord, len(top))
+		for i := len(out) - 1; i >= 0; i-- {
+			out[i] = heap.Pop(&top).(OutboxRecord)
 		}
-		return out[i].Seq < out[j].Seq
-	})
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+		return out, nil
 	}
-	return out, nil
+
+	sort.Slice(all, func(i, j int) bool {
+		return outboxRecordBefore(all[i], all[j])
+	})
+	return all, nil
+}
+
+func outboxRecordBefore(a, b OutboxRecord) bool {
+	if !a.EnqueuedAt.Equal(b.EnqueuedAt) {
+		return a.EnqueuedAt.Before(b.EnqueuedAt)
+	}
+	if cmp := compareStreamKey(a.Stream, b.Stream); cmp != 0 {
+		return cmp < 0
+	}
+	return a.Seq < b.Seq
+}
+
+// outboxMaxHeap keeps the worst (latest-ordered) retained OutboxRecord at index 0
+// so ListOutbox(limit) can evict it in O(log limit) time while retaining at most
+// limit records in memory.
+type outboxMaxHeap []OutboxRecord
+
+func (h outboxMaxHeap) Len() int { return len(h) }
+
+func (h outboxMaxHeap) Less(i, j int) bool {
+	return outboxRecordBefore(h[j], h[i])
+}
+
+func (h outboxMaxHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+
+func (h *outboxMaxHeap) Push(x any) {
+	*h = append(*h, x.(OutboxRecord))
+}
+
+func (h *outboxMaxHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = OutboxRecord{}
+	*h = old[:n-1]
+	return item
 }
 
 // AckOutbox retires the specified pending outbox sequence IDs for key after

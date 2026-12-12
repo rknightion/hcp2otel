@@ -1301,6 +1301,85 @@ func TestOutboxBoundsAckAndPartialRejectionParking(t *testing.T) {
 	}
 }
 
+func TestListOutboxBoundedLimit(t *testing.T) {
+	dir := t.TempDir()
+	clk := newFakeClock(time.Date(2026, 12, 12, 16, 30, 0, 0, time.UTC))
+
+	s, err := checkpoint.Open(dir, &checkpoint.Options{Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	streams := []checkpoint.StreamKey{
+		testStream("org-d", "audit"),
+		testStream("org-b", "audit"),
+		testStream("org-a", "runs"),
+		testStream("org-c", "runs"),
+	}
+
+	// Enqueue 40 records across 4 streams with interleaved and equal timestamps
+	// so EnqueuedAt, StreamKey, and Seq tie-breaking are all exercised.
+	for round := 0; round < 5; round++ {
+		for _, key := range streams {
+			if _, err := s.CommitPage(key, checkpoint.PageCommit{
+				Outbox: []checkpoint.OutboxPayload{
+					{EventID: fmt.Sprintf("%s-r%d-0", key.Organization, round), Kind: "test.event", Body: bytes.Repeat([]byte("a"), 64)},
+					{EventID: fmt.Sprintf("%s-r%d-1", key.Organization, round), Kind: "test.event", Body: bytes.Repeat([]byte("b"), 64)},
+				},
+			}); err != nil {
+				t.Fatalf("CommitPage(%s round %d): %v", key, round, err)
+			}
+		}
+		clk.Advance(time.Second)
+	}
+
+	all, err := s.ListOutbox(0)
+	if err != nil {
+		t.Fatalf("ListOutbox(0): %v", err)
+	}
+	if len(all) != 40 {
+		t.Fatalf("ListOutbox(0) len = %d, want 40", len(all))
+	}
+
+	neg, err := s.ListOutbox(-1)
+	if err != nil || len(neg) != 40 {
+		t.Fatalf("ListOutbox(-1): len=%d err=%v", len(neg), err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		limit   int
+		wantLen int
+	}{
+		{name: "limit 1", limit: 1, wantLen: 1},
+		{name: "limit 5", limit: 5, wantLen: 5},
+		{name: "limit 13", limit: 13, wantLen: 13},
+		{name: "limit exceeds total", limit: 100, wantLen: 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := s.ListOutbox(tc.limit)
+			if err != nil {
+				t.Fatalf("ListOutbox(%d): %v", tc.limit, err)
+			}
+			if len(got) != tc.wantLen {
+				t.Fatalf("ListOutbox(%d) len = %d, want %d", tc.limit, len(got), tc.wantLen)
+			}
+			if cap(got) != len(got) {
+				t.Fatalf("ListOutbox(%d) retained oversized backing array: cap=%d len=%d", tc.limit, cap(got), len(got))
+			}
+			for i := range got {
+				if got[i].Stream != all[i].Stream || got[i].Seq != all[i].Seq || got[i].Payload.EventID != all[i].Payload.EventID || !got[i].EnqueuedAt.Equal(all[i].EnqueuedAt) {
+					t.Fatalf("ListOutbox(%d)[%d] = (%s, seq=%d, id=%s), want (%s, seq=%d, id=%s)",
+						tc.limit, i,
+						got[i].Stream, got[i].Seq, got[i].Payload.EventID,
+						all[i].Stream, all[i].Seq, all[i].Payload.EventID)
+				}
+			}
+		})
+	}
+}
+
 func TestActiveEntitiesIndependentOfCursor(t *testing.T) {
 	dir := t.TempDir()
 	clk := newFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
