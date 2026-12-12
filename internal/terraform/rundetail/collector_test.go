@@ -1469,3 +1469,381 @@ func TestSchedulerClassDetailJobHintExecution(t *testing.T) {
 		t.Fatal("expected ClassDetail job to enrich queued run via scheduler hint")
 	}
 }
+
+func TestCheckpointCommitFailureRequeuesUncommittedBatch(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	ts, _, _ := startMockMetadataServer(t, func(path string) routeResponse {
+		id := strings.TrimPrefix(path, "/api/v2/plans/")
+		return routeResponse{
+			status: http.StatusOK,
+			body: map[string]any{
+				"data": map[string]any{
+					"id":   id,
+					"type": "plans",
+					"attributes": map[string]any{
+						"status":                "finished",
+						"has-changes":           true,
+						"resource-additions":    1,
+						"resource-changes":      0,
+						"resource-destructions": 0,
+						"resource-imports":      0,
+					},
+				},
+			},
+		}
+	})
+
+	cp, err := checkpoint.Open(t.TempDir(), &checkpoint.Options{
+		Clock:               clk.Now,
+		MaxOutboxBytes:      1500,
+		MaxTotalOutboxBytes: 1500,
+	})
+	if err != nil {
+		t.Fatalf("checkpoint.Open: %v", err)
+	}
+	defer func() { _ = cp.Close() }()
+
+	// Pre-fill global outbox budget with another stream's payload so CommitPage
+	// for rundetail hits checkpoint.ErrOutboxFull.
+	fillerKey := checkpoint.StreamKey{
+		Product:      "terraform",
+		Source:       mustHost(t, ts.URL),
+		Organization: "org-outbox-01",
+		Stream:       "runs",
+	}
+	fillerRes, err := cp.CommitPage(fillerKey, checkpoint.PageCommit{
+		Outbox: []checkpoint.OutboxPayload{{
+			EventID: "filler-1",
+			Kind:    "run.transition",
+			Body:    []byte(strings.Repeat("x", 500)),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("filler CommitPage: %v", err)
+	}
+
+	store, cat := newExtendedStore(t, clk)
+	col, err := rundetail.NewCollector(rundetail.Config{
+		Writer:         store,
+		Checkpoints:    cp,
+		Catalogue:      cat,
+		EmitOutboxLogs: true,
+		Clock:          clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "outbox-org", ID: "org-outbox-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.Name, clk)
+
+	_, err = col.EnrichChanges(context.Background(), org, client, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "run-ob-1", OrganizationID: org.ID, WorkspaceID: "ws-1", ProjectID: "prj-1", Terminal: true, PlanID: "plan-ob-1"}},
+		{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "run-ob-2", OrganizationID: org.ID, WorkspaceID: "ws-1", ProjectID: "prj-1", Terminal: true, PlanID: "plan-ob-2"}},
+	})
+	if !errors.Is(err, checkpoint.ErrOutboxFull) {
+		t.Fatalf("expected checkpoint.ErrOutboxFull, got %v", err)
+	}
+	if got := col.PendingCount(org); got != 2 {
+		t.Fatalf("PendingCount after failed CommitPage = %d, want 2 (entire uncommitted batch requeued)", got)
+	}
+	// Verify zero counter deltas leaked when CommitPage rolled back.
+	if v, ok := counterSum(store.Read(), rundetail.MetricPlanCount, telemetry.ScopeOrganization, nil); ok || v != 0 {
+		t.Fatalf("expected zero committed counters after rolled-back CommitPage, got %v", v)
+	}
+
+	// Free outbox capacity and run the next collection tick.
+	if _, err := cp.AckOutbox(fillerKey, fillerRes.OutboxSeqs); err != nil {
+		t.Fatalf("AckOutbox: %v", err)
+	}
+	res2, err := col.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("retry Collect after freeing outbox: %v", err)
+	}
+	if res2.Coverage != snapshot.CoverageHealthy || res2.ProcessedRuns != 2 || col.PendingCount(org) != 0 {
+		t.Fatalf("unexpected retry Collect result: %+v pending=%d", res2, col.PendingCount(org))
+	}
+
+	view := store.Read()
+	if v, ok := counterSum(view, rundetail.MetricPlanCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrStatus:     "finished",
+		rundetail.AttrHasChanges: "true",
+	}); !ok || v != 2 {
+		t.Fatalf("finished plan count after retry = %v (ok=%v), want 2", v, ok)
+	}
+	if v, ok := counterSum(view, rundetail.MetricPlanResourceChanges, telemetry.ScopeOrganization, map[string]string{
+		rundetail.AttrChangeType: "addition",
+	}); !ok || v != 2 {
+		t.Fatalf("planned additions after retry = %v (ok=%v), want 2", v, ok)
+	}
+}
+
+func TestMidBatchCancellationRequeuesAllUncommittedRuns(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var mu sync.Mutex
+	shouldCancelOnPlanB := true
+
+	ts, _, _ := startMockMetadataServer(t, func(path string) routeResponse {
+		mu.Lock()
+		doCancel := shouldCancelOnPlanB
+		mu.Unlock()
+		if doCancel && path == "/api/v2/plans/plan-b" {
+			cancel()
+		}
+		id := strings.TrimPrefix(path, "/api/v2/plans/")
+		return routeResponse{
+			status: http.StatusOK,
+			body: map[string]any{
+				"data": map[string]any{
+					"id":   id,
+					"type": "plans",
+					"attributes": map[string]any{
+						"status":      "finished",
+						"has-changes": false,
+					},
+				},
+			},
+		}
+	})
+
+	store, cat := newExtendedStore(t, clk)
+	cp := openTestCheckpoints(t, clk)
+	col, err := rundetail.NewCollector(rundetail.Config{
+		Writer:      store,
+		Checkpoints: cp,
+		Catalogue:   cat,
+		Clock:       clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "cancel-org", ID: "org-cancel-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.Name, clk)
+
+	// Target order is alphabetical: plan-a (succeeds), plan-b (cancels ctx), plan-c (unvisited).
+	_, err = col.EnrichChanges(ctx, org, client, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "run-1", OrganizationID: org.ID, WorkspaceID: "ws-1", PlanID: "plan-a"}},
+		{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "run-2", OrganizationID: org.ID, WorkspaceID: "ws-1", PlanID: "plan-b"}},
+		{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "run-3", OrganizationID: org.ID, WorkspaceID: "ws-1", PlanID: "plan-c"}},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if got := col.PendingCount(org); got != 3 {
+		t.Fatalf("PendingCount after mid-batch cancellation = %d, want 3 (all uncommitted runs requeued)", got)
+	}
+
+	mu.Lock()
+	shouldCancelOnPlanB = false
+	mu.Unlock()
+
+	res, err := col.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("retry Collect with fresh context: %v", err)
+	}
+	if res.ProcessedRuns != 3 || len(res.Plans) != 3 || col.PendingCount(org) != 0 {
+		t.Fatalf("expected all 3 plans committed on retry, got processed=%d plans=%d pending=%d", res.ProcessedRuns, len(res.Plans), col.PendingCount(org))
+	}
+	if v, ok := counterSum(store.Read(), rundetail.MetricPlanCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrStatus:     "finished",
+		rundetail.AttrHasChanges: "false",
+	}); !ok || v != 3 {
+		t.Fatalf("finished plan count after retry = %v (ok=%v), want 3", v, ok)
+	}
+}
+
+func TestDeniedCoveragePreservedAcrossIdleTicksAndRecoversOnRecheck(t *testing.T) {
+	baseTime := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(baseTime)
+
+	var mu sync.Mutex
+	denyAccess := true
+	planRequests := 0
+
+	ts, _, _ := startMockMetadataServer(t, func(path string) routeResponse {
+		mu.Lock()
+		defer mu.Unlock()
+		if path == "/api/v2/plans/plan-perm-01" {
+			planRequests++
+			if denyAccess {
+				return routeResponse{status: http.StatusForbidden}
+			}
+			return routeResponse{
+				status: http.StatusOK,
+				body: map[string]any{
+					"data": map[string]any{
+						"id":   "plan-perm-01",
+						"type": "plans",
+						"attributes": map[string]any{
+							"status":             "finished",
+							"has-changes":        true,
+							"resource-additions": 2,
+						},
+					},
+				},
+			}
+		}
+		return routeResponse{status: http.StatusNotFound}
+	})
+
+	store, cat := newExtendedStore(t, clk)
+	cp := openTestCheckpoints(t, clk)
+	recheckInterval := 1 * time.Hour
+
+	col, err := rundetail.NewCollector(rundetail.Config{
+		Writer:                    store,
+		Checkpoints:               cp,
+		Catalogue:                 cat,
+		CapabilityRecheckInterval: recheckInterval,
+		Clock:                     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "perm-org", ID: "org-perm-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.Name, clk)
+
+	// Tick 1: 403 denied -> CoverageDenied, LastSuccessAt remains unset.
+	res1, err := col.EnrichChanges(context.Background(), org, client, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "run-perm-1", OrganizationID: org.ID, WorkspaceID: "ws-1", Terminal: true, PlanID: "plan-perm-01"}},
+	})
+	if err != nil {
+		t.Fatalf("tick 1 EnrichChanges: %v", err)
+	}
+	if res1.Coverage != snapshot.CoverageDenied {
+		t.Fatalf("tick 1 coverage = %q, want denied", res1.Coverage)
+	}
+	view1 := store.Read()
+	if len(view1.Partitions) != 1 || view1.Partitions[0].Coverage != snapshot.CoverageDenied || view1.Partitions[0].HasSuccess {
+		t.Fatalf("unexpected partition status after tick 1: %+v", view1.Partitions)
+	}
+
+	// Tick 2 (idle tick during cooldown): must preserve CoverageDenied and NOT
+	// advance LastSuccessAt or make upstream requests.
+	clk.Advance(5 * time.Minute)
+	mu.Lock()
+	reqsBeforeIdle := planRequests
+	mu.Unlock()
+	res2, err := col.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("tick 2 idle Collect: %v", err)
+	}
+	if res2.Coverage != snapshot.CoverageDenied {
+		t.Fatalf("tick 2 coverage = %q, want denied", res2.Coverage)
+	}
+	mu.Lock()
+	reqsAfterIdle := planRequests
+	mu.Unlock()
+	if reqsAfterIdle != reqsBeforeIdle {
+		t.Fatalf("expected 0 upstream requests during capability recheck cooldown, got %d", reqsAfterIdle-reqsBeforeIdle)
+	}
+	view2 := store.Read()
+	if view2.Partitions[0].Coverage != snapshot.CoverageDenied || view2.Partitions[0].HasSuccess {
+		t.Fatalf("idle tick during cooldown wrongly marked partition healthy/successful: %+v", view2.Partitions[0])
+	}
+
+	// Restore permissions and advance past CapabilityRecheckInterval: retained
+	// target re-probes, succeeds, and recovers to CoverageHealthy.
+	mu.Lock()
+	denyAccess = false
+	mu.Unlock()
+	clk.Advance(recheckInterval)
+
+	res3, err := col.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("tick 3 recheck Collect: %v", err)
+	}
+	if res3.Coverage != snapshot.CoverageHealthy || len(res3.Plans) != 1 {
+		t.Fatalf("expected recovery to CoverageHealthy with 1 plan on recheck, got %+v", res3)
+	}
+	view3 := store.Read()
+	if view3.Partitions[0].Coverage != snapshot.CoverageHealthy || !view3.Partitions[0].HasSuccess {
+		t.Fatalf("partition did not recover to healthy: %+v", view3.Partitions[0])
+	}
+	if v, ok := counterSum(view3, rundetail.MetricPlanResourceChanges, telemetry.ScopeOrganization, map[string]string{
+		rundetail.AttrChangeType: "addition",
+	}); !ok || v != 2 {
+		t.Fatalf("recovered planned additions = %v (ok=%v), want 2", v, ok)
+	}
+}
+
+func TestFallbackWorkspaceAdmissionEnforcedAcrossBatches(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	ts, _, _ := startMockMetadataServer(t, func(path string) routeResponse {
+		id := strings.TrimPrefix(path, "/api/v2/plans/")
+		return routeResponse{
+			status: http.StatusOK,
+			body: map[string]any{
+				"data": map[string]any{
+					"id":   id,
+					"type": "plans",
+					"attributes": map[string]any{
+						"status":      "finished",
+						"has-changes": false,
+					},
+				},
+			},
+		}
+	})
+
+	store, cat := newExtendedStore(t, clk)
+	limitOne := 1
+	col, err := rundetail.NewCollector(rundetail.Config{
+		Writer:         store,
+		Catalogue:      cat,
+		Inventory:      nil,
+		WorkspaceLimit: &limitOne,
+		Clock:          clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "fallback-adm-org", ID: "org-fb-adm-01", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.Name, clk)
+
+	// Batch 1: workspace A.
+	if _, err := col.EnrichChanges(context.Background(), org, client, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "run-fb-1", OrganizationID: org.ID, WorkspaceID: "ws-alpha", ProjectID: "prj-shared", PlanID: "plan-fb-1"}},
+	}); err != nil {
+		t.Fatalf("batch 1 EnrichChanges: %v", err)
+	}
+
+	// Batch 2: workspace B (separate batch). Must NOT admit a second workspace series.
+	if _, err := col.EnrichChanges(context.Background(), org, client, []runs.ChangedRun{
+		{Kind: runs.ChangeCompleted, Run: runs.RunRecord{ID: "run-fb-2", OrganizationID: org.ID, WorkspaceID: "ws-beta", ProjectID: "prj-shared", PlanID: "plan-fb-2"}},
+	}); err != nil {
+		t.Fatalf("batch 2 EnrichChanges: %v", err)
+	}
+
+	view := store.Read()
+	admittedWS := make(map[string]struct{})
+	for _, cp := range view.Counters {
+		if cp.Observation.Scope == telemetry.ScopeWorkspace {
+			admittedWS[cp.Observation.WorkspaceID] = struct{}{}
+		}
+	}
+	if len(admittedWS) != 1 {
+		t.Fatalf("expected exactly 1 admitted workspace series across batches with WorkspaceLimit=1, got %d (%v)", len(admittedWS), admittedWS)
+	}
+	if _, ok := admittedWS["ws-alpha"]; !ok {
+		t.Fatalf("expected ws-alpha to be the admitted workspace, got %v", admittedWS)
+	}
+	// Organization and project rollups must still include both batches.
+	if v, ok := counterSum(view, rundetail.MetricPlanCount, telemetry.ScopeOrganization, map[string]string{
+		telemetry.AttrStatus:     "finished",
+		rundetail.AttrHasChanges: "false",
+	}); !ok || v != 2 {
+		t.Fatalf("org rollup count = %v (ok=%v), want 2", v, ok)
+	}
+	if v, ok := counterSum(view, rundetail.MetricPlanCount, telemetry.ScopeProject, map[string]string{
+		telemetry.AttrStatus:     "finished",
+		rundetail.AttrHasChanges: "false",
+	}); !ok || v != 2 {
+		t.Fatalf("project rollup count = %v (ok=%v), want 2", v, ok)
+	}
+}

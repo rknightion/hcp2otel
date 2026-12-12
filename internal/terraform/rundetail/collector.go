@@ -45,6 +45,15 @@ type orgRuntimeState struct {
 	queueOrder []string
 	queueMap   map[string]runs.ChangedRun
 
+	deniedOrder      []string
+	deniedMap        map[string]runs.ChangedRun
+	recheckAfter     time.Time
+	degradedCoverage snapshot.Coverage
+	degradedErrMsg   string
+
+	fallbackAdmitted    []string
+	fallbackAdmittedSet map[string]struct{}
+
 	dedupMu    sync.Mutex
 	dedupSet   map[string]struct{}
 	dedupOrder []string
@@ -52,8 +61,10 @@ type orgRuntimeState struct {
 
 func newOrgRuntimeState() *orgRuntimeState {
 	return &orgRuntimeState{
-		queueMap: make(map[string]runs.ChangedRun),
-		dedupSet: make(map[string]struct{}),
+		queueMap:            make(map[string]runs.ChangedRun),
+		deniedMap:           make(map[string]runs.ChangedRun),
+		fallbackAdmittedSet: make(map[string]struct{}),
+		dedupSet:            make(map[string]struct{}),
 	}
 }
 
@@ -152,6 +163,56 @@ func (s *orgRuntimeState) queueLen() int {
 	s.queueMu.Lock()
 	defer s.queueMu.Unlock()
 	return len(s.queueOrder)
+}
+
+func (s *orgRuntimeState) retainDenied(items []runs.ChangedRun, maxRetain int) {
+	if len(items) == 0 {
+		return
+	}
+	for _, ch := range items {
+		if ch.Run.ID == "" {
+			continue
+		}
+		if prev, exists := s.deniedMap[ch.Run.ID]; exists {
+			s.deniedMap[ch.Run.ID] = mergeChangedRun(prev, ch)
+			continue
+		}
+		if maxRetain > 0 && len(s.deniedOrder) >= maxRetain {
+			oldest := s.deniedOrder[0]
+			s.deniedOrder = s.deniedOrder[1:]
+			delete(s.deniedMap, oldest)
+		}
+		s.deniedOrder = append(s.deniedOrder, ch.Run.ID)
+		s.deniedMap[ch.Run.ID] = ch.Clone()
+	}
+}
+
+func (s *orgRuntimeState) popDeniedRecheck(maxItems int, exclude map[string]struct{}) []runs.ChangedRun {
+	if len(s.deniedOrder) == 0 || maxItems <= 0 {
+		return nil
+	}
+	var out []runs.ChangedRun
+	var remaining []string
+	for _, id := range s.deniedOrder {
+		if _, skip := exclude[id]; skip {
+			remaining = append(remaining, id)
+			continue
+		}
+		if len(out) >= maxItems {
+			remaining = append(remaining, id)
+			continue
+		}
+		if ch, ok := s.deniedMap[id]; ok {
+			out = append(out, ch)
+			delete(s.deniedMap, id)
+		}
+	}
+	s.deniedOrder = remaining
+	return out
+}
+
+func (s *orgRuntimeState) hasDeniedRetained() bool {
+	return len(s.deniedOrder) > 0
 }
 
 func (s *orgRuntimeState) hasMemDedup(id string) bool {
@@ -492,6 +553,15 @@ func (c *Collector) CollectAt(
 	defer st.opMu.Unlock()
 
 	batch, deferred := st.dequeueBatch(c.maxBatchPerTick)
+	if len(batch) < c.maxBatchPerTick && st.hasDeniedRetained() && !collectedAt.Before(st.recheckAfter) {
+		seenInBatch := make(map[string]struct{}, len(batch))
+		for _, ch := range batch {
+			seenInBatch[ch.Run.ID] = struct{}{}
+		}
+		recheckItems := st.popDeniedRecheck(c.maxBatchPerTick-len(batch), seenInBatch)
+		batch = append(batch, recheckItems...)
+	}
+
 	rc := c.resolveOrgContext(org, client, st, batch)
 	streamKey := StreamKey(rc.host, rc.orgID)
 	partKey := snapshot.PartitionKey{
@@ -503,6 +573,18 @@ func (c *Collector) CollectAt(
 	}
 
 	if len(batch) == 0 {
+		if st.degradedCoverage != "" && st.degradedCoverage != snapshot.CoverageHealthy {
+			if err := c.writer.RecordFailure(partKey, st.degradedCoverage, interval, collectedAt, st.degradedErrMsg); err != nil {
+				return CollectResult{}, fmt.Errorf("rundetail: record degraded partition for %q: %w", effectiveName, err)
+			}
+			return CollectResult{
+				OrganizationName: org.Name,
+				OrganizationID:   rc.orgID,
+				CollectedAt:      collectedAt,
+				Coverage:         st.degradedCoverage,
+				DeferredRuns:     deferred,
+			}, nil
+		}
 		if err := c.writer.Publish(snapshot.PartitionUpdate{
 			Key:         partKey,
 			Coverage:    snapshot.CoverageHealthy,
@@ -532,12 +614,10 @@ func (c *Collector) CollectAt(
 	}
 
 	outcome, fetchErr := c.fetchBatchEntities(ctx, st, streamKey, client, batch)
-	if len(outcome.failedRuns) > 0 {
-		st.requeueFront(outcome.failedRuns, c.maxQueueSize)
-		deferred = st.queueLen()
-	}
-
 	if fetchErr != nil && ctx.Err() != nil {
+		// Requeue the entire uncommitted batch on cancellation/deadline so no
+		// already-fetched or unvisited runs are dropped before commit.
+		st.requeueFront(batch, c.maxQueueSize)
 		return CollectResult{}, fetchErr
 	}
 
@@ -552,30 +632,61 @@ func (c *Collector) CollectAt(
 		collectedAt,
 	)
 	if err != nil {
+		st.requeueFront(batch, c.maxQueueSize)
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return CollectResult{}, err
 	}
 
 	if hasPageCommitWork(metricsBundle.commit) && c.checkpoints != nil {
 		if _, err := c.checkpoints.CommitPage(streamKey, metricsBundle.commit); err != nil {
+			st.requeueFront(batch, c.maxQueueSize)
 			c.recordFailure(ctx, partKey, interval, collectedAt, err)
 			return CollectResult{}, fmt.Errorf("rundetail: commit checkpoint for %q: %w", effectiveName, err)
 		}
 	}
 	st.markMemDedup(metricsBundle.dedupIDs)
+	for _, wsID := range metricsBundle.newFallbackAdmitted {
+		if _, exists := st.fallbackAdmittedSet[wsID]; !exists {
+			st.fallbackAdmittedSet[wsID] = struct{}{}
+			st.fallbackAdmitted = append(st.fallbackAdmitted, wsID)
+		}
+	}
 
 	if len(metricsBundle.deltas) > 0 {
 		if err := c.writer.ApplyDeltas(metricsBundle.deltas...); err != nil {
+			st.requeueFront(batch, c.maxQueueSize)
 			c.recordFailure(ctx, partKey, interval, collectedAt, err)
 			return CollectResult{}, fmt.Errorf("rundetail: apply deltas for %q: %w", effectiveName, err)
 		}
+	}
+
+	if len(outcome.failedRuns) > 0 {
+		st.requeueFront(outcome.failedRuns, c.maxQueueSize)
+		deferred = st.queueLen()
+	}
+	if len(outcome.deniedRuns) > 0 {
+		st.retainDenied(outcome.deniedRuns, c.maxQueueSize)
 	}
 
 	if c.logSink != nil && len(metricsBundle.logEvents) > 0 {
 		_, _ = c.logSink.ExportLogs(ctx, metricsBundle.logEvents)
 	}
 
-	coverage, complete, publishErr := c.resolveCoverage(outcome)
+	coverage, complete, publishErr := c.resolveCoverage(outcome, st)
+	if coverage == snapshot.CoverageHealthy && !st.hasDeniedRetained() && len(outcome.failedRuns) == 0 {
+		st.degradedCoverage = ""
+		st.degradedErrMsg = ""
+		st.recheckAfter = time.Time{}
+	} else if coverage != snapshot.CoverageHealthy {
+		st.degradedCoverage = coverage
+		if outcome.deniedCount > 0 || outcome.absentCount > 0 {
+			st.degradedErrMsg = fmt.Sprintf("rundetail: %d absent and %d denied entity reads", outcome.absentCount, outcome.deniedCount)
+			st.recheckAfter = collectedAt.Add(c.capabilityRecheckInterval)
+		} else if publishErr != nil {
+			st.degradedErrMsg = publishErr.Error()
+		}
+	}
+
 	if publishErr != nil {
 		_ = c.writer.RecordFailure(partKey, coverage, interval, collectedAt, publishErr.Error())
 		return CollectResult{
@@ -596,7 +707,10 @@ func (c *Collector) CollectAt(
 	}
 
 	if !complete {
-		errMsg := fmt.Sprintf("rundetail: %d absent and %d denied entity reads", outcome.absentCount, outcome.deniedCount)
+		errMsg := st.degradedErrMsg
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("rundetail: %d absent and %d denied entity reads", outcome.absentCount, outcome.deniedCount)
+		}
 		if err := c.writer.RecordFailure(partKey, coverage, interval, collectedAt, errMsg); err != nil {
 			return CollectResult{}, fmt.Errorf("rundetail: record failure for %q: %w", effectiveName, err)
 		}
@@ -703,6 +817,7 @@ type fetchBatchOutcome struct {
 	applies           []ApplyRecord
 	configVersions    []ConfigVersionRecord
 	failedRuns        []runs.ChangedRun
+	deniedRuns        []runs.ChangedRun
 	attempted         int
 	succeeded         int
 	deniedCount       int
@@ -721,6 +836,7 @@ func (c *Collector) fetchBatchEntities(
 	targets, targetOrder := collectUniqueTargets(batch)
 	var out fetchBatchOutcome
 	failedRunIdx := make(map[int]struct{})
+	deniedRunIdx := make(map[int]struct{})
 
 	for _, key := range targetOrder {
 		if ctx.Err() != nil {
@@ -760,8 +876,8 @@ func (c *Collector) fetchBatchEntities(
 		resp, err := client.GetJSONAPIResource(ctx, path)
 		if err != nil {
 			if ctx.Err() != nil {
-				for _, idx := range tgt.refs {
-					failedRunIdx[idx] = struct{}{}
+				for i := range batch {
+					failedRunIdx[i] = struct{}{}
 				}
 				out.failedRuns = collectFailedRuns(batch, failedRunIdx)
 				return out, ctx.Err()
@@ -769,8 +885,14 @@ func (c *Collector) fetchBatchEntities(
 			switch {
 			case transport.IsDeniedOrHidden(err):
 				out.deniedCount++
+				for _, idx := range tgt.refs {
+					deniedRunIdx[idx] = struct{}{}
+				}
 			case transport.IsAbsent(err):
 				out.absentCount++
+				for _, idx := range tgt.refs {
+					deniedRunIdx[idx] = struct{}{}
+				}
 			default:
 				out.transientCount++
 				if out.firstTransientErr == nil {
@@ -791,6 +913,9 @@ func (c *Collector) fetchBatchEntities(
 				if out.firstTransientErr == nil {
 					out.firstTransientErr = decErr
 				}
+				for _, idx := range tgt.refs {
+					failedRunIdx[idx] = struct{}{}
+				}
 				continue
 			}
 			out.plans = append(out.plans, rec)
@@ -801,6 +926,9 @@ func (c *Collector) fetchBatchEntities(
 				out.transientCount++
 				if out.firstTransientErr == nil {
 					out.firstTransientErr = decErr
+				}
+				for _, idx := range tgt.refs {
+					failedRunIdx[idx] = struct{}{}
 				}
 				continue
 			}
@@ -813,6 +941,9 @@ func (c *Collector) fetchBatchEntities(
 				if out.firstTransientErr == nil {
 					out.firstTransientErr = decErr
 				}
+				for _, idx := range tgt.refs {
+					failedRunIdx[idx] = struct{}{}
+				}
 				continue
 			}
 			out.configVersions = append(out.configVersions, rec)
@@ -820,7 +951,11 @@ func (c *Collector) fetchBatchEntities(
 		}
 	}
 
+	for idx := range failedRunIdx {
+		delete(deniedRunIdx, idx)
+	}
 	out.failedRuns = collectFailedRuns(batch, failedRunIdx)
+	out.deniedRuns = collectFailedRuns(batch, deniedRunIdx)
 	return out, nil
 }
 
@@ -890,10 +1025,11 @@ func pathForTarget(kind entityKind, id string) (string, error) {
 }
 
 type preparedBundle struct {
-	commit    checkpoint.PageCommit
-	deltas    []telemetry.Observation
-	logEvents []otlp.LogEvent
-	dedupIDs  []string
+	commit              checkpoint.PageCommit
+	deltas              []telemetry.Observation
+	logEvents           []otlp.LogEvent
+	dedupIDs            []string
+	newFallbackAdmitted []string
 }
 
 func (c *Collector) prepareObservationsAndCommit(
@@ -907,10 +1043,11 @@ func (c *Collector) prepareObservationsAndCommit(
 ) (preparedBundle, error) {
 	var out preparedBundle
 
-	admission, err := c.resolveAdmission(rc, plans, applies, cvs)
+	admission, newAdmitted, err := c.resolveAdmission(st, rc, plans, applies, cvs)
 	if err != nil {
 		return preparedBundle{}, err
 	}
+	out.newFallbackAdmitted = newAdmitted
 
 	wsPoints := make(map[string][]telemetry.EntityPoint)
 	var orgOnlyObs []telemetry.Observation
@@ -1222,7 +1359,7 @@ func resourceChangeCounts(additions, changes, destructions, imports *int) []reso
 	return out
 }
 
-func (c *Collector) resolveCoverage(outcome fetchBatchOutcome) (snapshot.Coverage, bool, error) {
+func (c *Collector) resolveCoverage(outcome fetchBatchOutcome, st *orgRuntimeState) (snapshot.Coverage, bool, error) {
 	if outcome.transientCount > 0 {
 		if outcome.succeeded > 0 {
 			// Preserve partial progress on metrics while signaling transient retry.
@@ -1237,25 +1374,42 @@ func (c *Collector) resolveCoverage(outcome fetchBatchOutcome) (snapshot.Coverag
 		if outcome.absentCount > 0 {
 			return snapshot.CoveragePartial, false, nil
 		}
+		if st.hasDeniedRetained() || (st.degradedCoverage != "" && st.degradedCoverage != snapshot.CoverageHealthy) {
+			if st.degradedCoverage != "" {
+				return st.degradedCoverage, false, nil
+			}
+			return snapshot.CoveragePartial, false, nil
+		}
 		return snapshot.CoverageHealthy, true, nil
 	}
-	if outcome.deniedCount > 0 || outcome.absentCount > 0 {
+	if outcome.deniedCount > 0 || outcome.absentCount > 0 || st.hasDeniedRetained() {
 		return snapshot.CoveragePartial, true, nil
 	}
 	return snapshot.CoverageHealthy, true, nil
 }
 
 func (c *Collector) resolveAdmission(
+	st *orgRuntimeState,
 	rc resolvedOrgContext,
 	plans []PlanRecord,
 	applies []ApplyRecord,
 	cvs []ConfigVersionRecord,
-) (telemetry.AdmissionResult, error) {
+) (telemetry.AdmissionResult, []string, error) {
 	if rc.hasInventory && rc.inventory.Admission.OrganizationID == rc.orgID {
 		if err := rc.inventory.Admission.Validate(); err == nil {
-			return rc.inventory.Admission, nil
+			return rc.inventory.Admission, nil, nil
 		}
 	}
+
+	limit := c.admitter.Limit()
+	if limit == 0 {
+		adm, err := c.admitter.Admit(rc.orgID, nil)
+		if err != nil {
+			return telemetry.AdmissionResult{}, nil, fmt.Errorf("rundetail: admit fallback workspaces: %w", err)
+		}
+		return adm, nil, nil
+	}
+
 	wsSet := make(map[string]struct{})
 	for _, p := range plans {
 		if p.WorkspaceID != "" {
@@ -1272,16 +1426,38 @@ func (c *Collector) resolveAdmission(
 			wsSet[cv.WorkspaceID] = struct{}{}
 		}
 	}
-	wsIDs := make([]string, 0, len(wsSet))
-	for id := range wsSet {
-		wsIDs = append(wsIDs, id)
+
+	var newlyAdmitted []string
+	if len(st.fallbackAdmitted) < limit {
+		var unseen []string
+		for id := range wsSet {
+			if _, ok := st.fallbackAdmittedSet[id]; !ok {
+				unseen = append(unseen, id)
+			}
+		}
+		if len(unseen) > 0 {
+			slices.Sort(unseen)
+			remaining := limit - len(st.fallbackAdmitted)
+			subAdmitter, err := telemetry.NewEntityAdmitter(remaining)
+			if err != nil {
+				return telemetry.AdmissionResult{}, nil, fmt.Errorf("rundetail: create fallback sub-admitter: %w", err)
+			}
+			subAdm, err := subAdmitter.Admit(rc.orgID, unseen)
+			if err != nil {
+				return telemetry.AdmissionResult{}, nil, fmt.Errorf("rundetail: admit new fallback workspaces: %w", err)
+			}
+			newlyAdmitted = subAdm.AdmittedIDs()
+		}
 	}
-	slices.Sort(wsIDs)
-	adm, err := c.admitter.Admit(rc.orgID, wsIDs)
+
+	combined := make([]string, 0, len(st.fallbackAdmitted)+len(newlyAdmitted))
+	combined = append(combined, st.fallbackAdmitted...)
+	combined = append(combined, newlyAdmitted...)
+	adm, err := c.admitter.Admit(rc.orgID, combined)
 	if err != nil {
-		return telemetry.AdmissionResult{}, fmt.Errorf("rundetail: admit fallback workspaces: %w", err)
+		return telemetry.AdmissionResult{}, nil, fmt.Errorf("rundetail: admit fallback workspaces: %w", err)
 	}
-	return adm, nil
+	return adm, newlyAdmitted, nil
 }
 
 type resolvedOrgContext struct {
