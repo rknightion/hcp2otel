@@ -1006,3 +1006,236 @@ func (s *syntheticInventoryServer) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		})
 	}
 }
+
+func TestScheduledJobTimeoutRecordsUnavailableAndPreservesTotals(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	srv, err := fixture.NewServer(fixture.Options{
+		Clock:       clk,
+		ValidTokens: []string{"synthetic-inventory-token"},
+	})
+	if err != nil {
+		t.Fatalf("fixture.NewServer: %v", err)
+	}
+
+	var blockWorkspaces atomic.Bool
+	blockedEntered := make(chan struct{}, 2)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if blockWorkspaces.Load() && r.URL.Path == "/api/v2/organizations/example-org/workspaces" {
+			select {
+			case blockedEntered <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		srv.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	coll, err := inventory.NewCollector(inventory.Config{
+		Writer:   store,
+		Interval: 5 * time.Minute,
+		Clock:    clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	sched, err := scheduler.New(scheduler.Config{
+		Workers:       2,
+		InitialJitter: scheduler.NoJitter,
+		Backoff: scheduler.BackoffPolicy{
+			Initial: 1 * time.Minute,
+			Max:     5 * time.Minute,
+			Factor:  2.0,
+			Jitter:  0,
+		},
+		Clock:         clk,
+		Rand:          scheduler.ZeroRand,
+		ClassifyError: schedule.ClassifyError,
+	})
+	if err != nil {
+		t.Fatalf("scheduler.New: %v", err)
+	}
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-example-01",
+		APIURL: ts.URL,
+	}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk, 1)
+
+	job := coll.Job(
+		org,
+		client,
+		inventory.WithJobInterval(5*time.Minute),
+		inventory.WithJobTimeout(10*time.Second),
+		inventory.WithJobMaxJitter(scheduler.NoJitter),
+	)
+	if err := sched.Register(job); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sched.Start(ctx); err != nil {
+		t.Fatalf("sched.Start: %v", err)
+	}
+	defer sched.Stop()
+
+	// Tick 1 succeeds at t0.
+	waitUntil(t, ctx, func() bool {
+		st := sched.Stats()
+		return len(st.Jobs) == 1 && st.Jobs[0].TotalSuccesses == 1 && st.Jobs[0].State == scheduler.JobStateIdle
+	})
+
+	rv1 := store.ReadAt(clk.Now())
+	assertResourceGauge(t, rv1.Gauges, "org-example-01", telemetry.ScopeOrganization, "", "", 186)
+	assertCollectionStatus(t, rv1.Gauges, "org-example-01", "inventory", snapshot.CoverageHealthy, 1)
+
+	// Block /workspaces on tick 2 and advance 5m to trigger the scheduled run.
+	blockWorkspaces.Store(true)
+	clk.Advance(5 * time.Minute)
+	select {
+	case <-blockedEntered:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for tick 2 to hit blocked /workspaces")
+	}
+
+	// Advance 10s to trigger WithJobTimeout(10s).
+	clk.Advance(10 * time.Second)
+	waitUntil(t, ctx, func() bool {
+		st := sched.Stats()
+		return st.Jobs[0].TotalRuns == 2 && st.Jobs[0].AbandonedScans == 1 && st.Jobs[0].State == scheduler.JobStateBackoff
+	})
+
+	// Per-run timeout MUST record CoverageUnavailable while preserving prior totals intact!
+	rv2 := store.ReadAt(clk.Now())
+	assertResourceGauge(t, rv2.Gauges, "org-example-01", telemetry.ScopeOrganization, "", "", 186)
+	assertResourceGauge(t, rv2.Gauges, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", 68)
+	assertResourceGauge(t, rv2.Gauges, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", 118)
+
+	if len(rv2.Partitions) != 1 {
+		t.Fatalf("expected 1 partition status, got %d", len(rv2.Partitions))
+	}
+	ps := rv2.Partitions[0]
+	wantAttemptAt := start.Add(5*time.Minute + 10*time.Second)
+	if ps.Coverage != snapshot.CoverageUnavailable || ps.ReportedCoverage != snapshot.CoverageUnavailable ||
+		!ps.LastSuccessAt.Equal(start) || !ps.LastAttemptAt.Equal(wantAttemptAt) || ps.Generation != 1 {
+		t.Fatalf("unexpected partition status after job timeout: %+v", ps)
+	}
+	assertCollectionStatus(t, rv2.Gauges, "org-example-01", "inventory", snapshot.CoverageUnavailable, 1)
+	assertCollectionStatus(t, rv2.Gauges, "org-example-01", "inventory", snapshot.CoverageHealthy, 0)
+}
+
+func TestJobCapabilityRecheckOverrideAppliesToExplorerSuspension(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	srv, ts, err := fixture.StartTestServer(fixture.Options{
+		Clock:       clk,
+		ValidTokens: []string{"synthetic-inventory-token"},
+	})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	defer ts.Close()
+
+	srv.SetExplorerDenied(true)
+
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	// Collector defaults to 1h CapabilityRecheckInterval.
+	coll, err := inventory.NewCollector(inventory.Config{
+		Writer:                    store,
+		Interval:                  1 * time.Minute,
+		CapabilityRecheckInterval: 1 * time.Hour,
+		Clock:                     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	sched, err := scheduler.New(scheduler.Config{
+		Workers:                   2,
+		InitialJitter:             scheduler.NoJitter,
+		CapabilityRecheckInterval: 1 * time.Hour,
+		Clock:                     clk,
+		Rand:                      scheduler.ZeroRand,
+		ClassifyError:             schedule.ClassifyError,
+	})
+	if err != nil {
+		t.Fatalf("scheduler.New: %v", err)
+	}
+
+	org := config.OrganizationConfig{
+		Name:   "example-org",
+		ID:     "org-example-01",
+		APIURL: ts.URL,
+	}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk, 1)
+
+	// Override job recheck interval to 5m (much shorter than collector's 1h default).
+	job := coll.Job(
+		org,
+		client,
+		inventory.WithJobInterval(1*time.Minute),
+		inventory.WithJobCapabilityRecheckInterval(5*time.Minute),
+		inventory.WithJobMaxJitter(scheduler.NoJitter),
+	)
+	if err := sched.Register(job); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sched.Start(ctx); err != nil {
+		t.Fatalf("sched.Start: %v", err)
+	}
+	defer sched.Stop()
+
+	// Tick 1 at t0: Explorer returns 403 -> suspended for 5m, fallback succeeds.
+	waitUntil(t, ctx, func() bool {
+		st := sched.Stats()
+		return len(st.Jobs) == 1 && st.Jobs[0].TotalSuccesses == 1 && st.Jobs[0].State == scheduler.JobStateIdle
+	})
+	snap1, ok := coll.Snapshot("example-org")
+	if !ok || snap1.ExplorerAvailable {
+		t.Fatalf("expected ExplorerAvailable=false on tick 1, ok=%v snap=%+v", ok, snap1)
+	}
+	explorerHits := srv.Accounting().RouteCount("/api/v2/organizations/{organization_name}/explorer")
+
+	// Restore Explorer on the server, then step through minutes 1..4: must stay suspended until +5m.
+	srv.SetExplorerDenied(false)
+	for step := 1; step <= 4; step++ {
+		clk.Advance(1 * time.Minute)
+		wantSuccess := uint64(step + 1)
+		waitUntil(t, ctx, func() bool {
+			st := sched.Stats()
+			return st.Jobs[0].TotalSuccesses == wantSuccess && st.Jobs[0].State == scheduler.JobStateIdle
+		})
+		if hits := srv.Accounting().RouteCount("/api/v2/organizations/{organization_name}/explorer"); hits != explorerHits {
+			t.Fatalf("tick %d (+%dm) probed Explorer before 5m override expired (hits %d -> %d)", step+1, step, explorerHits, hits)
+		}
+	}
+
+	// Minute 5 (+5m): Explorer suspension expires per job override, probes and recovers!
+	clk.Advance(1 * time.Minute)
+	waitUntil(t, ctx, func() bool {
+		st := sched.Stats()
+		return st.Jobs[0].TotalSuccesses == 6 && st.Jobs[0].State == scheduler.JobStateIdle
+	})
+	snap6, ok := coll.Snapshot("example-org")
+	if !ok || !snap6.ExplorerAvailable || !snap6.Capabilities["explorer"] {
+		t.Fatalf("expected ExplorerAvailable=true at +5m per job recheck override, ok=%v snap=%+v", ok, snap6)
+	}
+}

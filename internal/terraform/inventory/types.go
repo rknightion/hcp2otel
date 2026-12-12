@@ -158,3 +158,31 @@ func WithJobCapabilityRecheckInterval(d time.Duration) JobOption {
 		}
 	}
 }
+
+// CollectOption customizes a single Collect or CollectAt invocation.
+type CollectOption func(*collectOptions)
+
+type collectOptions struct {
+	capabilityRecheckInterval time.Duration
+	runTimeout                time.Duration
+	startedAt                 time.Time
+	clock                     func() time.Time
+}
+
+// WithCollectCapabilityRecheckInterval overrides the Explorer denied-read
+// suspension interval for this collection run.
+func WithCollectCapabilityRecheckInterval(d time.Duration) CollectOption {
+	return func(o *collectOptions) {
+		if d > 0 {
+			o.capabilityRecheckInterval = d
+		}
+	}
+}
+
+func withRunTimeout(startedAt time.Time, timeout time.Duration, clock func() time.Time) CollectOption {
+	return func(o *collectOptions) {
+		o.startedAt = startedAt
+		o.runTimeout = timeout
+		o.clock = clock
+	}
+}

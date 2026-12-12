@@ -139,8 +139,8 @@ func (c *Collector) Snapshot(orgName string) (OrgInventory, bool) {
 
 // Collect performs a complete inventory scan for org using the collector's
 // configured clock and interval.
-func (c *Collector) Collect(ctx context.Context, org config.OrganizationConfig, client *transport.Client) (OrgInventory, error) {
-	return c.CollectAt(ctx, org, client, c.clock().UTC(), c.interval)
+func (c *Collector) Collect(ctx context.Context, org config.OrganizationConfig, client *transport.Client, opts ...CollectOption) (OrgInventory, error) {
+	return c.CollectAt(ctx, org, client, c.clock().UTC(), c.interval, opts...)
 }
 
 // CollectAt performs a complete inventory scan for org at collectedAt using the
@@ -151,6 +151,7 @@ func (c *Collector) CollectAt(
 	client *transport.Client,
 	collectedAt time.Time,
 	interval time.Duration,
+	opts ...CollectOption,
 ) (OrgInventory, error) {
 	if client == nil {
 		return OrgInventory{}, fmt.Errorf("inventory: transport client must not be nil")
@@ -167,13 +168,29 @@ func (c *Collector) CollectAt(
 		interval = c.interval
 	}
 
+	co := collectOptions{
+		capabilityRecheckInterval: c.capabilityRecheckInterval,
+		clock:                     c.clock,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&co)
+		}
+	}
+	if co.capabilityRecheckInterval <= 0 {
+		co.capabilityRecheckInterval = c.capabilityRecheckInterval
+	}
+	if co.clock == nil {
+		co.clock = c.clock
+	}
+
 	host := extractHost(client.Origin(), org.EffectiveAPIURL())
 	effectiveName := org.EffectiveName()
 
 	orgID, capabilities, err := c.fetchOrganization(ctx, org, client)
 	if err != nil {
 		fallbackKey := c.failurePartitionKey(effectiveName, host, org)
-		c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		c.recordFailure(ctx, fallbackKey, interval, collectedAt, co, err)
 		return OrgInventory{}, err
 	}
 
@@ -187,21 +204,21 @@ func (c *Collector) CollectAt(
 
 	projects, projectsDenied, err := c.fetchProjects(ctx, org.Name, client)
 	if err != nil {
-		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
 		return OrgInventory{}, err
 	}
 	capabilities["projects"] = !projectsDenied
 
-	explorerRows, explorerAvailable, err := c.fetchExplorer(ctx, effectiveName, org.Name, collectedAt, client)
+	explorerRows, explorerAvailable, err := c.fetchExplorer(ctx, effectiveName, org.Name, collectedAt, co.capabilityRecheckInterval, client)
 	if err != nil {
-		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
 		return OrgInventory{}, err
 	}
 	capabilities["explorer"] = explorerAvailable
 
 	wsRecords, lockStates, err := c.fetchAndMergeWorkspaces(ctx, org.Name, client, explorerRows)
 	if err != nil {
-		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
 		return OrgInventory{}, err
 	}
 
@@ -213,13 +230,13 @@ func (c *Collector) CollectAt(
 
 	admission, err := c.admitter.Admit(orgID, wsIDs)
 	if err != nil {
-		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
 		return OrgInventory{}, fmt.Errorf("inventory: admit workspaces for %q: %w", effectiveName, err)
 	}
 
 	observations, err := c.buildObservations(orgID, wsIDs, wsRecords, lockStates, admission, collectedAt)
 	if err != nil {
-		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		c.recordFailure(ctx, partKey, interval, collectedAt, co, err)
 		return OrgInventory{}, err
 	}
 
@@ -312,11 +329,20 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 		MaxJitter:                 jo.maxJitter,
 		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
 		Run: func(ctx context.Context, rc scheduler.RunContext) error {
-			now := c.clock().UTC()
+			clkFn := c.clock
 			if rc.Clock != nil {
-				now = rc.Clock.Now().UTC()
+				clkFn = rc.Clock.Now
 			}
-			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
+			now := clkFn().UTC()
+			_, err := c.CollectAt(
+				ctx,
+				org,
+				client,
+				now,
+				jo.interval,
+				WithCollectCapabilityRecheckInterval(jo.capabilityRecheckInterval),
+				withRunTimeout(rc.StartedAt, jo.timeout, clkFn),
+			)
 			return err
 		},
 	}
@@ -539,6 +565,7 @@ func (c *Collector) fetchExplorer(
 	ctx context.Context,
 	effectiveName, orgName string,
 	now time.Time,
+	recheckInterval time.Duration,
 	client *transport.Client,
 ) (map[string]explorerWorkspaceAttributes, bool, error) {
 	if c.isExplorerSuspended(effectiveName, now) {
@@ -572,7 +599,10 @@ func (c *Collector) fetchExplorer(
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
-			c.suspendExplorer(effectiveName, now.Add(c.capabilityRecheckInterval))
+			if recheckInterval <= 0 {
+				recheckInterval = c.capabilityRecheckInterval
+			}
+			c.suspendExplorer(effectiveName, now.Add(recheckInterval))
 			return nil, false, nil
 		}
 		return nil, false, fmt.Errorf("query explorer for %q: %w", orgName, err)
@@ -832,16 +862,30 @@ func (c *Collector) recordFailure(
 	key snapshot.PartitionKey,
 	interval time.Duration,
 	collectedAt time.Time,
+	co collectOptions,
 	err error,
 ) {
-	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-		return
+	failureAt := collectedAt
+	if co.clock != nil {
+		if now := co.clock().UTC(); !now.IsZero() {
+			failureAt = now
+		}
 	}
+
+	isDeadline := errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if !isDeadline && errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		if co.runTimeout > 0 && !co.startedAt.IsZero() && failureAt.Sub(co.startedAt) >= co.runTimeout {
+			isDeadline = true
+		} else {
+			return
+		}
+	}
+
 	cov := snapshot.CoverageUnavailable
-	if transport.IsDeniedOrHidden(err) {
+	if !isDeadline && transport.IsDeniedOrHidden(err) {
 		cov = snapshot.CoverageDenied
 	}
-	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
+	_ = c.writer.RecordFailure(key, cov, interval, failureAt, err.Error())
 }
 
 func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) snapshot.PartitionKey {
