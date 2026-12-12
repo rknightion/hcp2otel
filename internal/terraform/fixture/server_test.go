@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -556,7 +557,7 @@ func TestExplorerAuditNativeMetricsJSONAPIAndWebhooks(t *testing.T) {
 		t.Fatalf("audit data=%d pagination=%+v, want 2 items and total_count=3", len(audDoc.Data), audDoc.Pagination)
 	}
 
-	// 4. Native metrics endpoint.
+	// 4. Native metrics endpoint (strict Prometheus 0.0.4 text exposition parsing).
 	metResp, err := client.Get(ts.URL + "/telemetry/hcpt/org-example-01/metrics")
 	if err != nil {
 		t.Fatal(err)
@@ -566,8 +567,23 @@ func TestExplorerAuditNativeMetricsJSONAPIAndWebhooks(t *testing.T) {
 	if metResp.StatusCode != http.StatusOK || !strings.HasPrefix(metResp.Header.Get("Content-Type"), "text/plain") {
 		t.Fatalf("metrics status=%d ct=%q", metResp.StatusCode, metResp.Header.Get("Content-Type"))
 	}
-	if !strings.Contains(string(metBytes), "terraform_tfc_agents{") || !strings.Contains(string(metBytes), "terraform_runs_completed_total{") {
-		t.Fatalf("native metrics missing expected metric families")
+	parsedFamilies, err := parsePrometheusExposition(string(metBytes))
+	if err != nil {
+		t.Fatalf("native metrics failed Prometheus exposition validation: %v", err)
+	}
+	for _, wantFamily := range []string{
+		"terraform_tfc_agents",
+		"terraform_runs_completed_total",
+		"terraform_vcs_ingress_request_total",
+		"terraform_vcs_egress_request_total",
+	} {
+		if parsedFamilies[wantFamily] == 0 {
+			t.Fatalf("native metrics missing parsed samples for %q", wantFamily)
+		}
+	}
+	// Prove the parser rejects unquoted dotted label names such as vcs.provider.
+	if _, err := parsePrometheusExposition("terraform_vcs_ingress_request_total{vcs.provider=\"github\"} 1\n"); err == nil {
+		t.Fatalf("expected exposition parser to reject unquoted dotted label name")
 	}
 
 	// 5. Webhook fixtures and HMAC-SHA512 signing / verification.
@@ -836,4 +852,158 @@ func TestQueuedShortCircuitFaultsPreserveAllowance(t *testing.T) {
 	if _, ok := doc3.Data.Attributes["resource-count"]; !ok {
 		t.Fatalf("expected resource-count restored on r3 after one-shot shaping rule completed")
 	}
+}
+
+var (
+	promMetricNameRE = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
+	promLabelNameRE  = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+)
+
+// parsePrometheusExposition validates a complete Prometheus 0.0.4 text exposition payload
+// and returns the sample count per metric name.
+func parsePrometheusExposition(body string) (map[string]int, error) {
+	samples := make(map[string]int)
+	types := make(map[string]string)
+
+	for idx, rawLine := range strings.Split(strings.TrimSuffix(body, "\n"), "\n") {
+		lineNum := idx + 1
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 && fields[1] == "HELP" {
+				if !promMetricNameRE.MatchString(fields[2]) {
+					return nil, errors.New("invalid HELP metric name on line " + strconv.Itoa(lineNum))
+				}
+				continue
+			}
+			if len(fields) == 4 && fields[1] == "TYPE" {
+				if !promMetricNameRE.MatchString(fields[2]) {
+					return nil, errors.New("invalid TYPE metric name on line " + strconv.Itoa(lineNum))
+				}
+				switch fields[3] {
+				case "counter", "gauge", "histogram", "summary", "untyped":
+					types[fields[2]] = fields[3]
+				default:
+					return nil, errors.New("invalid TYPE value on line " + strconv.Itoa(lineNum))
+				}
+				continue
+			}
+			return nil, errors.New("invalid comment line " + strconv.Itoa(lineNum))
+		}
+
+		metricName, rest, err := parsePrometheusMetricAndLabels(line)
+		if err != nil {
+			return nil, errors.New("line " + strconv.Itoa(lineNum) + ": " + err.Error())
+		}
+		valueFields := strings.Fields(rest)
+		if len(valueFields) < 1 || len(valueFields) > 2 {
+			return nil, errors.New("line " + strconv.Itoa(lineNum) + ": expected value and optional timestamp")
+		}
+		if _, err := strconv.ParseFloat(valueFields[0], 64); err != nil {
+			return nil, errors.New("line " + strconv.Itoa(lineNum) + ": invalid sample float: " + err.Error())
+		}
+		if len(valueFields) == 2 {
+			if _, err := strconv.ParseInt(valueFields[1], 10, 64); err != nil {
+				return nil, errors.New("line " + strconv.Itoa(lineNum) + ": invalid timestamp: " + err.Error())
+			}
+		}
+		if _, hasType := types[metricName]; !hasType && len(types) > 0 {
+			return nil, errors.New("line " + strconv.Itoa(lineNum) + ": missing # TYPE for " + metricName)
+		}
+		samples[metricName]++
+	}
+	if len(samples) == 0 {
+		return nil, errors.New("no metric samples parsed")
+	}
+	return samples, nil
+}
+
+func parsePrometheusMetricAndLabels(line string) (string, string, error) {
+	braceIdx := strings.IndexByte(line, '{')
+	spaceIdx := strings.IndexAny(line, " \t")
+	if braceIdx == -1 || (spaceIdx != -1 && spaceIdx < braceIdx) {
+		if spaceIdx == -1 {
+			return "", "", errors.New("missing sample value")
+		}
+		name := line[:spaceIdx]
+		if !promMetricNameRE.MatchString(name) {
+			return "", "", errors.New("invalid metric name " + name)
+		}
+		return name, line[spaceIdx:], nil
+	}
+
+	name := line[:braceIdx]
+	if !promMetricNameRE.MatchString(name) {
+		return "", "", errors.New("invalid metric name " + name)
+	}
+	i := braceIdx + 1
+	seenLabels := make(map[string]bool)
+	for i < len(line) {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i < len(line) && line[i] == '}' {
+			i++
+			if i >= len(line) || (line[i] != ' ' && line[i] != '\t') {
+				return "", "", errors.New("missing whitespace after closing brace")
+			}
+			return name, line[i:], nil
+		}
+		eqIdx := strings.IndexByte(line[i:], '=')
+		if eqIdx <= 0 {
+			return "", "", errors.New("expected label=value pair")
+		}
+		labelName := strings.TrimSpace(line[i : i+eqIdx])
+		if !promLabelNameRE.MatchString(labelName) {
+			return "", "", errors.New("invalid label name " + labelName)
+		}
+		if seenLabels[labelName] {
+			return "", "", errors.New("duplicate label name " + labelName)
+		}
+		seenLabels[labelName] = true
+		i += eqIdx + 1
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i >= len(line) || line[i] != '"' {
+			return "", "", errors.New("expected quoted label value")
+		}
+		i++
+		escaped := false
+		closed := false
+		for i < len(line) {
+			ch := line[i]
+			i++
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				closed = true
+				break
+			}
+		}
+		if !closed {
+			return "", "", errors.New("unterminated label value")
+		}
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i < len(line) && line[i] == ',' {
+			i++
+			continue
+		}
+		if i < len(line) && line[i] == '}' {
+			continue
+		}
+		return "", "", errors.New("expected ',' or '}' after label value")
+	}
+	return "", "", errors.New("unterminated label set")
 }

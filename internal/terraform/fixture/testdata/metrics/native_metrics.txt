@@ -36,10 +36,10 @@ terraform_workspace_managed_resources{organization_id="org-example-01",project="
 terraform_stacks_billable_resources{organization_id="org-example-01"} 24
 # HELP terraform_vcs_ingress_request_total Total number of webhook requests from VCS providers to HCP Terraform.
 # TYPE terraform_vcs_ingress_request_total counter
-terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-app-02",status="200",vcs.provider="github",workspace="storage-edge"} 3
+terraform_vcs_ingress_request_total{organization_id="org-example-01",project="prj-app-02",status="200",vcs_provider="github",workspace="storage-edge"} 3
 # HELP terraform_vcs_egress_request_total Total number of requests from HCP Terraform to VCS providers.
 # TYPE terraform_vcs_egress_request_total counter
-terraform_vcs_egress_request_total{organization_id="org-example-01",project="prj-app-02",status="200",vcs.provider="github",workspace="storage-edge"} 4
+terraform_vcs_egress_request_total{organization_id="org-example-01",project="prj-app-02",status="200",vcs_provider="github",workspace="storage-edge"} 4
 # HELP terraform_team_token_age_count Number of team tokens by age bucket.
 # TYPE terraform_team_token_age_count gauge
 terraform_team_token_age_count{age_bucket="0-30d",organization_id="org-example-01"} 1
