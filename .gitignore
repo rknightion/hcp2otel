@@ -7,3 +7,4 @@ dist/
 config.yaml
 *.db*
 coverage.out
+deploy/compose/secrets/

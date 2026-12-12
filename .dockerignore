@@ -1,0 +1,13 @@
+.git
+.github
+.orca
+codex
+backups
+bin
+dist
+*.db
+*.db*
+coverage.out
+.env*
+config.yaml
+deploy/compose/secrets
