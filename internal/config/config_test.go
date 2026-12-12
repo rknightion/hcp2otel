@@ -1054,3 +1054,116 @@ admin:
 		}
 	})
 }
+
+func TestLoadBytes_OptionalCollectorFlagsAndIntervals(t *testing.T) {
+	opts := baseOpts(map[string]string{"TOK": "tok-val"}, nil)
+
+	t.Run("all_opt_in_collectors_and_subflags_enabled", func(t *testing.T) {
+		y := `
+terraform:
+  organizations:
+    - name: full-org
+      token_env: TOK
+      collectors:
+        policies: true
+        cost_estimates: true
+        cost_financial_detail: true
+        run_details: true
+        tokens: true
+        token_ttl_policies: true
+        organization_token: true
+        agent_tokens: true
+        stacks: true
+        stack_deployments: true
+        registry: true
+        governance: true
+        recoverable_items: true
+        workspace_transfers: true
+        hyok: true
+        state: true
+        subscriptions: true
+        vcs: true
+    - name: minimal-org
+      token_env: TOK
+otlp:
+  endpoint: https://collector.example:4318
+scheduler:
+  policies_interval: 2m
+  cost_estimates_interval: 30s
+  run_details_interval: 45s
+  stacks_interval: 10m
+  registry_interval: 20m
+  governance_interval: 15m
+  state_interval: 12m
+  subscriptions_interval: 30m
+  vcs_interval: 5m
+`
+		cfg, err := config.LoadBytes([]byte(y), opts)
+		if err != nil {
+			t.Fatalf("LoadBytes failed: %v", err)
+		}
+
+		c0 := cfg.Terraform.Organizations[0].Collectors
+		if !c0.Policies || !c0.CostEstimates || !c0.CostFinancialDetail || !c0.RunDetails ||
+			!c0.Tokens || !c0.TokenTTLPolicies || !c0.OrganizationToken || !c0.AgentTokens ||
+			!c0.Stacks || !c0.StackDeployments || !c0.Registry || !c0.Governance ||
+			!c0.RecoverableItems || !c0.WorkspaceTransfers || !c0.HYOK ||
+			!c0.State || !c0.Subscriptions || !c0.VCS {
+			t.Fatalf("expected all opt-in collectors and sub-flags enabled on full-org: %+v", c0)
+		}
+
+		c1 := cfg.Terraform.Organizations[1].Collectors
+		if c1.Policies || c1.CostEstimates || c1.CostFinancialDetail || c1.RunDetails ||
+			c1.Tokens || c1.TokenTTLPolicies || c1.OrganizationToken || c1.AgentTokens ||
+			c1.Stacks || c1.StackDeployments || c1.Registry || c1.Governance ||
+			c1.RecoverableItems || c1.WorkspaceTransfers || c1.HYOK ||
+			c1.State || c1.Subscriptions || c1.VCS {
+			t.Fatalf("expected all opt-in collectors to default false on minimal-org: %+v", c1)
+		}
+
+		if cfg.Scheduler.PoliciesInterval.Std() != 2*time.Minute ||
+			cfg.Scheduler.CostEstimatesInterval.Std() != 30*time.Second ||
+			cfg.Scheduler.RunDetailsInterval.Std() != 45*time.Second ||
+			cfg.Scheduler.StacksInterval.Std() != 10*time.Minute ||
+			cfg.Scheduler.RegistryInterval.Std() != 20*time.Minute ||
+			cfg.Scheduler.GovernanceInterval.Std() != 15*time.Minute ||
+			cfg.Scheduler.StateInterval.Std() != 12*time.Minute ||
+			cfg.Scheduler.SubscriptionsInterval.Std() != 30*time.Minute ||
+			cfg.Scheduler.VCSInterval.Std() != 5*time.Minute {
+			t.Fatalf("unexpected scheduler interval overrides: %+v", cfg.Scheduler)
+		}
+	})
+
+	subFlagCases := []struct {
+		name      string
+		fieldYAML string
+		wantErr   string
+	}{
+		{"cost_financial_detail_without_cost_estimates", "cost_financial_detail: true", "cost_financial_detail requires"},
+		{"token_ttl_policies_without_tokens", "token_ttl_policies: true", "token_ttl_policies requires"},
+		{"organization_token_without_tokens", "organization_token: true", "organization_token requires"},
+		{"agent_tokens_without_tokens", "agent_tokens: true", "agent_tokens requires"},
+		{"stack_deployments_without_stacks", "stack_deployments: true", "stack_deployments requires"},
+		{"recoverable_items_without_governance", "recoverable_items: true", "recoverable_items requires"},
+		{"workspace_transfers_without_governance", "workspace_transfers: true", "workspace_transfers requires"},
+		{"hyok_without_governance", "hyok: true", "hyok requires"},
+	}
+	for _, tc := range subFlagCases {
+		t.Run(tc.name, func(t *testing.T) {
+			y := fmt.Sprintf(`
+terraform:
+  organizations:
+    - name: bad-org
+      token_env: TOK
+      collectors:
+        %s
+otlp:
+  endpoint: https://collector.example:4318
+`, tc.fieldYAML)
+			_, err := config.LoadBytes([]byte(y), opts)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("LoadBytes(%s) err = %v, want substring %q", tc.name, err, tc.wantErr)
+			}
+		})
+	}
+}

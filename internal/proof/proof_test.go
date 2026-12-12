@@ -797,6 +797,9 @@ admin:
 		seen := make(map[string]bool)
 		for _, lr := range logs {
 			evID := OTLPAttr(lr.Attributes, "event.id")
+			if seen[evID] {
+				continue
+			}
 			seen[evID] = true
 			if strings.HasPrefix(evID, "run:run-outbox-") && strings.HasSuffix(evID, ":status:applied") {
 				var idx int

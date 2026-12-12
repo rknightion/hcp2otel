@@ -641,6 +641,9 @@
           "registry",
           "governance",
           "rundetail",
+          "run_details",
+          "subscription",
+          "vcs",
           "webhooks",
           "unknown"
         ]
@@ -696,6 +699,9 @@
           "registry",
           "governance",
           "rundetail",
+          "run_details",
+          "subscription",
+          "vcs",
           "webhooks",
           "unknown"
         ]
@@ -751,6 +757,9 @@
           "registry",
           "governance",
           "rundetail",
+          "run_details",
+          "subscription",
+          "vcs",
           "webhooks",
           "unknown"
         ]

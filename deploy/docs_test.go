@@ -262,23 +262,25 @@ func TestDocs_OperatorGuideCoversAllCollectors(t *testing.T) {
 	requiredCollectors := []struct {
 		name         string
 		signalMarker string
-		libraryOnly  bool
+		yamlSwitch   string
 	}{
-		{name: "inventory", signalMarker: "hcp.terraform.workspace.count"},
-		{name: "runs", signalMarker: "hcp.terraform.run.completed"},
-		{name: "assessments", signalMarker: "hcp.terraform.assessment.count"},
-		{name: "agents", signalMarker: "hcp.terraform.agent.count"},
-		{name: "access", signalMarker: "hcp.terraform.token.count"},
-		{name: "audit", signalMarker: "hcp.terraform.audit.action"},
-		{name: "nativemetrics", signalMarker: "hcp.terraform.native."},
-		{name: "stacks", signalMarker: "hcp.terraform.stack.count", libraryOnly: true},
-		{name: "registry", signalMarker: "hcp.terraform.registry.count", libraryOnly: true},
-		{name: "governance", signalMarker: "hcp.terraform.governance.", libraryOnly: true},
-		{name: "state", signalMarker: "hcp.terraform.state.serial", libraryOnly: true},
-		{name: "rundetail", signalMarker: "hcp.terraform.plan.", libraryOnly: true},
-		{name: "policy", signalMarker: "hcp.terraform.policy.count", libraryOnly: true},
-		{name: "cost", signalMarker: "hcp.terraform.cost.estimate.count", libraryOnly: true},
-		{name: "webhooks", signalMarker: "hcp2otel.webhook.delivery.count"},
+		{name: "inventory", signalMarker: "hcp.terraform.workspace.count", yamlSwitch: "Shipped YAML"},
+		{name: "runs", signalMarker: "hcp.terraform.run.completed", yamlSwitch: "Shipped YAML"},
+		{name: "assessments", signalMarker: "hcp.terraform.assessment.count", yamlSwitch: "Shipped YAML"},
+		{name: "agents", signalMarker: "hcp.terraform.agent.count", yamlSwitch: "Shipped YAML"},
+		{name: "access", signalMarker: "hcp.terraform.token.count", yamlSwitch: "collectors.tokens"},
+		{name: "audit", signalMarker: "hcp.terraform.audit.action", yamlSwitch: "audit.enabled"},
+		{name: "nativemetrics", signalMarker: "hcp.terraform.native.", yamlSwitch: "native_metrics.enabled"},
+		{name: "stacks", signalMarker: "hcp.terraform.stack.count", yamlSwitch: "collectors.stacks"},
+		{name: "registry", signalMarker: "hcp.terraform.registry.count", yamlSwitch: "collectors.registry"},
+		{name: "governance", signalMarker: "hcp.terraform.governance.", yamlSwitch: "collectors.governance"},
+		{name: "state", signalMarker: "hcp.terraform.state.serial", yamlSwitch: "collectors.state"},
+		{name: "rundetail", signalMarker: "hcp.terraform.plan.", yamlSwitch: "collectors.run_details"},
+		{name: "policy", signalMarker: "hcp.terraform.policy.count", yamlSwitch: "collectors.policies"},
+		{name: "cost", signalMarker: "hcp.terraform.cost.estimate.count", yamlSwitch: "collectors.cost_estimates"},
+		{name: "subscription", signalMarker: "hcp.terraform.subscription.ceiling", yamlSwitch: "collectors.subscriptions"},
+		{name: "vcs", signalMarker: "hcp.terraform.vcs.event.count", yamlSwitch: "collectors.vcs"},
+		{name: "webhooks", signalMarker: "hcp2otel.webhook.delivery.count", yamlSwitch: "webhook.enabled"},
 	}
 
 	rows := docsParseMarkdownTableRows(guide)
@@ -294,8 +296,11 @@ func TestDocs_OperatorGuideCoversAllCollectors(t *testing.T) {
 			t.Errorf("docs/operator-guide.md collector matrix missing row for %q", col.name)
 			continue
 		}
-		if col.libraryOnly && !strings.Contains(matchedRow[1], "Library-only") {
-			t.Errorf("collector %q activation column %q must mark Library-only status", col.name, matchedRow[1])
+		if !strings.Contains(matchedRow[1], "Shipped YAML") || !strings.Contains(matchedRow[1], col.yamlSwitch) {
+			t.Errorf("collector %q activation column %q must document shipped YAML switch %q", col.name, matchedRow[1], col.yamlSwitch)
+		}
+		if strings.Contains(matchedRow[1], "Library-only") {
+			t.Errorf("collector %q activation column %q must not still claim Library-only status", col.name, matchedRow[1])
 		}
 		if !strings.Contains(matchedRow[3], col.signalMarker) {
 			t.Errorf("collector %q emitted signals column %q missing expected marker %q", col.name, matchedRow[3], col.signalMarker)
@@ -319,13 +324,22 @@ func TestDocs_OperatorGuideCoversAllCollectors(t *testing.T) {
 		"#35",
 		"collectors.policies",
 		"collectors.cost_estimates",
-		"not yet wired into `internal/app/service.go` or `cmd/hcp2otel`",
+		"collectors.run_details",
+		"collectors.stacks",
+		"collectors.registry",
+		"collectors.governance",
+		"collectors.state",
+		"collectors.subscriptions",
+		"collectors.vcs",
 		"app.WithOptionalCollectors",
 		"runs.ChangeObserver",
 	} {
 		if !strings.Contains(guide, requiredSection) {
 			t.Errorf("docs/operator-guide.md missing required operational detail %q", requiredSection)
 		}
+	}
+	if strings.Contains(guide, "not yet wired into `internal/app/service.go` or `cmd/hcp2otel`") {
+		t.Errorf("docs/operator-guide.md still contains stale unwired collector caveat")
 	}
 
 	dualRaw, err := os.ReadFile(filepath.Join(root, "examples", "configs", "dual-production.yaml"))
@@ -336,10 +350,23 @@ func TestDocs_OperatorGuideCoversAllCollectors(t *testing.T) {
 	if err := yaml.Load(dualRaw, &dualCfg); err != nil {
 		t.Fatalf("parse examples/configs/dual-production.yaml: %v", err)
 	}
-	for i, org := range dualCfg.Terraform.Organizations {
-		if org.Collectors.Policies || org.Collectors.CostEstimates {
-			t.Errorf("examples/configs/dual-production.yaml org[%d] (%s) must not enable unwired policies/cost_estimates flags", i, org.Name)
-		}
+	if len(dualCfg.Terraform.Organizations) < 2 {
+		t.Fatalf("expected at least 2 orgs in dual-production.yaml, got %d", len(dualCfg.Terraform.Organizations))
+	}
+	primary := dualCfg.Terraform.Organizations[0].Collectors
+	if !primary.Policies || !primary.CostEstimates || !primary.RunDetails || !primary.Tokens ||
+		!primary.Stacks || !primary.Registry || !primary.Governance || !primary.State ||
+		!primary.Subscriptions || !primary.VCS {
+		t.Errorf("examples/configs/dual-production.yaml org[0] should demonstrate opt-in YAML collector switches: %+v", primary)
+	}
+	if primary.CostFinancialDetail {
+		t.Errorf("examples/configs/dual-production.yaml org[0] should keep cost_financial_detail false by default")
+	}
+	secondary := dualCfg.Terraform.Organizations[1].Collectors
+	if secondary.Policies || secondary.CostEstimates || secondary.RunDetails ||
+		secondary.Stacks || secondary.Registry || secondary.Governance || secondary.State ||
+		secondary.Subscriptions || secondary.VCS {
+		t.Errorf("examples/configs/dual-production.yaml org[1] should remain minimal to demonstrate per-org opt-in isolation: %+v", secondary)
 	}
 }
 

@@ -217,6 +217,33 @@ func (c *Config) ApplyDefaults() {
 	if c.Scheduler.TokensInterval == 0 {
 		c.Scheduler.TokensInterval = Duration(DefaultTokensInterval)
 	}
+	if c.Scheduler.PoliciesInterval == 0 {
+		c.Scheduler.PoliciesInterval = Duration(DefaultPoliciesInterval)
+	}
+	if c.Scheduler.CostEstimatesInterval == 0 {
+		c.Scheduler.CostEstimatesInterval = Duration(DefaultCostEstimatesInterval)
+	}
+	if c.Scheduler.RunDetailsInterval == 0 {
+		c.Scheduler.RunDetailsInterval = Duration(DefaultRunDetailsInterval)
+	}
+	if c.Scheduler.StacksInterval == 0 {
+		c.Scheduler.StacksInterval = Duration(DefaultStacksInterval)
+	}
+	if c.Scheduler.RegistryInterval == 0 {
+		c.Scheduler.RegistryInterval = Duration(DefaultRegistryInterval)
+	}
+	if c.Scheduler.GovernanceInterval == 0 {
+		c.Scheduler.GovernanceInterval = Duration(DefaultGovernanceInterval)
+	}
+	if c.Scheduler.StateInterval == 0 {
+		c.Scheduler.StateInterval = Duration(DefaultStateInterval)
+	}
+	if c.Scheduler.SubscriptionsInterval == 0 {
+		c.Scheduler.SubscriptionsInterval = Duration(DefaultSubscriptionsInterval)
+	}
+	if c.Scheduler.VCSInterval == 0 {
+		c.Scheduler.VCSInterval = Duration(DefaultVCSInterval)
+	}
 
 	if c.Checkpoint.Directory == "" {
 		c.Checkpoint.Directory = DefaultCheckpointDirectory
@@ -501,6 +528,11 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s.token: resolved token is empty", prefix)
 		}
 
+		// Collector sub-flag dependency checks.
+		if err := validateCollectorFlags(prefix+".collectors", org.Collectors); err != nil {
+			return err
+		}
+
 		// Audit checks.
 		if err := validateOriginURL(prefix+".audit.api_url", org.Audit.APIURL); err != nil {
 			return err
@@ -643,6 +675,33 @@ func (c Config) Validate() error {
 	if c.Scheduler.TokensInterval.Std() <= 0 {
 		return errors.New("scheduler.tokens_interval must be positive")
 	}
+	if c.Scheduler.PoliciesInterval.Std() <= 0 {
+		return errors.New("scheduler.policies_interval must be positive")
+	}
+	if c.Scheduler.CostEstimatesInterval.Std() <= 0 {
+		return errors.New("scheduler.cost_estimates_interval must be positive")
+	}
+	if c.Scheduler.RunDetailsInterval.Std() <= 0 {
+		return errors.New("scheduler.run_details_interval must be positive")
+	}
+	if c.Scheduler.StacksInterval.Std() <= 0 {
+		return errors.New("scheduler.stacks_interval must be positive")
+	}
+	if c.Scheduler.RegistryInterval.Std() <= 0 {
+		return errors.New("scheduler.registry_interval must be positive")
+	}
+	if c.Scheduler.GovernanceInterval.Std() <= 0 {
+		return errors.New("scheduler.governance_interval must be positive")
+	}
+	if c.Scheduler.StateInterval.Std() <= 0 {
+		return errors.New("scheduler.state_interval must be positive")
+	}
+	if c.Scheduler.SubscriptionsInterval.Std() <= 0 {
+		return errors.New("scheduler.subscriptions_interval must be positive")
+	}
+	if c.Scheduler.VCSInterval.Std() <= 0 {
+		return errors.New("scheduler.vcs_interval must be positive")
+	}
 
 	// Checkpoint checks.
 	if strings.TrimSpace(c.Checkpoint.Directory) == "" {
@@ -682,6 +741,34 @@ func (c Config) Validate() error {
 		}
 	}
 
+	return nil
+}
+
+func validateCollectorFlags(prefix string, col OrganizationCollectorsConfig) error {
+	if col.CostFinancialDetail && !col.CostEstimates {
+		return fmt.Errorf("%s.cost_financial_detail requires %s.cost_estimates to be enabled", prefix, prefix)
+	}
+	if col.TokenTTLPolicies && !col.Tokens {
+		return fmt.Errorf("%s.token_ttl_policies requires %s.tokens to be enabled", prefix, prefix)
+	}
+	if col.OrganizationToken && !col.Tokens {
+		return fmt.Errorf("%s.organization_token requires %s.tokens to be enabled", prefix, prefix)
+	}
+	if col.AgentTokens && !col.Tokens {
+		return fmt.Errorf("%s.agent_tokens requires %s.tokens to be enabled", prefix, prefix)
+	}
+	if col.StackDeployments && !col.Stacks {
+		return fmt.Errorf("%s.stack_deployments requires %s.stacks to be enabled", prefix, prefix)
+	}
+	if col.RecoverableItems && !col.Governance {
+		return fmt.Errorf("%s.recoverable_items requires %s.governance to be enabled", prefix, prefix)
+	}
+	if col.WorkspaceTransfers && !col.Governance {
+		return fmt.Errorf("%s.workspace_transfers requires %s.governance to be enabled", prefix, prefix)
+	}
+	if col.HYOK && !col.Governance {
+		return fmt.Errorf("%s.hyok requires %s.governance to be enabled", prefix, prefix)
+	}
 	return nil
 }
 

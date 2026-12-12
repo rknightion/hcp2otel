@@ -122,6 +122,9 @@ var (
 		"registry",
 		"governance",
 		"rundetail",
+		"run_details",
+		"subscription",
+		"vcs",
 		"webhooks",
 		ValueUnknown,
 	}

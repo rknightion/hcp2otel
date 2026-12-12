@@ -39,14 +39,20 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/access"
 	"github.com/rknightion/hcp2otel/internal/terraform/agents"
 	"github.com/rknightion/hcp2otel/internal/terraform/assessments"
+	"github.com/rknightion/hcp2otel/internal/terraform/cost"
 	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
 	"github.com/rknightion/hcp2otel/internal/terraform/governance"
 	"github.com/rknightion/hcp2otel/internal/terraform/nativemetrics"
+	"github.com/rknightion/hcp2otel/internal/terraform/policy"
 	"github.com/rknightion/hcp2otel/internal/terraform/registry"
+	"github.com/rknightion/hcp2otel/internal/terraform/rundetail"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 	"github.com/rknightion/hcp2otel/internal/terraform/stacks"
 	"github.com/rknightion/hcp2otel/internal/terraform/state"
+	"github.com/rknightion/hcp2otel/internal/terraform/subscription"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
+	"github.com/rknightion/hcp2otel/internal/terraform/vcs"
+	"github.com/rknightion/hcp2otel/internal/terraform/webhooks"
 )
 
 // localOTLPReceiver captures real OTLP HTTP/protobuf requests for metrics,
@@ -444,10 +450,16 @@ func TestBuildCatalogue_AllCollectorsAndCollectorNames(t *testing.T) {
 		{"agents", agents.ExtraInstruments()},
 		{"access", access.ExtraInstruments()},
 		{"nativemetrics", nativemetrics.ExtraInstruments()},
+		{"policy", policy.ExtraInstruments()},
+		{"cost", cost.ExtraInstruments()},
+		{"rundetail", rundetail.ExtraInstruments()},
 		{"stacks", stacks.ExtraInstruments()},
 		{"registry", registry.ExtraInstruments()},
 		{"governance", governance.ExtraInstruments()},
 		{"state", state.ExtraInstruments()},
+		{"subscription", subscription.ExtraInstruments()},
+		{"vcs", vcs.ExtraInstruments()},
+		{"webhooks", webhooks.ExtraInstruments()},
 	}
 	for _, g := range extraGroups {
 		if len(g.insts) == 0 {
@@ -463,16 +475,25 @@ func TestBuildCatalogue_AllCollectorsAndCollectorNames(t *testing.T) {
 		}
 	}
 
-	// Verify CollectorNames includes all wired and Wave 6/7 collector names so
-	// snapshot freshness gauges never normalize any collector partition to "unknown".
+	// Verify CollectorNames includes all wired collector names AND every
+	// instrument's Collector field so snapshot freshness gauges never normalize
+	// any collector partition to "unknown".
 	requiredCollectors := []string{
 		"inventory", "runs", "assessments", "agents", "policy", "tokens",
 		"cost", "audit", "native_metrics", "state",
-		"stacks", "registry", "governance", "rundetail", "webhooks",
+		"stacks", "registry", "governance", "rundetail", "run_details", "subscription", "vcs", "webhooks",
 	}
 	for _, name := range requiredCollectors {
 		if !slices.Contains(telemetry.CollectorNames, name) {
 			t.Errorf("telemetry.CollectorNames missing %q", name)
+		}
+	}
+	for _, inst := range cat.Instruments() {
+		if inst.Collector == "exporter" {
+			continue
+		}
+		if !slices.Contains(telemetry.CollectorNames, inst.Collector) {
+			t.Errorf("instrument %q declares collector %q which is missing from telemetry.CollectorNames", inst.Name, inst.Collector)
 		}
 	}
 }
@@ -1680,4 +1701,147 @@ func TestService_AuditWithoutConfiguredOrgID_ResolvesImmutableID(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestService_RunDetailsLogsSurviveOutageAndRestartViaDurableOutbox(t *testing.T) {
+	const tokAPI = "synthetic-rundetail-outbox-token"
+
+	_, ts, err := fixture.StartTestServer(fixture.Options{
+		RequireAuth: true,
+		ValidTokens: []string{tokAPI},
+	})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	otlpRecv := newLocalOTLPReceiver(t)
+	otlpRecv.setLogFailure(http.StatusServiceUnavailable)
+
+	stateDir := t.TempDir()
+	otlpEnabled := true
+	insecure := true
+	cfg := config.Config{
+		Terraform: config.TerraformConfig{
+			APIURL: ts.URL,
+			Organizations: []config.OrganizationConfig{
+				{
+					Name:  "example-org",
+					ID:    "org-example-01",
+					Token: config.NewSecret(tokAPI),
+					Collectors: config.OrganizationCollectorsConfig{
+						RunDetails: true,
+					},
+				},
+			},
+		},
+		OTLP: config.OTLPConfig{
+			Enabled:  &otlpEnabled,
+			Endpoint: otlpRecv.URL(),
+			Protocol: "http/protobuf",
+			Timeout:  config.Duration(2 * time.Second),
+			TLS:      config.OTLPTLSConfig{Insecure: &insecure},
+		},
+		Prometheus: config.PrometheusConfig{Enabled: false},
+		Scheduler: config.SchedulerConfig{
+			RequestsPerSecond:         50,
+			OrganizationRunsPerMinute: 120,
+			Workers:                   4,
+			InventoryInterval:         config.Duration(150 * time.Millisecond),
+			RunsInterval:              config.Duration(150 * time.Millisecond),
+			RunsInitialLookback:       config.Duration(10 * 365 * 24 * time.Hour),
+			RunDetailsInterval:        config.Duration(150 * time.Millisecond),
+		},
+		Checkpoint: config.CheckpointConfig{Directory: stateDir},
+		Admin:      config.AdminConfig{Listen: config.DefaultAdminListen},
+	}
+
+	svc1, err := app.New(cfg,
+		app.WithAdminListen("127.0.0.1:0"),
+		app.WithSchedulerInitialJitter(scheduler.NoJitter),
+		app.WithOutboxDrainInterval(100*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("app.New(svc1): %v", err)
+	}
+	if err := svc1.Start(context.Background()); err != nil {
+		t.Fatalf("svc1.Start: %v", err)
+	}
+
+	// Wait until rundetail has committed plan, apply, and configuration-version
+	// counters/dedup IDs while OTLP /v1/logs is returning 503.
+	waitUntil(t, 8*time.Second, "rundetail commits plan/apply/cv counters during log outage", func() bool {
+		view := svc1.SnapshotReader().Read()
+		var hasPlan, hasApply, hasCV bool
+		for _, obs := range view.Counters {
+			switch obs.Observation.Instrument {
+			case rundetail.MetricPlanCount:
+				hasPlan = true
+			case rundetail.MetricApplyCount:
+				hasApply = true
+			case rundetail.MetricConfigVersionCount:
+				hasCV = true
+			}
+		}
+		return hasPlan && hasApply && hasCV
+	})
+
+	// Restart while OTLP logs are still down.
+	if err := svc1.Shutdown(context.Background()); err != nil {
+		t.Fatalf("svc1.Shutdown: %v", err)
+	}
+	if got := len(otlpRecv.allLogs()); got != 0 {
+		t.Fatalf("expected 0 acknowledged logs while /v1/logs returned 503, got %d", got)
+	}
+
+	// Recover OTLP log receiver and restart against the same checkpoint.db.
+	otlpRecv.setLogFailure(0)
+
+	svc2, err := app.New(cfg,
+		app.WithAdminListen("127.0.0.1:0"),
+		app.WithSchedulerInitialJitter(scheduler.NoJitter),
+		app.WithOutboxDrainInterval(100*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("app.New(svc2): %v", err)
+	}
+	if err := svc2.Start(context.Background()); err != nil {
+		t.Fatalf("svc2.Start: %v", err)
+	}
+	defer func() {
+		_ = svc2.Shutdown(context.Background())
+	}()
+
+	wantEvents := []string{
+		"hcp.terraform.plan.status",
+		"hcp.terraform.apply.status",
+		"hcp.terraform.configuration_version.status",
+	}
+	waitUntil(t, 6*time.Second, "rundetail status logs drained from durable outbox after restart", func() bool {
+		seen := make(map[string]bool, len(wantEvents))
+		for _, lr := range otlpRecv.allLogs() {
+			seen[lr.GetEventName()] = true
+		}
+		for _, name := range wantEvents {
+			if !seen[name] {
+				return false
+			}
+		}
+		return svc2.Status().CheckpointOutbox == 0
+	})
+
+	for _, lr := range otlpRecv.allLogs() {
+		if !slices.Contains(wantEvents, lr.GetEventName()) {
+			continue
+		}
+		if gotOrg := otlpAttr(lr.Attributes, telemetry.AttrOrganizationID); gotOrg != "org-example-01" {
+			t.Errorf("%s hcp.organization.id = %q, want org-example-01", lr.GetEventName(), gotOrg)
+		}
+		if gotStatus := otlpAttr(lr.Attributes, "status"); gotStatus == "" {
+			t.Errorf("%s missing status attribute", lr.GetEventName())
+		}
+		if gotEvID := otlpAttr(lr.Attributes, "event.id"); gotEvID == "" {
+			t.Errorf("%s missing event.id attribute", lr.GetEventName())
+		}
+	}
 }

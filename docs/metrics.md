@@ -191,7 +191,7 @@ Elapsed seconds since the last complete successful collection for a collector.
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `webhooks`, `unknown`.
+  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
 
 ### `hcp2otel.collection.last_success`
 
@@ -204,7 +204,7 @@ Unix timestamp in seconds of the last complete successful collection for a colle
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `webhooks`, `unknown`.
+  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
 
 ### `hcp2otel.collection.status`
 
@@ -217,7 +217,7 @@ Collector coverage state indicator (1 for the active state, 0 otherwise).
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `webhooks`, `unknown`.
+  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
   - `coverage` (Prometheus: `coverage`): Collector visibility and freshness state. Allowed values: `healthy`, `partial`, `stale`, `denied`, `unavailable`, `unknown`.
 
 ### `hcp2otel.request.count`
@@ -274,10 +274,10 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp.terraform.run.duration` | 14 | 0 | 490 | 0 | 0 | 490 |
 | `hcp.terraform.assessment.count` | 1 | 0 | 6 | 60 | 6000 | 6066 |
 | `hcp.terraform.agent.count` | 1 | 0 | 25 | 0 | 0 | 25 |
-| `hcp2otel.collection.age` | 1 | 0 | 16 | 0 | 0 | 16 |
-| `hcp2otel.collection.last_success` | 1 | 0 | 16 | 0 | 0 | 16 |
-| `hcp2otel.collection.status` | 1 | 0 | 96 | 0 | 0 | 96 |
+| `hcp2otel.collection.age` | 1 | 0 | 19 | 0 | 0 | 19 |
+| `hcp2otel.collection.last_success` | 1 | 0 | 19 | 0 | 0 | 19 |
+| `hcp2otel.collection.status` | 1 | 0 | 114 | 0 | 0 | 114 |
 | `hcp2otel.request.count` | 1 | 105 | 105 | 0 | 0 | 210 |
 | `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
 | `hcp2otel.cardinality.excluded` | 1 | 0 | 4 | 0 | 0 | 4 |
-| **Total** | | | | | | **76754** |
+| **Total** | | | | | | **76778** |
