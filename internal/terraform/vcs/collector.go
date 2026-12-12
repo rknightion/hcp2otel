@@ -507,12 +507,14 @@ func (c *Collector) resolveOrgID(
 }
 
 type optionalSuggestedAction struct {
+	Present  bool
 	Category string
 }
 
 // UnmarshalJSON classifies suggested-action strictly into a bounded category
 // and immediately discards the raw string so free text or URLs are never kept.
 func (o *optionalSuggestedAction) UnmarshalJSON(data []byte) error {
+	o.Present = true
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		o.Category = "none"
@@ -528,8 +530,31 @@ func (o *optionalSuggestedAction) UnmarshalJSON(data []byte) error {
 }
 
 type vcsEventAttrs struct {
-	Level           string                  `json:"level"`
-	SuggestedAction optionalSuggestedAction `json:"suggested-action"`
+	Level                string                  `json:"level"`
+	SuggestedAction      optionalSuggestedAction `json:"suggested-action"`
+	SuggestedActionSnake optionalSuggestedAction `json:"suggested_action"`
+}
+
+func resolveSuggestedAction(hyphen, snake optionalSuggestedAction) string {
+	switch {
+	case hyphen.Present && snake.Present:
+		if hyphen.Category != "" && hyphen.Category != "none" {
+			return hyphen.Category
+		}
+		if snake.Category != "" {
+			return snake.Category
+		}
+		return hyphen.Category
+	case hyphen.Present:
+		if hyphen.Category != "" {
+			return hyphen.Category
+		}
+	case snake.Present:
+		if snake.Category != "" {
+			return snake.Category
+		}
+	}
+	return "none"
 }
 
 type vcsEventsResult struct {
@@ -578,13 +603,9 @@ func (c *Collector) fetchVCSEvents(
 					Message: "decode vcs-event attributes",
 				}
 			}
-			action := attrs.SuggestedAction.Category
-			if action == "" {
-				action = "none"
-			}
 			bucket := VCSEventBucket{
 				Level:           normalizeEventLevel(attrs.Level),
-				SuggestedAction: action,
+				SuggestedAction: resolveSuggestedAction(attrs.SuggestedAction, attrs.SuggestedActionSnake),
 			}
 			counts[bucket]++
 		}
@@ -645,6 +666,7 @@ func (c *Collector) fetchOAuthClients(
 	clientCounts := make(map[OAuthClientBucket]int)
 	affected := make(map[OAuthClientBucket]int)
 	hasAffected := make(map[OAuthClientBucket]bool)
+	missingAffected := make(map[OAuthClientBucket]bool)
 	seen := make(map[string]struct{})
 
 	err = client.IterateJSONAPI(ctx, rawPath, func(page *transport.JSONAPIPage) error {
@@ -668,8 +690,14 @@ func (c *Collector) fetchOAuthClients(
 			}
 			clientCounts[bucket]++
 			if attrs.AffectedWorkspacesCount != nil && *attrs.AffectedWorkspacesCount >= 0 {
-				affected[bucket] += *attrs.AffectedWorkspacesCount
-				hasAffected[bucket] = true
+				if !missingAffected[bucket] {
+					affected[bucket] += *attrs.AffectedWorkspacesCount
+					hasAffected[bucket] = true
+				}
+			} else {
+				missingAffected[bucket] = true
+				delete(affected, bucket)
+				delete(hasAffected, bucket)
 			}
 		}
 		return nil

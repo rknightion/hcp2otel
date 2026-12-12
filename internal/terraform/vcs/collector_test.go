@@ -984,3 +984,149 @@ func TestCollectTransientAndUnauthorizedPreservesPriorAndJobRun(t *testing.T) {
 		t.Fatalf("expected CoverageDenied after 401, got %+v", view401.Partitions)
 	}
 }
+
+func TestSuggestedActionSnakeCaseAndMixedAffectedWorkspaces(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	store, cat := newTestStore(t, clk)
+
+	srv := newMockVCSServer("compat-org", "org-compat-01")
+	srv.vcsEvents = []map[string]any{
+		{
+			"id":   "ve-snake",
+			"type": "vcs-events",
+			"attributes": map[string]any{
+				"level":            "warning",
+				"suggested_action": "reauthorize",
+			},
+		},
+		{
+			"id":   "ve-hyphen",
+			"type": "vcs-events",
+			"attributes": map[string]any{
+				"level":            "error",
+				"suggested-action": "reconnect",
+			},
+		},
+	}
+	srv.oauthClients = []map[string]any{
+		// Mixed bucket 1: valid count first, then null count -> omit affected_workspaces.count.
+		{
+			"id":   "oc-gh-1",
+			"type": "oauth-clients",
+			"attributes": map[string]any{
+				"service-provider":          "github",
+				"organization-scoped":       true,
+				"affected-workspaces-count": 5,
+			},
+		},
+		{
+			"id":   "oc-gh-2",
+			"type": "oauth-clients",
+			"attributes": map[string]any{
+				"service-provider":          "github",
+				"organization-scoped":       true,
+				"affected-workspaces-count": nil,
+			},
+		},
+		// Mixed bucket 2: omitted count first, then valid count -> still omit affected_workspaces.count.
+		{
+			"id":   "oc-gl-1",
+			"type": "oauth-clients",
+			"attributes": map[string]any{
+				"service-provider":    "gitlab_hosted",
+				"organization-scoped": false,
+			},
+		},
+		{
+			"id":   "oc-gl-2",
+			"type": "oauth-clients",
+			"attributes": map[string]any{
+				"service-provider":          "gitlab_hosted",
+				"organization-scoped":       false,
+				"affected-workspaces-count": 7,
+			},
+		},
+		// Complete bucket alongside mixed buckets -> emits exact sum.
+		{
+			"id":   "oc-bb-1",
+			"type": "oauth-clients",
+			"attributes": map[string]any{
+				"service-provider":          "bitbucket_hosted",
+				"organization-scoped":       true,
+				"affected-workspaces-count": 3,
+			},
+		},
+	}
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	c, err := vcs.NewCollector(vcs.Config{
+		Writer:    store,
+		Catalogue: cat,
+		Clock:     clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	org := config.OrganizationConfig{Name: "compat-org", ID: "org-compat-01"}
+	client := newTestClient(t, ts.URL, "compat-org", clk)
+
+	snap, err := c.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	if _, exists := snap.OAuthAffectedWorkspaces[vcs.OAuthClientBucket{
+		ServiceProvider:    "github",
+		OrganizationScoped: "true",
+	}]; exists {
+		t.Error("expected mixed (github, true) bucket to be omitted from OAuthAffectedWorkspaces")
+	}
+	if _, exists := snap.OAuthAffectedWorkspaces[vcs.OAuthClientBucket{
+		ServiceProvider:    "gitlab_hosted",
+		OrganizationScoped: "false",
+	}]; exists {
+		t.Error("expected mixed (gitlab_hosted, false) bucket to be omitted from OAuthAffectedWorkspaces")
+	}
+
+	view := store.Read()
+	if got, ok := findGaugeValue(t, view.Gauges, vcs.MetricVCSEventCount, map[string]string{
+		"level":            "warning",
+		"suggested_action": "reauthorize",
+	}); !ok || got != 1 {
+		t.Errorf("expected snake_case suggested_action=reauthorize gauge=1, got %v (ok=%v)", got, ok)
+	}
+	if got, ok := findGaugeValue(t, view.Gauges, vcs.MetricVCSEventCount, map[string]string{
+		"level":            "error",
+		"suggested_action": "reconnect",
+	}); !ok || got != 1 {
+		t.Errorf("expected hyphenated suggested-action=reconnect gauge=1, got %v (ok=%v)", got, ok)
+	}
+
+	if got, ok := findGaugeValue(t, view.Gauges, vcs.MetricOAuthClientCount, map[string]string{
+		"service_provider":    "github",
+		"organization_scoped": "true",
+	}); !ok || got != 2 {
+		t.Errorf("expected (github, true) client count=2, got %v (ok=%v)", got, ok)
+	}
+	if _, ok := findGaugeValue(t, view.Gauges, vcs.MetricOAuthClientAffectedWorkspaces, map[string]string{
+		"service_provider":    "github",
+		"organization_scoped": "true",
+	}); ok {
+		t.Error("expected mixed (github, true) affected_workspaces.count gauge to be omitted")
+	}
+	if _, ok := findGaugeValue(t, view.Gauges, vcs.MetricOAuthClientAffectedWorkspaces, map[string]string{
+		"service_provider":    "gitlab_hosted",
+		"organization_scoped": "false",
+	}); ok {
+		t.Error("expected mixed (gitlab_hosted, false) affected_workspaces.count gauge to be omitted")
+	}
+	if got, ok := findGaugeValue(t, view.Gauges, vcs.MetricOAuthClientAffectedWorkspaces, map[string]string{
+		"service_provider":    "bitbucket_hosted",
+		"organization_scoped": "true",
+	}); !ok || got != 3 {
+		t.Errorf("expected complete (bitbucket_hosted, true) affected_workspaces.count=3, got %v (ok=%v)", got, ok)
+	}
+}
