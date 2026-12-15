@@ -297,7 +297,7 @@
               }
             ]
           },
-          "unit": "s"
+          "unit": "dateTimeAsIso"
         },
         "overrides": []
       },
@@ -329,7 +329,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (collector) (hcp2otel_collection_last_success_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
+          "expr": "max by (collector) (hcp2otel_collection_last_success_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"} > 0) * 1000",
           "refId": "A",
           "legendFormat": "{{collector}}",
           "range": true

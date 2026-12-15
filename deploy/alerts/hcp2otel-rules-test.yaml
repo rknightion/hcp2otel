@@ -177,7 +177,7 @@ tests:
               hcp_organization_id: org-synth-01
             exp_annotations:
               summary: "Sustained queued HCP Terraform runs in org-synth-01"
-              description: "Organization org-synth-01 has 12 runs in queued phase for 10m."
+              description: "Organization org-synth-01 has 12 runs in the pending or queued phase for 10m."
 
   # 5. Stale assessments and drift alerts with freshness guards.
   - interval: 1m
@@ -541,11 +541,11 @@ tests:
               hcp_organization_id: org-pending-08
             exp_annotations:
               summary: "Sustained queued HCP Terraform runs in org-pending-08"
-              description: "Organization org-pending-08 has 12 runs in queued phase for 10m."
+              description: "Organization org-pending-08 has 12 runs in the pending or queued phase for 10m."
           - exp_labels:
               severity: warning
               component: runs
               hcp_organization_id: org-mixed-09
             exp_annotations:
               summary: "Sustained queued HCP Terraform runs in org-mixed-09"
-              description: "Organization org-mixed-09 has 12 runs in queued phase for 10m."
+              description: "Organization org-mixed-09 has 12 runs in the pending or queued phase for 10m."
