@@ -732,7 +732,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(hcp2otel_target_info)",
+          "expr": "count(count by (service_instance_id) (target_info{service_name=\"hcp2otel\"} or hcp2otel_target_info{service_name=\"hcp2otel\"}))",
           "refId": "A",
           "legendFormat": "instances",
           "range": true
