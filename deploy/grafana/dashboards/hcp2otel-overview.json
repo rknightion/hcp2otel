@@ -110,7 +110,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
+        "w": 5,
         "x": 0,
         "y": 1
       },
@@ -150,7 +150,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "",
+      "description": "Collectors whose coverage is partial, stale, denied or unknown, plus unavailable coverage that is not a stable capability answer. A collector that is unavailable because the plan or API lacks the capability is counted in Unavailable Collectors instead. Organisation scope only, so the Scope variable does not change it.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -177,8 +177,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 6,
+        "w": 5,
+        "x": 5,
         "y": 1
       },
       "id": 3,
@@ -203,13 +203,76 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=~\"partial|stale|denied|unavailable|unknown\"})",
+          "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=~\"partial|stale|denied|unknown\"} or (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"unavailable\"} == 1 unless on(hcp_organization_id, collector) hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\",failure_class=\"unavailable\"} == 1))",
           "refId": "A",
           "legendFormat": "degraded",
           "range": true
         }
       ],
       "title": "Degraded / Stale Collectors",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Collectors reporting coverage unavailable with failure class unavailable: the plan or API does not offer the capability (for example stacks on a plan without them). This is a stable answer, not an outage, and is kept out of Degraded / Stale Collectors. Organisation scope only.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 10,
+        "y": 1
+      },
+      "id": 18,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"unavailable\"} == 1 and on(hcp_organization_id, collector) hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\",failure_class=\"unavailable\"} == 1)",
+          "refId": "A",
+          "legendFormat": "unavailable (stable)",
+          "range": true
+        }
+      ],
+      "title": "Unavailable Collectors (stable capability)",
       "type": "stat"
     },
     {
@@ -248,8 +311,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 12,
+        "w": 5,
+        "x": 15,
         "y": 1
       },
       "id": 4,
@@ -315,8 +378,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 18,
+        "w": 4,
+        "x": 20,
         "y": 1
       },
       "id": 5,
@@ -956,6 +1019,271 @@
         "x": 0,
         "y": 27
       },
+      "id": 21,
+      "panels": [],
+      "title": "Workspace Idle Age & Run Failure Hotspots",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Visible workspaces by time since their latest change (0-7d, 7-30d, 30-90d, 90d+, unknown), measured at collection time. Organisation scope is pinned because the series exist at organisation and project scope only; a long-idle band is a cleanup candidate.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisLabel": "",
+            "drawStyle": "line",
+            "fillOpacity": 45,
+            "gradientMode": "none",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 28
+      },
+      "id": 19,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (idle_band) (hcp_terraform_workspace_idle_count{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
+          "refId": "A",
+          "legendFormat": "{{idle_band}}",
+          "range": true
+        }
+      ],
+      "title": "Idle Workspaces by Age Band",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Top 10 workspaces by failed runs, with their policy check failures, run count and average plan and apply durations from the workspace read. Workspace scope only, so the Scope variable does not change it. Empty when no workspace is admitted to the workspace-scope series.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Plan avg"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Apply avg"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 28
+      },
+      "id": 20,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "Run failures"
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "topk(10, hcp_terraform_workspace_run_failures{scope=\"workspace\",hcp_organization_id=~\"$organization\"})",
+          "refId": "A",
+          "legendFormat": "",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "hcp_terraform_workspace_policy_check_failures{scope=\"workspace\",hcp_organization_id=~\"$organization\"} and on(hcp_workspace_id) topk(10, hcp_terraform_workspace_run_failures{scope=\"workspace\",hcp_organization_id=~\"$organization\"})",
+          "refId": "B",
+          "legendFormat": "",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "hcp_terraform_workspace_kpi_runs{scope=\"workspace\",hcp_organization_id=~\"$organization\"} and on(hcp_workspace_id) topk(10, hcp_terraform_workspace_run_failures{scope=\"workspace\",hcp_organization_id=~\"$organization\"})",
+          "refId": "C",
+          "legendFormat": "",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "hcp_terraform_workspace_plan_duration_average_seconds{scope=\"workspace\",hcp_organization_id=~\"$organization\"} and on(hcp_workspace_id) topk(10, hcp_terraform_workspace_run_failures{scope=\"workspace\",hcp_organization_id=~\"$organization\"})",
+          "refId": "D",
+          "legendFormat": "",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "hcp_terraform_workspace_apply_duration_average_seconds{scope=\"workspace\",hcp_organization_id=~\"$organization\"} and on(hcp_workspace_id) topk(10, hcp_terraform_workspace_run_failures{scope=\"workspace\",hcp_organization_id=~\"$organization\"})",
+          "refId": "E",
+          "legendFormat": "",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "title": "Worst Workspaces by Run Failures",
+      "type": "table",
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "hcp_workspace_id",
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "hcp_workspace_id": "Workspace ID",
+              "Value #A": "Run failures",
+              "Value #B": "Policy check failures",
+              "Value #C": "KPI runs",
+              "Value #D": "Plan avg",
+              "Value #E": "Apply avg"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 37
+      },
       "id": 16,
       "panels": [],
       "title": "Structured Events (OTLP -> Loki)",
@@ -971,7 +1299,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 28
+        "y": 38
       },
       "id": 17,
       "options": {
