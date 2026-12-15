@@ -1423,6 +1423,8 @@ func TestObservability_NewFamilyPanels(t *testing.T) {
 		{"hcp2otel-governance.json", "Audit Events by Action", []string{"hcp_terraform_audit_event_count_total", "action"}},
 		{"hcp2otel-expiry.json", "Organization Memberships by Status", []string{"hcp_terraform_organization_membership_count", "status"}},
 		{"hcp2otel-exporter-health.json", "Collector Failure Class", []string{"hcp2otel_collection_failure", "failure_class"}},
+		{"hcp2otel-overview.json", "Terraform Versions in Use", []string{"hcp_terraform_workspace_terraform_version_count", "terraform_version_minor", "version_constraint", "scope=\"organization\""}},
+		{"hcp2otel-overview.json", "Workspaces by Workflow", []string{"hcp_terraform_workspace_workflow_count", "workflow", "vcs_provider", "scope=\"organization\""}},
 	}
 	for _, tc := range cases {
 		raw, err := os.ReadFile(filepath.Join("grafana", "dashboards", tc.file))
