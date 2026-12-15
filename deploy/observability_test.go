@@ -503,6 +503,7 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 		"Hcp2OtelCollectorPartialCoverage": false,
 		"Hcp2OtelCollectionStale":          false,
 		"Hcp2OtelExportDrops":              false,
+		"Hcp2OtelOrganizationReadFailing":  false,
 		"Hcp2OtelRunFailureRateHigh":       false,
 		"Hcp2OtelRunErrorsBurst":           false,
 		"Hcp2OtelAgentPoolSaturated":       false,
