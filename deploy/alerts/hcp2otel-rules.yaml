@@ -37,6 +37,11 @@ groups:
       - record: hcp2otel:threshold:runs_queued_high
         expr: "10"
 
+      # Tuneable threshold: seconds the oldest awaiting_confirmation or pending run
+      # may sit in its phase before it counts as stuck (default 4h).
+      - record: hcp2otel:threshold:run_stuck_seconds
+        expr: "14400"
+
       # Tuneable freshness thresholds in seconds (default ~3x collector interval,
       # allowing for scheduler jitter and bounded retries).
       - record: hcp2otel:threshold:collection_age_runs_seconds
@@ -252,6 +257,23 @@ groups:
         annotations:
           summary: "Burst of errored HCP Terraform runs in {{ $labels.hcp_organization_id }}"
           description: "Organization {{ $labels.hcp_organization_id }} recorded {{ $value | printf \"%.0f\" }} errored runs in the last 15m."
+
+      - alert: Hcp2OtelRunStuck
+        expr: |
+          max by (hcp_organization_id, phase) (hcp_terraform_run_active_oldest_age_seconds{scope="organization",phase=~"awaiting_confirmation|pending"})
+          >= on() group_left() (hcp2otel:threshold:run_stuck_seconds or on() vector(14400))
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="runs",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="runs"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
+          )
+        for: 10m
+        labels:
+          severity: warning
+          component: runs
+        annotations:
+          summary: "HCP Terraform run stuck in {{ $labels.phase }} in {{ $labels.hcp_organization_id }}"
+          description: "The oldest run in the {{ $labels.phase }} phase in {{ $labels.hcp_organization_id }} has been there for {{ $value | humanizeDuration }}."
 
   - name: hcp2otel.alerts.capacity
     rules:

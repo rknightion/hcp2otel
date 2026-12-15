@@ -34,6 +34,9 @@ type enumNormalizers struct {
 	operation       telemetry.DimensionSpec
 	durationPhase   telemetry.DimensionSpec
 	durationOutcome telemetry.DimensionSpec
+
+	createdSource    telemetry.DimensionSpec
+	createdOperation telemetry.DimensionSpec
 }
 
 func decodeRunResource(

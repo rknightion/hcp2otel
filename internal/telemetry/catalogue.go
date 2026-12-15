@@ -21,6 +21,8 @@ const (
 	MetricRunActive             = "hcp.terraform.run.active"
 	MetricRunCompleted          = "hcp.terraform.run.completed"
 	MetricRunDuration           = "hcp.terraform.run.duration"
+	MetricRunOldestAge          = "hcp.terraform.run.active.oldest_age"
+	MetricRunCreated            = "hcp.terraform.run.created.count"
 	MetricAssessmentCount       = "hcp.terraform.assessment.count"
 	MetricAgentCount            = "hcp.terraform.agent.count"
 	MetricPolicyCount           = "hcp.terraform.policy.count"
@@ -69,6 +71,15 @@ var (
 		"refresh_only",
 		"destroy",
 		"save_plan",
+		ValueUnknown,
+	}
+
+	// RunSources bounds the run source dimension. Other upstream sources fold
+	// into ValueUnknown.
+	RunSources = []string{
+		"tfe-configuration-version",
+		"tfe-api",
+		"tfe-ui",
 		ValueUnknown,
 	}
 
@@ -851,6 +862,53 @@ func defaultInstruments() []Instrument {
 			Collector:    "runs",
 			Default:      DefaultEnabled,
 			Availability: "All HCP Terraform editions (computed only from ordered source timestamps; organization scope).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricRunOldestAge,
+			Description:   "Age of the oldest currently active HCP Terraform run in each phase, measured from entering its current status (creation time when the status timestamp is absent). Absent for phases with no active run.",
+			Kind:          KindGauge,
+			Unit:          "s",
+			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrPhase,
+					Description:   "Current active run phase.",
+					Kind:          DimensionEnum,
+					AllowedValues: ActiveRunPhases,
+					Required:      true,
+				},
+			},
+			Collector:    "runs",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (run read permission; organization and project scope).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricRunCreated,
+			Description:   "Cumulative count of HCP Terraform runs first observed by the collector, by creation source and operation.",
+			Kind:          KindCounter,
+			Unit:          "{run}",
+			AllowedScopes: orgProjWS,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrSource,
+					Description:   "How the run was created.",
+					Kind:          DimensionEnum,
+					AllowedValues: RunSources,
+					Required:      true,
+				},
+				{
+					Key:           AttrOperation,
+					Description:   "Run operation type.",
+					Kind:          DimensionEnum,
+					AllowedValues: RunOperations,
+					Required:      true,
+				},
+			},
+			Collector:    "runs",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (run read permission).",
 			Sensitivity:  SensitivityLow,
 		},
 		{

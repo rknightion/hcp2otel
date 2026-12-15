@@ -38,6 +38,7 @@ type activeRunMeta struct {
 	Operation              string    `json:"operation,omitempty"`
 	Source                 string    `json:"source,omitempty"`
 	CreatedAt              time.Time `json:"created_at,omitempty"`
+	StatusAt               time.Time `json:"status_at,omitempty"`
 	AbsentCount            int       `json:"absent_count,omitempty"`
 	FirstAbsentAt          time.Time `json:"first_absent_at,omitempty"`
 	LastReconcileAttemptAt time.Time `json:"last_reconcile_attempt_at,omitempty"`
@@ -245,16 +246,26 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, e
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
+	createdSource, err := lookupDimensionSpec(cat, telemetry.MetricRunCreated, telemetry.AttrSource)
+	if err != nil {
+		return enumNormalizers{}, nil, err
+	}
+	createdOperation, err := lookupDimensionSpec(cat, telemetry.MetricRunCreated, telemetry.AttrOperation)
+	if err != nil {
+		return enumNormalizers{}, nil, err
+	}
 	durInst, ok := cat.Lookup(telemetry.MetricRunDuration)
 	if !ok {
 		return enumNormalizers{}, nil, fmt.Errorf("runs: instrument %q missing from catalogue", telemetry.MetricRunDuration)
 	}
 	return enumNormalizers{
-		activePhase:     activePhase,
-		outcome:         outcome,
-		operation:       operation,
-		durationPhase:   durationPhase,
-		durationOutcome: durationOutcome,
+		activePhase:      activePhase,
+		outcome:          outcome,
+		operation:        operation,
+		durationPhase:    durationPhase,
+		durationOutcome:  durationOutcome,
+		createdSource:    createdSource,
+		createdOperation: createdOperation,
 	}, slices.Clone(durInst.Buckets), nil
 }
 
@@ -1482,6 +1493,8 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 	var completedEvents []CompletedRunEvent
 	var changedRuns []ChangedRun
 	activeByID := make(map[string]RunRecord)
+	activeSince := make(map[string]time.Time)
+	var createdRuns []RunRecord
 
 	// Retain unrefreshed active runs in the active-gauge set and persist any
 	// updated absent-grace metadata.
@@ -1516,6 +1529,11 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 			Source:           r.meta.Source,
 			CreatedAt:        r.meta.CreatedAt,
 		}
+		if !r.meta.StatusAt.IsZero() {
+			activeSince[r.entity.ID] = r.meta.StatusAt
+		} else {
+			activeSince[r.entity.ID] = r.meta.CreatedAt
+		}
 	}
 
 	if len(in.absentDeletes) > 0 {
@@ -1549,6 +1567,17 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 			if err != nil {
 				c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
 				return CollectResult{}, fmt.Errorf("runs: check transition dedup %q: %w", transID, err)
+			}
+
+			if !wasActive {
+				seenCreated, err := c.checkpoints.HasDedup(in.streamKey, createdEventID(id))
+				if err != nil {
+					c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
+					return CollectResult{}, fmt.Errorf("runs: check created dedup %q: %w", id, err)
+				}
+				if !seenCreated {
+					createdRuns = append(createdRuns, rec.Clone())
+				}
 			}
 
 			termSourceAt := terminalSourceTimestamp(rec)
@@ -1598,6 +1627,7 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 			Operation:              rec.Operation,
 			Source:                 rec.Source,
 			CreatedAt:              rec.CreatedAt,
+			StatusAt:               statusEnteredAt(rec),
 			LastReconcileAttemptAt: in.collectedAt,
 		}
 		rawMeta, err := encodeActiveRunMeta(meta)
@@ -1615,6 +1645,17 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 			Metadata:  rawMeta,
 		})
 		activeByID[id] = rec.Clone()
+		activeSince[id] = meta.StatusAt
+		if !wasActive {
+			seenCreated, err := c.checkpoints.HasDedup(in.streamKey, createdEventID(id))
+			if err != nil {
+				c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
+				return CollectResult{}, fmt.Errorf("runs: check created dedup %q: %w", id, err)
+			}
+			if !seenCreated {
+				createdRuns = append(createdRuns, rec.Clone())
+			}
+		}
 
 		transID := transitionEventID(id, rec.Status)
 		seenTrans, err := c.checkpoints.HasDedup(in.streamKey, transID)
@@ -1672,7 +1713,7 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 		}
 	}
 
-	admission, err := c.resolveAdmission(in.rc, activeByID, completedEvents)
+	admission, err := c.resolveAdmission(in.rc, activeByID, completedEvents, createdRuns)
 	if err != nil {
 		c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
 		return CollectResult{}, err
@@ -1713,6 +1754,44 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 		})
 	}
 
+	// Each run is counted as created exactly once: the dedup key and the
+	// counter delta commit atomically, like the completed counter.
+	for _, rec := range createdRuns {
+		eventID := createdEventID(rec.ID)
+		obs, buildErr := c.buildCreatedDeltas(in.rc.orgID, admission, rec, in.collectedAt)
+		if buildErr != nil {
+			c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, buildErr)
+			return CollectResult{}, buildErr
+		}
+		body, encErr := encodePendingMetricDeltas(obs)
+		if encErr != nil {
+			c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, encErr)
+			return CollectResult{}, fmt.Errorf("runs: encode pending created deltas for %q: %w", rec.ID, encErr)
+		}
+		sourceAt := rec.CreatedAt
+		if sourceAt.IsZero() {
+			sourceAt = in.collectedAt
+		}
+		payload := checkpoint.OutboxPayload{
+			EventID:      eventID,
+			Kind:         OutboxKindRunMetricDelta,
+			SourceTime:   sourceAt,
+			ObservedTime: in.collectedAt,
+			Body:         body,
+		}
+		pageCommit.Events = append(pageCommit.Events, checkpoint.EventRecord{
+			ID:         eventID,
+			SourceTime: sourceAt,
+			CounterDeltas: []checkpoint.CounterDelta{
+				{
+					Name:  createdCounterKey(c.norm.createdSource.Normalize(rec.Source), c.norm.createdOperation.Normalize(rec.Operation)),
+					Delta: 1,
+				},
+			},
+			Outbox: &payload,
+		})
+	}
+
 	activeRuns := make([]RunRecord, 0, len(activeByID))
 	for _, id := range sortedRunIDs(activeByID) {
 		activeRuns = append(activeRuns, activeByID[id])
@@ -1741,11 +1820,20 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 	// once the authoritative organization-wide admission set is available.
 	if in.rc.hasInventory && in.rc.inventory.Admission.OrganizationID == in.rc.orgID {
 		if retainer, ok := c.writer.(counterRetainer); ok {
-			retainer.RetainCounters(in.rc.orgID, telemetry.MetricRunCompleted, func(obs telemetry.Observation) bool {
-				return obs.Scope != telemetry.ScopeWorkspace || admission.IsAdmitted(obs.WorkspaceID)
-			})
+			for _, instrument := range []string{telemetry.MetricRunCompleted, telemetry.MetricRunCreated} {
+				retainer.RetainCounters(in.rc.orgID, instrument, func(obs telemetry.Observation) bool {
+					return obs.Scope != telemetry.ScopeWorkspace || admission.IsAdmitted(obs.WorkspaceID)
+				})
+			}
 		}
 	}
+
+	ageObs, err := c.buildOldestAgeObservations(in.rc.orgID, activeRuns, activeSince, in.collectedAt)
+	if err != nil {
+		c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
+		return CollectResult{}, err
+	}
+	activeObs = append(activeObs, ageObs...)
 
 	// Publish latest active-run gauges atomically.
 	if err := c.writer.Publish(snapshot.PartitionUpdate{
@@ -1783,6 +1871,7 @@ func (c *Collector) resolveAdmission(
 	rc resolvedOrgContext,
 	active map[string]RunRecord,
 	completed []CompletedRunEvent,
+	created []RunRecord,
 ) (telemetry.AdmissionResult, error) {
 	if rc.hasInventory && rc.inventory.Admission.OrganizationID == rc.orgID {
 		if err := rc.inventory.Admission.Validate(); err == nil {
@@ -1798,6 +1887,11 @@ func (c *Collector) resolveAdmission(
 	for _, ev := range completed {
 		if ev.Run.WorkspaceID != "" {
 			wsSet[ev.Run.WorkspaceID] = struct{}{}
+		}
+	}
+	for _, r := range created {
+		if r.WorkspaceID != "" {
+			wsSet[r.WorkspaceID] = struct{}{}
 		}
 	}
 	wsIDs := make([]string, 0, len(wsSet))
@@ -1979,6 +2073,112 @@ func (c *Collector) buildCompletedDeltas(
 	return deltas, nil
 }
 
+func (c *Collector) buildCreatedDeltas(
+	orgID string,
+	admission telemetry.AdmissionResult,
+	rec RunRecord,
+	collectedAt time.Time,
+) ([]telemetry.Observation, error) {
+	attrs := []telemetry.Attribute{
+		{Key: telemetry.AttrSource, Value: c.norm.createdSource.Normalize(rec.Source)},
+		{Key: telemetry.AttrOperation, Value: c.norm.createdOperation.Normalize(rec.Operation)},
+	}
+	if rec.WorkspaceID == "" {
+		return []telemetry.Observation{
+			telemetry.NewCounter(telemetry.MetricRunCreated, telemetry.ScopeOrganization, orgID, 1, attrs...).WithObservedAt(collectedAt),
+		}, nil
+	}
+	obs, err := telemetry.BuildWorkspaceRollupsWithAdmission(
+		c.catalogue,
+		telemetry.MetricRunCreated,
+		admission,
+		[]telemetry.EntityPoint{{
+			OrganizationID: orgID,
+			ProjectID:      rec.ProjectID,
+			EntityID:       rec.WorkspaceID,
+			Attributes:     attrs,
+			Value:          1,
+		}},
+		collectedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("runs: build created rollups: %w", err)
+	}
+	return obs, nil
+}
+
+// statusEnteredAt returns when the run entered its current status: the source
+// status-timestamp for that status, else the run's creation time.
+func statusEnteredAt(rec RunRecord) time.Time {
+	if rec.StatusTimestamps.Raw != nil {
+		key := strings.ReplaceAll(rec.Status, "_", "-") + "-at"
+		if ts, ok := rec.StatusTimestamps.Raw[key]; ok && !ts.IsZero() {
+			return ts
+		}
+	}
+	return rec.CreatedAt
+}
+
+// buildOldestAgeObservations emits, at organization and project scope, the age
+// at collectedAt of the oldest active run in each phase. A phase with no active
+// run (or no known entry time) emits no point.
+func (c *Collector) buildOldestAgeObservations(
+	orgID string,
+	activeRuns []RunRecord,
+	since map[string]time.Time,
+	collectedAt time.Time,
+) ([]telemetry.Observation, error) {
+	type key struct{ project, phase string }
+	oldest := make(map[key]float64)
+	bump := func(k key, age float64) {
+		if cur, ok := oldest[k]; !ok || age > cur {
+			oldest[k] = age
+		}
+	}
+	for _, r := range activeRuns {
+		at := since[r.ID]
+		if at.IsZero() {
+			continue
+		}
+		age := collectedAt.Sub(at).Seconds()
+		if age < 0 {
+			age = 0
+		}
+		phase := c.norm.activePhase.Normalize(r.ActivePhase)
+		bump(key{phase: phase}, age)
+		if r.ProjectID != "" {
+			bump(key{project: r.ProjectID, phase: phase}, age)
+		}
+	}
+	keys := make([]key, 0, len(oldest))
+	for k := range oldest {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b key) int {
+		return cmp.Or(cmp.Compare(a.project, b.project), cmp.Compare(a.phase, b.phase))
+	})
+	out := make([]telemetry.Observation, 0, len(keys))
+	for _, k := range keys {
+		obs := telemetry.Observation{
+			Instrument:     telemetry.MetricRunOldestAge,
+			Scope:          telemetry.ScopeOrganization,
+			OrganizationID: orgID,
+			Attributes:     []telemetry.Attribute{{Key: telemetry.AttrPhase, Value: k.phase}},
+			Value:          oldest[k],
+		}
+		if k.project != "" {
+			obs.Scope = telemetry.ScopeProject
+			obs.ProjectID = k.project
+		}
+		obs = obs.WithObservedAt(collectedAt)
+		if err := c.catalogue.ValidateObservation(obs); err != nil {
+			return nil, fmt.Errorf("runs: build oldest age: %w", err)
+		}
+		out = append(out, obs)
+	}
+	return out, nil
+}
+
 func isRunEligibleForWindow(rec RunRecord, cutoff time.Time) bool {
 	if cutoff.IsZero() {
 		return true
@@ -2033,6 +2233,20 @@ func hasPageCommitWork(pc checkpoint.PageCommit) bool {
 		len(pc.Outbox) > 0 ||
 		len(pc.ActiveUpserts) > 0 ||
 		len(pc.ActiveDeletes) > 0
+}
+
+func createdEventID(runID string) string {
+	return "run:" + runID + ":created"
+}
+
+// CreatedCounterKey returns the durable checkpoint counter name for a created
+// run (source, operation) pair.
+func CreatedCounterKey(source, operation string) string {
+	return telemetry.MetricRunCreated + ":" + source + ":" + operation
+}
+
+func createdCounterKey(source, operation string) string {
+	return CreatedCounterKey(source, operation)
 }
 
 func terminalEventID(runID string) string {

@@ -2477,8 +2477,9 @@ func TestCrashBetweenCommitPageAndApplyDeltasRecoversAllObservations(t *testing.
 			transitionCount++
 		}
 	}
-	if metricDeltaCount != 1 || transitionCount != 1 {
-		t.Fatalf("expected 1 pending metric_delta and 1 transition in outbox after crash, got metric_delta=%d transition=%d", metricDeltaCount, transitionCount)
+	// One delta for the run's first observation (created) and one for its completion.
+	if metricDeltaCount != 2 || transitionCount != 1 {
+		t.Fatalf("expected 2 pending metric_delta (created, completed) and 1 transition in outbox after crash, got metric_delta=%d transition=%d", metricDeltaCount, transitionCount)
 	}
 	if rv1 := snap1.ReadAt(start); len(rv1.Counters) != 0 || len(rv1.Histograms) != 0 {
 		t.Fatalf("snap1 should have 0 counters/histograms after ApplyDeltas failure, got %+v / %+v", rv1.Counters, rv1.Histograms)
@@ -2808,8 +2809,9 @@ func TestMetricDeltaReplayIdempotentAcrossAckOutboxFailure(t *testing.T) {
 			pendingDeltas++
 		}
 	}
-	if pendingDeltas != 1 {
-		t.Fatalf("expected 1 unacked OutboxKindRunMetricDelta remaining after ack failure, got %d", pendingDeltas)
+	// One delta for the run's first observation (created) and one for its completion.
+	if pendingDeltas != 2 {
+		t.Fatalf("expected 2 unacked OutboxKindRunMetricDelta (created, completed) remaining after ack failure, got %d", pendingDeltas)
 	}
 
 	// Tick 2: retries ONLY AckOutbox without re-applying deltas -> counts stay EXACTLY 1!

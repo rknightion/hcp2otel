@@ -507,6 +507,7 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 		"Hcp2OtelOrganizationReadFailing":        false,
 		"Hcp2OtelRunFailureRateHigh":             false,
 		"Hcp2OtelRunErrorsBurst":                 false,
+		"Hcp2OtelRunStuck":                       false,
 		"Hcp2OtelAgentPoolSaturated":             false,
 		"Hcp2OtelAgentPoolNoOnlineAgents":        false,
 		"Hcp2OtelRunsQueuedHigh":                 false,
@@ -518,6 +519,7 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 	domainAlerts := map[string]bool{
 		"Hcp2OtelRunFailureRateHigh":      true,
 		"Hcp2OtelRunErrorsBurst":          true,
+		"Hcp2OtelRunStuck":                true,
 		"Hcp2OtelAgentPoolSaturated":      true,
 		"Hcp2OtelAgentPoolNoOnlineAgents": true,
 		"Hcp2OtelRunsQueuedHigh":          true,
