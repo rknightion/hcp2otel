@@ -46,6 +46,7 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | `hcp2otel.collection.age` | `hcp2otel_collection_age_seconds` | gauge | `s` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.collection.last_success` | `hcp2otel_collection_last_success_seconds` | gauge | `s` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.collection.status` | `hcp2otel_collection_status` | gauge | `{collector}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
+| `hcp2otel.collection.failure` | `hcp2otel_collection_failure` | gauge | `{collector}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.request.count` | `hcp2otel_request_count_total` | counter | `{request}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.export.dropped` | `hcp2otel_export_dropped_total` | counter | `{record}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.cardinality.excluded` | `hcp2otel_cardinality_excluded` | gauge | `{entity}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
@@ -314,6 +315,20 @@ Collector coverage state indicator (1 for the active state, 0 otherwise).
   - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
   - `coverage` (Prometheus: `coverage`): Collector visibility and freshness state. Allowed values: `healthy`, `partial`, `stale`, `denied`, `unavailable`, `unknown`.
 
+### `hcp2otel.collection.failure`
+
+Scheduler failure class of the last collector run (1 for the active class, 0 otherwise); unavailable marks a stable capability answer such as a feature the plan does not offer.
+
+- **Prometheus family**: `hcp2otel_collection_failure` (series: `hcp2otel_collection_failure`)
+- **Type and unit**: `gauge`, unit `{collector}`
+- **Allowed scopes**: `organization`
+- **Collector**: `exporter` (always)
+- **Sensitivity**: `low`
+- **Availability**: Always emitted by hcp2otel.
+- **Extra dimensions**:
+  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `failure_class` (Prometheus: `failure_class`): Scheduler failure class of the collector's last run. Allowed values: `none`, `transient`, `rate_limited`, `denied`, `canceled`, `permanent`, `unavailable`, `unknown`.
+
 ### `hcp2otel.request.count`
 
 Cumulative count of upstream HTTP requests by bounded route template and status class.
@@ -378,7 +393,8 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp2otel.collection.age` | 1 | 0 | 19 | 0 | 0 | 19 |
 | `hcp2otel.collection.last_success` | 1 | 0 | 19 | 0 | 0 | 19 |
 | `hcp2otel.collection.status` | 1 | 0 | 114 | 0 | 0 | 114 |
+| `hcp2otel.collection.failure` | 1 | 0 | 152 | 0 | 0 | 152 |
 | `hcp2otel.request.count` | 1 | 238 | 238 | 0 | 0 | 476 |
 | `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
 | `hcp2otel.cardinality.excluded` | 1 | 0 | 4 | 0 | 0 | 4 |
-| **Total** | | | | | | **83407** |
+| **Total** | | | | | | **83559** |

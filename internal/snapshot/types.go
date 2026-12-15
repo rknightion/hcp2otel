@@ -317,7 +317,7 @@ func compareObservation(a, b telemetry.Observation) int {
 
 func isReservedFreshnessInstrument(name string) bool {
 	switch name {
-	case telemetry.MetricCollectionAge, telemetry.MetricCollectionLastSuccess, telemetry.MetricCollectionStatus:
+	case telemetry.MetricCollectionAge, telemetry.MetricCollectionLastSuccess, telemetry.MetricCollectionStatus, telemetry.MetricCollectionFailure:
 		return true
 	default:
 		return false

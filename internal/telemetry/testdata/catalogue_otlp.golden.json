@@ -1089,6 +1089,83 @@
     }
   },
   {
+    "name": "hcp2otel.collection.failure",
+    "kind": "gauge",
+    "unit": "{collector}",
+    "allowed_scopes": [
+      "organization"
+    ],
+    "collector": "exporter",
+    "default": "always",
+    "sensitivity": "low",
+    "availability": "Always emitted by hcp2otel.",
+    "dimensions": [
+      {
+        "key": "collector",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "inventory",
+          "runs",
+          "assessments",
+          "agents",
+          "policy",
+          "tokens",
+          "cost",
+          "audit",
+          "native_metrics",
+          "state",
+          "stacks",
+          "registry",
+          "governance",
+          "rundetail",
+          "run_details",
+          "subscription",
+          "vcs",
+          "webhooks",
+          "unknown"
+        ]
+      },
+      {
+        "key": "failure_class",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "none",
+          "transient",
+          "rate_limited",
+          "denied",
+          "canceled",
+          "permanent",
+          "unavailable",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "collector",
+          "Value": "inventory"
+        },
+        {
+          "Key": "failure_class",
+          "Value": "none"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
     "name": "hcp2otel.request.count",
     "kind": "counter",
     "unit": "{request}",

@@ -105,9 +105,21 @@ groups:
 
   - name: hcp2otel.alerts.exporter
     rules:
+      # A collector whose coverage is unavailable only because the scheduler's last run
+      # classed it failure_class="unavailable" (a stable capability answer, for example a
+      # plan without Stacks) is not an outage and is left to the info alert below.
+      # Every other state, and unavailable with any other failure class (transient,
+      # denied, rate_limited, or no class reported yet), still pages. Joins use only
+      # hcp_organization_id and collector, so OTLP instance labels do not matter.
       - alert: Hcp2OtelCollectorUnhealthy
         expr: |
-          hcp2otel_collection_status{scope="organization",coverage=~"denied|unavailable|stale|unknown"} == 1
+          hcp2otel_collection_status{scope="organization",coverage=~"denied|stale|unknown"} == 1
+          or
+          (
+            hcp2otel_collection_status{scope="organization",coverage="unavailable"} == 1
+            unless on(hcp_organization_id, collector)
+            hcp2otel_collection_failure{scope="organization",failure_class="unavailable"} == 1
+          )
         for: 5m
         labels:
           severity: warning
@@ -115,6 +127,18 @@ groups:
         annotations:
           summary: "hcp2otel collector {{ $labels.collector }} is {{ $labels.coverage }} for {{ $labels.hcp_organization_id }}"
           description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has coverage state {{ $labels.coverage }} for at least 5m. Inspect /admin or /status for budget cooldowns, permissions, or upstream errors."
+
+      # Visible but not paging: the plan or API does not offer this capability.
+      - alert: Hcp2OtelCollectorCapabilityUnavailable
+        expr: |
+          hcp2otel_collection_failure{scope="organization",failure_class="unavailable"} == 1
+        for: 5m
+        labels:
+          severity: info
+          component: exporter
+        annotations:
+          summary: "hcp2otel collector {{ $labels.collector }} reports a capability that is unavailable for {{ $labels.hcp_organization_id }}"
+          description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has a scheduler failure class of unavailable: the plan or API does not offer the capability. This is a stable answer, not an outage, so it does not page; a different failure class or coverage raises Hcp2OtelCollectorUnhealthy."
 
       - alert: Hcp2OtelCollectorPartialCoverage
         expr: |

@@ -175,6 +175,7 @@ const (
 	AttrSignal        = "signal"
 	AttrReason        = "reason"
 	AttrCoverage      = "coverage"
+	AttrFailureClass  = "failure_class"
 	AttrEntityType    = "entity_type"
 )
 

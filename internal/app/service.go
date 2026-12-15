@@ -293,7 +293,16 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		Clock:         so.clock,
 		ClassifyError: schedule.ClassifyError,
 		Budget:        budget,
+		OnJobResult: func(p snapshot.PartitionKey, k scheduler.ErrorKind) {
+			snapStore.RecordFailureClass(p, string(k))
+		},
 	}
+	snapStore.SetOrganizationIDResolver(func(name string) string {
+		if invForOrgIDs == nil {
+			return ""
+		}
+		return invForOrgIDs.ResolvedOrganizationID(name)
+	})
 	if so.hasInitialJitter {
 		schedCfg.InitialJitter = so.initialJitter
 	}
