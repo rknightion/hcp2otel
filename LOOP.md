@@ -13,10 +13,7 @@ or pull request. Run `just` with stdin from `/dev/null`.
 
 ## Queue
 
-- The queue is open issues labelled `ready` (`gh issue list --state open --label ready`).
 - Never queue a `needs-triage` or `needs-owner` issue, or Renovate's Dependency Dashboard.
-- Only the root writes issues and labels using `gh`; a lane returns the status and AC ticks it
-  wants.
 
 ## Credentials
 
