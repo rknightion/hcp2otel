@@ -442,6 +442,13 @@ func TestSystemdUnitHardening(t *testing.T) {
 	}
 }
 
+// staticBuildTimeout bounds one `just build-static` run. Measured with a cold Go
+// build cache and GOMAXPROCS=2: about 33s on 8 idle cores and about 158s when
+// pinned to a single core, so the former 2 minute limit failed on a loaded
+// runner. The limit only catches a hang; the test still asserts the same
+// reproducibility and static-linking properties.
+const staticBuildTimeout = 10 * time.Minute
+
 var staticBuiltInRun bool
 
 func TestReproducibleStaticBuilds(t *testing.T) {
@@ -451,7 +458,7 @@ func TestReproducibleStaticBuilds(t *testing.T) {
 	}
 
 	runStaticBuild := func() (amdHash, armHash string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), staticBuildTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "just", "build-static")
 		cmd.Dir = root
@@ -710,7 +717,7 @@ func ensureHostStaticBinary(t *testing.T, root string) string {
 		}
 	}
 	if justBin, err := exec.LookPath("just"); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), staticBuildTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, justBin, "build-linux-"+arch)
 		cmd.Dir = root
