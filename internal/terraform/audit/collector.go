@@ -338,7 +338,12 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 	// If an oversized interval exceeds the outbox byte cap while the sink is
 	// healthy, persist and drain bounded durable chunks while withholding final
 	// cursor advancement until the entire interval is durable.
-	cursorCommitted, deliverErr, commitErr := c.commitIntervalLocked(ctx, eventRecords, initialBoundary, nextCursor, deliverErr, &result)
+	counts, countErr := c.pendingEventCounts(collected, now)
+	if countErr != nil {
+		c.recordFailure(snapshot.CoverageUnavailable, now, otlp.SanitizeErrorMessage(countErr.Error()))
+		return result, countErr
+	}
+	cursorCommitted, deliverErr, commitErr := c.commitIntervalLocked(ctx, eventRecords, counts, initialBoundary, nextCursor, deliverErr, &result)
 	if cursorCommitted {
 		result.HighWaterMark = newHWM
 	} else if hasPrevCursor {
@@ -402,6 +407,7 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 func (c *Collector) commitIntervalLocked(
 	ctx context.Context,
 	eventRecords []checkpoint.EventRecord,
+	counts map[string]telemetry.Observation,
 	initialBoundary *checkpoint.Cursor,
 	nextCursor checkpoint.Cursor,
 	priorDeliverErr error,
@@ -418,6 +424,9 @@ func (c *Collector) commitIntervalLocked(
 	if err == nil {
 		result.EventsApplied += commitRes.AppliedEvents
 		result.EventsDuplicate += commitRes.DuplicateEvents
+		if cErr := c.applyEventCounts(eventRecords, counts); cErr != nil {
+			return false, deliverErr, cErr
+		}
 		return true, deliverErr, nil
 	}
 	if !errors.Is(err, checkpoint.ErrOutboxFull) || deliverErr != nil || len(eventRecords) == 0 {
@@ -480,6 +489,9 @@ func (c *Collector) commitIntervalLocked(
 		}
 
 		boundaryPending = false
+		if cErr := c.applyEventCounts(remaining[:n], counts); cErr != nil {
+			return false, deliverErr, cErr
+		}
 		result.EventsApplied += res.AppliedEvents
 		result.EventsDuplicate += res.DuplicateEvents
 		remaining = remaining[n:]
@@ -500,6 +512,52 @@ func (c *Collector) commitIntervalLocked(
 	}
 
 	return true, deliverErr, nil
+}
+
+// pendingEventCounts returns one counter delta per fetched event that the
+// dedup set has not yet recorded, keyed by event ID. Counting only unseen IDs
+// is what keeps overlap replays and restarts from double counting; the caller
+// holds c.mu, so nothing else can commit between this check and the commit.
+// It returns nil when no snapshot writer is wired.
+func (c *Collector) pendingEventCounts(collected []sanitizedEvent, observedAt time.Time) (map[string]telemetry.Observation, error) {
+	if c.snapshot == nil {
+		return nil, nil
+	}
+	counts := make(map[string]telemetry.Observation, len(collected))
+	for _, ev := range collected {
+		seen, err := c.checkpoints.HasDedup(c.streamKey, ev.id)
+		if err != nil {
+			return nil, err
+		}
+		if seen {
+			continue
+		}
+		counts[ev.id] = telemetry.NewCounter(
+			MetricEventCount, telemetry.ScopeOrganization, c.orgID, 1,
+			telemetry.Attribute{Key: AttrResourceType, Value: resourceTypeSpec.Normalize(ev.resourceType)},
+			telemetry.Attribute{Key: AttrAction, Value: actionSpec.Normalize(ev.action)},
+		).WithObservedAt(observedAt)
+	}
+	return counts, nil
+}
+
+// applyEventCounts adds the counter deltas for events just committed to the
+// dedup set. A writer whose catalogue does not register the audit instrument
+// is skipped so log delivery never depends on the opt-in metric.
+func (c *Collector) applyEventCounts(committed []checkpoint.EventRecord, counts map[string]telemetry.Observation) error {
+	if len(counts) == 0 {
+		return nil
+	}
+	deltas := make([]telemetry.Observation, 0, len(committed))
+	for _, rec := range committed {
+		if obs, ok := counts[rec.ID]; ok {
+			deltas = append(deltas, obs)
+		}
+	}
+	if err := c.snapshot.ApplyDeltas(deltas...); err != nil && !errors.Is(err, telemetry.ErrUnknownInstrument) {
+		return fmt.Errorf("audit: count events: %w", err)
+	}
+	return nil
 }
 
 func mergeDeliverResult(dst *DeliverResult, src DeliverResult) {

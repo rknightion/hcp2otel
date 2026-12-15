@@ -39,6 +39,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/access"
 	"github.com/rknightion/hcp2otel/internal/terraform/agents"
 	"github.com/rknightion/hcp2otel/internal/terraform/assessments"
+	"github.com/rknightion/hcp2otel/internal/terraform/audit"
 	"github.com/rknightion/hcp2otel/internal/terraform/cost"
 	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
 	"github.com/rknightion/hcp2otel/internal/terraform/governance"
@@ -460,6 +461,7 @@ func TestBuildCatalogue_AllCollectorsAndCollectorNames(t *testing.T) {
 		{"subscription", subscription.ExtraInstruments()},
 		{"vcs", vcs.ExtraInstruments()},
 		{"webhooks", webhooks.ExtraInstruments()},
+		{"audit", audit.ExtraInstruments()},
 	}
 	for _, g := range extraGroups {
 		if len(g.insts) == 0 {

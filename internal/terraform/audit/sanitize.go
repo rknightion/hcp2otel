@@ -52,6 +52,10 @@ type sanitizedEvent struct {
 	id         string
 	sourceTime time.Time
 	record     checkpoint.EventRecord
+	// resourceType and action are the sanitised raw tokens, normalised against
+	// the metric enums when the event is counted.
+	resourceType string
+	action       string
 }
 
 // sanitizeEvent parses a raw transport.AuditEvent through a strict field
@@ -143,8 +147,10 @@ func sanitizeEvent(
 	}
 
 	return sanitizedEvent{
-		id:         eventID,
-		sourceTime: sourceTime,
+		id:           eventID,
+		sourceTime:   sourceTime,
+		resourceType: resourceType,
+		action:       action,
 		record: checkpoint.EventRecord{
 			ID:         eventID,
 			SourceTime: sourceTime,
