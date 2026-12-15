@@ -2175,3 +2175,49 @@ func TestDeniedEntryClearedOnRecoveryBeforeRecheckAndWhenTerminallyDeduplicated(
 		}
 	})
 }
+
+func TestUnknownOrgIDRetryKeepsQueueOrder(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	ts, paths, mu := startMockMetadataServer(t, func(path string) routeResponse {
+		id := strings.TrimPrefix(path, "/api/v2/plans/")
+		return routeResponse{body: map[string]any{"data": map[string]any{
+			"id": id, "type": "plans",
+			"attributes": map[string]any{"status": "finished", "has-changes": false},
+		}}}
+	})
+	store, cat := newExtendedStore(t, clk)
+	col, err := rundetail.NewCollector(rundetail.Config{
+		Writer: store, Catalogue: cat, MaxQueueSize: 10, MaxBatchPerTick: 2, Clock: clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	// Name-only organisation whose ID is not known yet: the first tick fails.
+	nameOnly := config.OrganizationConfig{Name: "order-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, nameOnly.Name, clk)
+	col.OnRunsChanged(context.Background(), nameOnly, []runs.ChangedRun{
+		{Run: runs.RunRecord{ID: "run-1", WorkspaceID: "ws-1", PlanID: "plan-1"}},
+		{Run: runs.RunRecord{ID: "run-2", WorkspaceID: "ws-1", PlanID: "plan-2"}},
+		{Run: runs.RunRecord{ID: "run-3", WorkspaceID: "ws-1", PlanID: "plan-3"}},
+	})
+	if _, err := col.Collect(context.Background(), nameOnly, client); err == nil {
+		t.Fatal("Collect with unknown organisation ID succeeded, want error")
+	}
+	if got := col.PendingCount(nameOnly); got != 3 {
+		t.Fatalf("PendingCount after failed tick = %d, want 3", got)
+	}
+
+	// Once the ID is known the oldest runs are processed first.
+	known := nameOnly
+	known.ID = "org-order-01"
+	if _, err := col.Collect(context.Background(), known, client); err != nil {
+		t.Fatalf("Collect with known ID: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"/api/v2/plans/plan-1", "/api/v2/plans/plan-2"}
+	if len(*paths) < len(want) || (*paths)[0] != want[0] || (*paths)[1] != want[1] {
+		t.Fatalf("fetch order = %v, want first two %v", *paths, want)
+	}
+}
