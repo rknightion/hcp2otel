@@ -130,6 +130,8 @@ func TestCatalogueGoldenOTLPAndPrometheus(t *testing.T) {
 		telemetry.MetricWorkspaceKPIRuns,
 		telemetry.MetricWorkspaceIdleCount,
 		telemetry.MetricWorkspaceSettingCount,
+		telemetry.MetricWorkspaceVersionCount,
+		telemetry.MetricWorkspaceWorkflow,
 		telemetry.MetricRunActive,
 		telemetry.MetricRunCompleted,
 		telemetry.MetricRunDuration,

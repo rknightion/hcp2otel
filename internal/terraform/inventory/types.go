@@ -82,6 +82,11 @@ type WorkspaceRecord struct {
 	PlanDurationAverage *time.Duration
 	// ApplyDurationAverage is the average apply duration.
 	ApplyDurationAverage *time.Duration
+	// HasVCSRepo is true when the workspaces list reports a VCS repository; the
+	// Explorer rows carry no VCS data, so this is always from the list.
+	HasVCSRepo bool
+	// VCSProvider is the raw vcs-repo service provider; empty when absent.
+	VCSProvider string
 	// Settings holds boolean settings by catalogue setting name; unreported settings are absent.
 	Settings map[string]bool
 }
