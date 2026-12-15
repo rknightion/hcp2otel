@@ -48,6 +48,9 @@ type Collector struct {
 
 	mu       sync.RWMutex
 	orgState map[string]*orgRuntimeState
+	// published holds partitions that have retained good gauges from a
+	// successful scan; their expiry must keep following the scan interval.
+	published map[snapshot.PartitionKey]struct{}
 }
 
 // NewCollector constructs a validated Stacks Collector.
@@ -106,6 +109,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		includeDeployments:        cfg.IncludeDeployments,
 		clock:                     clk,
 		orgState:                  make(map[string]*orgRuntimeState),
+		published:                 make(map[snapshot.PartitionKey]struct{}),
 	}, nil
 }
 
@@ -226,6 +230,9 @@ func (c *Collector) collectAt(
 	}); err != nil {
 		return OrgStacksSummary{}, fmt.Errorf("stacks: publish snapshot for %q: %w", effectiveName, err)
 	}
+	c.mu.Lock()
+	c.published[partKey] = struct{}{}
+	c.mu.Unlock()
 
 	// If an earlier attempt failed before the immutable OrganizationID was known,
 	// retire the temporary fallback partition once the canonical partition publishes.
@@ -1599,10 +1606,16 @@ func (c *Collector) recordFailure(
 	if transport.IsDeniedOrHidden(err) {
 		cov = snapshot.CoverageDenied
 	} else if transport.IsAbsent(err) {
-		// The job is suspended until the next capability recheck, so the
-		// unavailable answer must stay valid for that long instead of
-		// ageing into stale after a few scan intervals.
-		interval = max(interval, recheck)
+		// The job is suspended until the next capability recheck, so with no
+		// retained gauges the unavailable answer stays valid for that long
+		// instead of ageing into stale. After a good scan the scan interval
+		// keeps governing expiry, so old gauges still go after three intervals.
+		c.mu.RLock()
+		_, retained := c.published[key]
+		c.mu.RUnlock()
+		if !retained {
+			interval = max(interval, recheck)
+		}
 	}
 	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
 }
