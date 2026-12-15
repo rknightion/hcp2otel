@@ -360,8 +360,13 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		Writer:    snapStore,
 		Catalogue: cat,
 		Inventory: invCollector,
-		Interval:  normCfg.Scheduler.AgentsInterval.Std(),
-		Clock:     so.clock.Now,
+		QueuedWork: agents.RunsQueuedWork{
+			Runs:      runsCollector,
+			Inventory: invCollector,
+			Clock:     so.clock.Now,
+		},
+		Interval: normCfg.Scheduler.AgentsInterval.Std(),
+		Clock:    so.clock.Now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("app: create agents collector: %w", err)
