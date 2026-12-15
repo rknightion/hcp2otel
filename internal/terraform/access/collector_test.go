@@ -1483,6 +1483,58 @@ func TestTokenTTLPoliciesAndOrgAndAgentTokens(t *testing.T) {
 	}
 }
 
+// A 404 on the organisation token read is ambiguous (no token, or not
+// authorised): coverage stays healthy but no organisation count is emitted.
+func TestOrganizationToken404KeepsCoverageAndEmitsNoCount(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	srv := newSyntheticAccessServer()
+	srv.teams = []syntheticTeam{
+		{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)},
+	}
+	srv.orgTokenPages = [][]syntheticToken{
+		{{ID: "ttok-1", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(48 * time.Hour).Format(time.RFC3339))}},
+	}
+	srv.orgTokenStatus = http.StatusNotFound
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	_, store := newExtendedStore(t, clk)
+	coll, err := access.NewCollector(access.Config{
+		Writer:                   store,
+		Clock:                    clk.Now,
+		CollectOrganizationToken: true,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-1", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	summary, err := coll.Collect(context.Background(), org, client)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if summary.OrgTokenDenied || summary.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("404 must keep coverage healthy: denied=%v coverage=%q", summary.OrgTokenDenied, summary.Coverage)
+	}
+	if summary.OrgTokensByBand != nil {
+		t.Fatalf("OrgTokensByBand = %v, want nil (unknown)", summary.OrgTokensByBand)
+	}
+
+	rv := store.ReadAt(now)
+	assertCollectionStatus(t, rv.Gauges, "org-synth-1", "tokens", snapshot.CoverageHealthy, 1)
+	// Team tokens are still collected.
+	assertGauge(t, rv.Gauges, telemetry.MetricTokenCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "0-7d"})
+	for _, g := range rv.Gauges {
+		if g.Instrument == access.MetricTypedTokenCount {
+			t.Fatalf("typed token count emitted for an unknown organisation token: %+v", g)
+		}
+	}
+}
+
 func TestExtendedTokenEndpoints403And404CleanDegradation(t *testing.T) {
 	for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
 		t.Run(fmt.Sprintf("status_%d", code), func(t *testing.T) {
@@ -1497,7 +1549,9 @@ func TestExtendedTokenEndpoints403And404CleanDegradation(t *testing.T) {
 				{{ID: "ttok-1", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(48 * time.Hour).Format(time.RFC3339))}},
 			}
 			srv.ttlPoliciesStatus = code
-			srv.orgTokenStatus = code
+			// A 404 on the organisation token read means "no token" and is
+			// covered by TestOrganizationToken404MeansNoToken; denial is 403.
+			srv.orgTokenStatus = http.StatusForbidden
 			srv.agentPoolsStatus = code
 
 			ts := httptest.NewServer(srv)
