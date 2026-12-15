@@ -19,6 +19,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -210,8 +211,11 @@ func (c *Collector) CollectAt(
 
 	orgID, err := c.resolveOrganizationID(ctx, org, client, inv, hasInv)
 	if err != nil {
-		fallbackKey := c.failurePartitionKey(effectiveName, host, org)
-		c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		// No ID yet: the configured name is not an ID, so record nothing. The
+		// returned error keeps the job failing on /status.
+		if fallbackKey, known := c.failurePartitionKey(effectiveName, host, org); known {
+			c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		}
 		return Snapshot{}, err
 	}
 	if hasInv && inv.Host != "" {
@@ -339,16 +343,6 @@ func (c *Collector) CollectAt(
 		Complete:     true,
 	}); err != nil {
 		return Snapshot{}, fmt.Errorf("registry: publish snapshot for %q: %w", effectiveName, err)
-	}
-
-	if org.ID == "" && effectiveName != orgID {
-		c.writer.RemovePartition(snapshot.PartitionKey{
-			Product:        productName,
-			Host:           host,
-			OrganizationID: effectiveName,
-			Collector:      collectorName,
-			Scope:          telemetry.ScopeOrganization,
-		})
 	}
 
 	return Snapshot{
@@ -1603,13 +1597,14 @@ func (c *Collector) recordFailure(
 	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
 }
 
-func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) snapshot.PartitionKey {
-	orgID := org.ID
-	if orgID == "" {
-		orgID = c.getResolvedOrgID(effectiveName)
-	}
-	if orgID == "" {
-		orgID = effectiveName
+// failurePartitionKey returns the partition to record a failure under. The configured
+// organisation name is never an ID: known is false until the immutable ID is
+// configured or has been resolved, and then nothing is recorded.
+func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) (snapshot.PartitionKey, bool) {
+	own := c.getResolvedOrgID(effectiveName)
+	orgID, known := orgid.Resolve(org.ID, own, c.inventory, effectiveName, org.Name)
+	if !known {
+		return snapshot.PartitionKey{}, false
 	}
 	return snapshot.PartitionKey{
 		Product:        productName,
@@ -1617,7 +1612,7 @@ func (c *Collector) failurePartitionKey(effectiveName, host string, org config.O
 		OrganizationID: orgID,
 		Collector:      collectorName,
 		Scope:          telemetry.ScopeOrganization,
-	}
+	}, true
 }
 
 func (c *Collector) ensureOrgStateLocked(effectiveName string) *orgRuntimeState {

@@ -18,6 +18,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -159,8 +160,11 @@ func (c *Collector) CollectAt(
 	inv, ok := c.lookupInventory(org)
 	if !ok {
 		err := fmt.Errorf("state: inventory snapshot unavailable for %q", effectiveName)
-		fallbackKey := c.fallbackPartitionKey(effectiveName, host, org)
-		c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		// No ID yet: the configured name is not an ID, so record nothing. The
+		// returned error keeps the job failing on /status.
+		if fallbackKey, known := c.fallbackPartitionKey(effectiveName, host, org); known {
+			c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		}
 		return OrgStateSnapshot{}, err
 	}
 
@@ -169,7 +173,7 @@ func (c *Collector) CollectAt(
 		orgID = org.ID
 	}
 	if orgID == "" {
-		orgID = effectiveName
+		return OrgStateSnapshot{}, fmt.Errorf("state: %w for %q", orgid.ErrUnknown, effectiveName)
 	}
 	invHost := inv.Host
 	if invHost != "" {
@@ -418,16 +422,6 @@ func (c *Collector) CollectAt(
 		if err := c.writer.ApplyDeltas(deltas...); err != nil {
 			return OrgStateSnapshot{}, fmt.Errorf("state: apply counter deltas for %q: %w", effectiveName, err)
 		}
-	}
-
-	if org.ID == "" && effectiveName != orgID {
-		c.writer.RemovePartition(snapshot.PartitionKey{
-			Product:        productName,
-			Host:           host,
-			OrganizationID: effectiveName,
-			Collector:      collectorName,
-			Scope:          telemetry.ScopeOrganization,
-		})
 	}
 
 	snap := OrgStateSnapshot{
@@ -853,17 +847,16 @@ func (c *Collector) recordFailure(
 	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
 }
 
-func (c *Collector) fallbackPartitionKey(effectiveName, host string, org config.OrganizationConfig) snapshot.PartitionKey {
-	orgID := org.ID
-	if orgID == "" {
-		c.mu.RLock()
-		if snap, ok := c.snapshots[effectiveName]; ok && snap.OrganizationID != "" {
-			orgID = snap.OrganizationID
-		}
-		c.mu.RUnlock()
-	}
-	if orgID == "" {
-		orgID = effectiveName
+// fallbackPartitionKey returns the partition to record a failure under. The configured
+// organisation name is never an ID: known is false until the immutable ID is
+// configured or has been resolved, and then nothing is recorded.
+func (c *Collector) fallbackPartitionKey(effectiveName, host string, org config.OrganizationConfig) (snapshot.PartitionKey, bool) {
+	c.mu.RLock()
+	own := c.snapshots[effectiveName].OrganizationID
+	c.mu.RUnlock()
+	orgID, known := orgid.Resolve(org.ID, own, c.inventory, effectiveName, org.Name)
+	if !known {
+		return snapshot.PartitionKey{}, false
 	}
 	return snapshot.PartitionKey{
 		Product:        productName,
@@ -871,7 +864,7 @@ func (c *Collector) fallbackPartitionKey(effectiveName, host string, org config.
 		OrganizationID: orgID,
 		Collector:      collectorName,
 		Scope:          telemetry.ScopeOrganization,
-	}
+	}, true
 }
 
 func extractHost(origin, fallbackURL string) string {

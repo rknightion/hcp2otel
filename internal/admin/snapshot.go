@@ -166,7 +166,7 @@ func BuildStatusReport(cfg Config, now time.Time) StatusReport {
 		jobClassByPartition[j.Partition] = errClass
 		jobSummaries = append(jobSummaries, JobSummary{
 			ID:                  j.ID,
-			Partition:           j.Partition,
+			Partition:           redactJobPartition(j),
 			Organization:        j.Organization,
 			Principal:           j.Principal,
 			Class:               j.Class,
@@ -686,4 +686,17 @@ func safeUint64(v float64) uint64 {
 		return 0
 	}
 	return uint64(math.Round(v))
+}
+
+// redactJobPartition returns the job's scheduler partition key for display.
+// A job registered before the immutable organisation ID is known is keyed by
+// the configured organisation name, which is scheduler identity only. The name
+// is not an ID, so it is never shown as OrganizationID; Organization still
+// carries the name for display.
+func redactJobPartition(j scheduler.JobStatus) snapshot.PartitionKey {
+	p := j.Partition
+	if p.OrganizationID != "" && p.OrganizationID == j.Organization {
+		p.OrganizationID = ""
+	}
+	return p
 }

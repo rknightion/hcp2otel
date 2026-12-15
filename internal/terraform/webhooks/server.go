@@ -441,12 +441,16 @@ func (s *Server) resolveOrgID(src *sourceEntry) string {
 	if src.organizationID != "" {
 		return src.organizationID
 	}
-	if s.orgIDResolver != nil {
-		if id := strings.TrimSpace(s.orgIDResolver(src.organization)); id != "" {
-			return id
-		}
+	return s.lookupOrgID(src.organization)
+}
+
+// lookupOrgID returns the immutable organisation ID for an organisation name,
+// or "" while it is not yet known. The name is never substituted for the ID.
+func (s *Server) lookupOrgID(name string) string {
+	if s.orgIDResolver == nil {
+		return ""
 	}
-	return src.organization
+	return strings.TrimSpace(s.orgIDResolver(name))
 }
 
 func (s *Server) recordDeliveryMetric(src *sourceEntry, outcome, reason string) {
@@ -478,9 +482,11 @@ func (s *Server) recordReconcileMetric(hint Hint, outcome string) {
 	}
 	orgID := hint.OrganizationID
 	if orgID == "" {
-		orgID = hint.Organization
+		orgID = s.lookupOrgID(hint.Organization)
 	}
-	if telemetry.ValidateSafeValue(orgID) != nil {
+	// The metric is organisation scoped only; without an immutable ID there
+	// is nothing safe to label it with, and the configured name is not an ID.
+	if orgID == "" || telemetry.ValidateSafeValue(orgID) != nil {
 		return
 	}
 	kind := string(hint.Kind)
