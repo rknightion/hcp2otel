@@ -73,6 +73,9 @@ type orgRuntimeState struct {
 	fallbackCursor    int
 	lastFullCoverage  snapshot.Coverage
 	appliedMetricSeqs map[uint64]struct{}
+
+	activeMu     sync.RWMutex
+	activeLatest *ActiveSnapshot
 }
 
 // Collector incrementally scans HCP Terraform organization runs, reconciles
@@ -1755,6 +1758,13 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 		return CollectResult{}, fmt.Errorf("runs: publish active snapshot for %q: %w", in.org.EffectiveName(), err)
 	}
 
+	in.st.setActive(ActiveSnapshot{
+		CollectedAt:  in.collectedAt,
+		Coverage:     in.coverage,
+		UsedFallback: in.usedFallback,
+		Runs:         cloneRunRecords(activeRuns),
+	})
+
 	return CollectResult{
 		OrganizationName: in.org.Name,
 		OrganizationID:   in.rc.orgID,
@@ -2106,6 +2116,31 @@ func (c *Collector) notifyObservers(ctx context.Context, org config.Organization
 		}
 		obs.OnRunsChanged(ctx, org, cloned)
 	}
+}
+
+func (st *orgRuntimeState) setActive(s ActiveSnapshot) {
+	st.activeMu.Lock()
+	defer st.activeMu.Unlock()
+	st.activeLatest = &s
+}
+
+// ActiveSnapshot returns the active (non-terminal) runs published by the most
+// recent successful collection for the organization, with the coverage it was
+// published at. It never calls HCP. ok is false until a collection has
+// succeeded.
+func (c *Collector) ActiveSnapshot(orgName string) (ActiveSnapshot, bool) {
+	c.mu.RLock()
+	st := c.orgState[orgName]
+	c.mu.RUnlock()
+	if st == nil {
+		return ActiveSnapshot{}, false
+	}
+	st.activeMu.RLock()
+	defer st.activeMu.RUnlock()
+	if st.activeLatest == nil {
+		return ActiveSnapshot{}, false
+	}
+	return st.activeLatest.Clone(), true
 }
 
 func (c *Collector) getOrgState(effectiveName string) *orgRuntimeState {

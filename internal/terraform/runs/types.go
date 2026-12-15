@@ -227,6 +227,32 @@ func (f ChangeObserverFunc) OnRunsChanged(ctx context.Context, org config.Organi
 	}
 }
 
+// ActiveSnapshot is the set of active runs behind the most recently published
+// active-run gauges for one organization.
+type ActiveSnapshot struct {
+	CollectedAt time.Time
+	Coverage    snapshot.Coverage
+	// UsedFallback is true when organization run listing was denied and the
+	// set was built from bounded workspace scans, so it may be incomplete.
+	UsedFallback bool
+	Runs         []RunRecord
+}
+
+// Clone returns a deep copy of s.
+func (s ActiveSnapshot) Clone() ActiveSnapshot {
+	out := s
+	out.Runs = cloneRunRecords(s.Runs)
+	return out
+}
+
+func cloneRunRecords(in []RunRecord) []RunRecord {
+	out := make([]RunRecord, len(in))
+	for i, r := range in {
+		out[i] = r.Clone()
+	}
+	return out
+}
+
 // CollectResult summarizes one collection or targeted reconciliation pass.
 type CollectResult struct {
 	OrganizationName string
