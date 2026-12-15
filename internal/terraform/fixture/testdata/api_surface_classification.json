@@ -8425,7 +8425,8 @@
           "terraform_stacks_billable_resources",
           "terraform_vcs_ingress_request_total",
           "terraform_vcs_egress_request_total",
-          "terraform_team_token_age_count"
+          "terraform_team_token_age_count",
+          "terraform_projects"
         ],
         "excluded_sensitive": []
       },

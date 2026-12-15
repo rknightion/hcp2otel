@@ -22,7 +22,9 @@ const (
 	projectsInstrument  = "hcp.terraform.native.project.count"
 )
 
-func scrapeOnce(t *testing.T, body string) *nativemetrics.ScrapeResult {
+// scrapeOnce runs one scrape and returns every published observation: gauges as
+// read back from the store, plus the counter deltas of the scrape.
+func scrapeOnce(t *testing.T, body string) map[string]float64 {
 	t.Helper()
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	cat, err := nativemetrics.DefaultCatalogueWithExtra()
@@ -50,14 +52,14 @@ func scrapeOnce(t *testing.T, body string) *nativemetrics.ScrapeResult {
 	if err != nil {
 		t.Fatalf("CollectOnce: %v", err)
 	}
-	return res
+	return observationIndex(append(append([]telemetry.Observation{}, store.ReadAt(now).Gauges...), res.CounterDeltas...))
 }
 
-// observationIndex keys every emitted observation by instrument, scope, project,
+// observationIndex keys every observation by instrument, scope, project,
 // workspace and attributes so tests can assert exact values and series counts.
-func observationIndex(res *nativemetrics.ScrapeResult) map[string]float64 {
+func observationIndex(obs []telemetry.Observation) map[string]float64 {
 	out := make(map[string]float64)
-	for _, o := range append(append([]telemetry.Observation{}, res.Gauges...), res.CounterDeltas...) {
+	for _, o := range obs {
 		key := fmt.Sprintf("%s|%s|p=%s|w=%s|%s", o.Instrument, o.Scope, o.ProjectID, o.WorkspaceID, attrSummary(o))
 		out[key] += o.Value
 	}
@@ -99,7 +101,7 @@ func TestDocumentedFamilyNamesAreAccepted(t *testing.T) {
 		"",
 	}, "\n")
 
-	idx := observationIndex(scrapeOnce(t, body))
+	idx := scrapeOnce(t, body)
 
 	want := map[string]float64{
 		"hcp.terraform.native.run.transitions|organization|p=|w=|phase=planning":                         7,
@@ -134,7 +136,7 @@ func TestDocumentedRunCounterCardinalityIsBoundedByEnums(t *testing.T) {
 		lines = append(lines, fmt.Sprintf(
 			`terraform_run_status_total{organization_id="org-example-01",workspace_id="ws-%03d",run_status="applied"} 1`, i))
 	}
-	idx := observationIndex(scrapeOnce(t, strings.Join(lines, "\n")+"\n"))
+	idx := scrapeOnce(t, strings.Join(lines, "\n")+"\n")
 	if n := countInstrument(idx, "hcp.terraform.native.run.completed"); n != 1 {
 		t.Fatalf("run.completed series = %d, want 1 for 200 workspaces", n)
 	}
@@ -151,7 +153,7 @@ func TestLegacyAndDocumentedNamesInOnePayloadAreNotDoubleCounted(t *testing.T) {
 		`terraform_run_phase_transitions_total{organization_id="org-example-01",workspace_id="ws-aaa",phase="planning"} 5`,
 		"",
 	}, "\n")
-	idx := observationIndex(scrapeOnce(t, body))
+	idx := scrapeOnce(t, body)
 	if got := idx["hcp.terraform.native.run.transitions|organization|p=|w=|phase=planning"]; got != 5 {
 		t.Fatalf("run.transitions planning = %v, want 5", got)
 	}
@@ -176,19 +178,18 @@ func TestUnmatchedTerraformFamiliesAreCountedAndKnownOnesAreNot(t *testing.T) {
 		`terraform_team_token_ages{organization_id="org-example-01"} 1`,
 		"",
 	}, "\n")
-	res := scrapeOnce(t, body)
-	idx := observationIndex(res)
+	idx := scrapeOnce(t, body)
 	if got, ok := idx[unmatchedInstrument+"|organization|p=|w=|"]; !ok || got != 2 {
 		t.Fatalf("unmatched gauge = (%v, %v), want 2", got, ok)
 	}
 
 	// A payload with only known families reports an explicit zero.
-	idx = observationIndex(scrapeOnce(t, "# TYPE terraform_projects gauge\nterraform_projects{organization_id=\"org-example-01\"} 1\n"))
+	idx = scrapeOnce(t, "# TYPE terraform_projects gauge\nterraform_projects{organization_id=\"org-example-01\"} 1\n")
 	if got, ok := idx[unmatchedInstrument+"|organization|p=|w=|"]; !ok || got != 0 {
 		t.Fatalf("unmatched gauge = (%v, %v), want explicit 0", got, ok)
 	}
 	// Absent families emit nothing (no fabricated zero for projects).
-	idx = observationIndex(scrapeOnce(t, "# TYPE terraform_team_token_ages gauge\nterraform_team_token_ages{organization_id=\"org-example-01\"} 1\n"))
+	idx = scrapeOnce(t, "# TYPE terraform_team_token_ages gauge\nterraform_team_token_ages{organization_id=\"org-example-01\"} 1\n")
 	if countInstrument(idx, projectsInstrument) != 0 {
 		t.Fatalf("projects gauge emitted without its family: %v", idx)
 	}

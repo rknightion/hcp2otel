@@ -45,3 +45,6 @@ terraform_vcs_egress_request_total{organization_id="org-example-01",project="prj
 terraform_team_token_age_count{age_bucket="0-30d",organization_id="org-example-01"} 1
 terraform_team_token_age_count{age_bucket="30-90d",organization_id="org-example-01"} 2
 terraform_team_token_age_count{age_bucket="90d+",organization_id="org-example-01"} 2
+# HELP terraform_projects Number of projects that are in the organization.
+# TYPE terraform_projects gauge
+terraform_projects{organization_id="org-example-01"} 2
