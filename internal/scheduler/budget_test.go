@@ -490,6 +490,31 @@ func TestBudgetFairRoundRobinAcrossContendingOrgs(t *testing.T) {
 	}
 }
 
+func TestBudgetRequestCountNeverUsesOrganizationNameAsID(t *testing.T) {
+	clk := NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	b, err := NewBudget(BudgetConfig{RequestsPerSecond: 1, Clock: clk, CounterWriter: store})
+	if err != nil {
+		t.Fatalf("NewBudget: %v", err)
+	}
+	b.Observe(context.Background(), RequestOutcome{
+		Organization:  "alpha",
+		RouteTemplate: "organizations_workspaces",
+		StatusClass:   "2xx",
+	})
+	rv := store.Read()
+	if len(rv.Counters) != 1 {
+		t.Fatalf("got %d counters, want 1", len(rv.Counters))
+	}
+	obs := rv.Counters[0].Observation
+	if obs.Scope != telemetry.ScopeGlobal || obs.OrganizationID != "" {
+		t.Fatalf("unresolved organisation must count at global scope without an ID, got %+v", obs)
+	}
+}
+
 func TestBudgetRecordsRequestCountMetricAndHandlesCancel(t *testing.T) {
 	clk := NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
 	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))

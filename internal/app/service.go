@@ -257,7 +257,17 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			orgIDByName[org.EffectiveName()] = org.ID
 		}
 	}
-	transportAdapter := schedule.NewTransportAdapter(budget, schedule.WithOrganizationIDs(orgIDByName))
+	// The inventory collector learns the immutable ID of organisations
+	// configured without one; it is created after the adapter, so look it up late.
+	var invForOrgIDs *inventory.Collector
+	transportAdapter := schedule.NewTransportAdapter(budget,
+		schedule.WithOrganizationIDs(orgIDByName),
+		schedule.WithOrganizationIDResolver(func(name string) string {
+			if invForOrgIDs == nil {
+				return ""
+			}
+			return invForOrgIDs.ResolvedOrganizationID(name)
+		}))
 
 	clientOpts := transport.OrgClientOptions{
 		Version:    so.version,
@@ -303,6 +313,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: create inventory collector: %w", err)
 	}
+	invForOrgIDs = invCollector
 
 	saveMu := &sync.Mutex{}
 

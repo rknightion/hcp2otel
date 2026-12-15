@@ -530,10 +530,10 @@ func (b *Budget) recordRequestCounter(outcome RequestOutcome, now time.Time) {
 		statusVal = trimmed
 	}
 
+	// Only the immutable organisation ID may label the counter. The configured
+	// organisation name is never a substitute: until the ID is known the
+	// request is counted at global scope with no organisation label.
 	orgID := strings.TrimSpace(outcome.OrganizationID)
-	if orgID == "" {
-		orgID = strings.TrimSpace(outcome.Organization)
-	}
 
 	obs := telemetry.Observation{
 		Instrument: telemetry.MetricRequestCount,
