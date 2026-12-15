@@ -19,6 +19,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
@@ -310,7 +311,12 @@ func (c *Collector) OnRunsChanged(_ context.Context, org config.OrganizationConf
 		}
 	}
 	if orgID == "" {
-		orgID = effectiveName
+		orgID, _ = orgid.Resolve("", "", c.inventory, effectiveName, org.Name)
+	}
+	if orgID == "" {
+		// Runs are only reported once the ID is known, so this is not
+		// expected; never key the queue by the configured name.
+		return
 	}
 	host := st.resolvedHost
 	if host == "" && hasInv && inv.Host != "" {
@@ -460,7 +466,12 @@ func (c *Collector) CollectAt(
 	st.opMu.Lock()
 	defer st.opMu.Unlock()
 
-	rc := c.resolveOrgContext(org, client, st, collectedAt)
+	rc, err := c.resolveOrgContext(org, client, st, collectedAt)
+	if err != nil {
+		// Nothing safe to label a failure with until the ID is known; the
+		// scheduler retries the job and /status shows it failing.
+		return CollectResult{}, scheduler.AsTransient(err)
+	}
 	partKey := c.partitionKey(rc.host, rc.orgID)
 	streamKey := StreamKey(rc.host, rc.orgID)
 
@@ -960,7 +971,7 @@ func (c *Collector) resolveOrgContext(
 	client *transport.Client,
 	st *orgRuntimeState,
 	collectedAt time.Time,
-) resolvedOrgContext {
+) (resolvedOrgContext, error) {
 	host := extractHost(client.Origin(), org.EffectiveAPIURL())
 	inv, hasInv := c.lookupInventory(org)
 
@@ -973,7 +984,11 @@ func (c *Collector) resolveOrgContext(
 		orgID = st.resolvedOrgID
 	}
 	if orgID == "" {
-		orgID = org.EffectiveName()
+		orgID, _ = orgid.Resolve("", "", c.inventory, org.EffectiveName(), org.Name)
+	}
+	if orgID == "" {
+		st.stateMu.Unlock()
+		return resolvedOrgContext{}, fmt.Errorf("cost: %w for %q", orgid.ErrUnknown, org.EffectiveName())
 	}
 	st.resolvedOrgID = orgID
 	st.resolvedHost = host
@@ -1001,7 +1016,7 @@ func (c *Collector) resolveOrgContext(
 		hasFreshInventory:  hasFreshInv,
 		inventory:          inv,
 		projectByWorkspace: projByWS,
-	}
+	}, nil
 }
 
 func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.OrgInventory, bool) {

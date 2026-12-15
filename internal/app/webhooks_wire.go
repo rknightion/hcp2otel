@@ -15,6 +15,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/assessments"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 	"github.com/rknightion/hcp2otel/internal/terraform/webhooks"
@@ -158,7 +159,9 @@ func makeOrgIDResolver(inv inventory.Provider) func(string) string {
 		if snap, ok := inv.Snapshot(org); ok && snap.OrganizationID != "" {
 			return snap.OrganizationID
 		}
-		return ""
+		// The inventory collector knows the ID before its first snapshot.
+		id, _ := orgid.Resolve("", "", inv, org)
+		return id
 	}
 }
 

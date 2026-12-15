@@ -309,8 +309,9 @@ func (c *Collector) CollectAt(
 
 	rc, err := c.resolveOrgContext(ctx, org, client, st)
 	if err != nil {
-		fallbackKey := c.partitionKey(extractHost(client.Origin(), org.EffectiveAPIURL()), effectiveName)
-		c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		// No immutable ID could be resolved, so there is no safe partition to
+		// record under: the configured name is not an ID. The returned error
+		// keeps the job failing on /status.
 		return CollectResult{}, err
 	}
 	streamKey := c.streamKey(rc.host, rc.orgID)

@@ -18,6 +18,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
@@ -562,7 +563,10 @@ func (c *Collector) CollectAt(
 
 	var replayedLogs []otlp.LogEvent
 	if st.pending != nil {
-		baseRC := c.resolveOrgContext(org, client, st, nil)
+		baseRC, err := c.resolveOrgContext(org, client, st, nil)
+		if err != nil {
+			return CollectResult{}, scheduler.AsTransient(err)
+		}
 		basePartKey := snapshot.PartitionKey{
 			Product:        productName,
 			Host:           baseRC.host,
@@ -570,7 +574,6 @@ func (c *Collector) CollectAt(
 			Collector:      collectorName,
 			Scope:          telemetry.ScopeOrganization,
 		}
-		var err error
 		replayedLogs, err = c.flushPendingBundle(ctx, st, basePartKey, interval, collectedAt, effectiveName)
 		if err != nil {
 			return CollectResult{}, err
@@ -578,6 +581,13 @@ func (c *Collector) CollectAt(
 	}
 
 	batch, deferred := st.dequeueBatch(c.maxBatchPerTick)
+	rc, err := c.resolveOrgContext(org, client, st, batch)
+	if err != nil {
+		// No ID yet, so nothing safe to publish or label a failure with. Put
+		// the dequeued runs back and let the job retry.
+		st.enqueue(batch, c.maxQueueSize)
+		return CollectResult{}, scheduler.AsTransient(err)
+	}
 	ranRecheck := false
 	if len(batch) < c.maxBatchPerTick && st.hasDeniedRetained() && !collectedAt.Before(st.recheckAfter) {
 		seenInBatch := make(map[string]struct{}, len(batch))
@@ -591,7 +601,6 @@ func (c *Collector) CollectAt(
 		}
 	}
 
-	rc := c.resolveOrgContext(org, client, st, batch)
 	streamKey := StreamKey(rc.host, rc.orgID)
 	partKey := snapshot.PartitionKey{
 		Product:        productName,
@@ -792,7 +801,11 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 			orgID = inv.OrganizationID
 		}
 	}
-	if orgID == "" {
+	// Until the immutable ID is known the scheduler key falls back to the
+	// configured name. That key is scheduler identity only: it is never
+	// stored as the resolved ID, so nothing is published under it.
+	knownID := orgID != ""
+	if !knownID {
 		orgID = org.EffectiveName()
 	}
 	origin := org.EffectiveAPIURL()
@@ -802,7 +815,7 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 	host := extractHost(origin, org.EffectiveAPIURL())
 	st := c.getOrgState(org.EffectiveName())
 	st.metaMu.Lock()
-	if st.resolvedOrgID == "" {
+	if knownID && st.resolvedOrgID == "" {
 		st.resolvedOrgID = orgID
 	}
 	if st.resolvedHost == "" {
@@ -1639,7 +1652,7 @@ func (c *Collector) resolveOrgContext(
 	client *transport.Client,
 	st *orgRuntimeState,
 	batch []runs.ChangedRun,
-) resolvedOrgContext {
+) (resolvedOrgContext, error) {
 	host := extractHost(client.Origin(), org.EffectiveAPIURL())
 	inv, hasInv := c.lookupInventory(org)
 
@@ -1662,7 +1675,10 @@ func (c *Collector) resolveOrgContext(
 		orgID = prevOrgID
 	}
 	if orgID == "" {
-		orgID = org.EffectiveName()
+		orgID, _ = orgid.Resolve("", "", c.inventory, org.EffectiveName(), org.Name)
+	}
+	if orgID == "" {
+		return resolvedOrgContext{}, fmt.Errorf("rundetail: %w for %q", orgid.ErrUnknown, org.EffectiveName())
 	}
 	st.metaMu.Lock()
 	st.resolvedOrgID = orgID
@@ -1685,7 +1701,7 @@ func (c *Collector) resolveOrgContext(
 		hasInventory:       hasInv,
 		inventory:          inv,
 		projectByWorkspace: projByWS,
-	}
+	}, nil
 }
 
 func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.OrgInventory, bool) {

@@ -1191,9 +1191,25 @@ func TestNewCollectorValidationAndMissingInventory(t *testing.T) {
 	if err == nil || errors.Is(err, context.Canceled) {
 		t.Fatalf("expected missing inventory error, got %v", err)
 	}
+	// A name-only organisation has no immutable ID yet, and the configured
+	// name is not an ID, so nothing may be published for it.
+	if view := store.ReadAt(clk.Now()); len(view.Partitions) != 0 {
+		t.Fatalf("expected no partition for a name-only organisation without inventory, got %+v", view.Partitions)
+	}
+
+	// With the immutable ID configured the failure stays visible under it.
+	_, err = coll.Collect(context.Background(), config.OrganizationConfig{
+		Name:   "missing-org",
+		ID:     "org-missing-01",
+		APIURL: "http://127.0.0.1:18080",
+	}, client)
+	if err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("expected missing inventory error, got %v", err)
+	}
 	view := store.ReadAt(clk.Now())
-	if len(view.Partitions) != 1 || view.Partitions[0].Coverage != snapshot.CoverageUnavailable {
-		t.Fatalf("expected CoverageUnavailable partition when inventory missing, got %+v", view.Partitions)
+	if len(view.Partitions) != 1 || view.Partitions[0].Coverage != snapshot.CoverageUnavailable ||
+		view.Partitions[0].Key.OrganizationID != "org-missing-01" {
+		t.Fatalf("expected CoverageUnavailable partition under the configured ID when inventory missing, got %+v", view.Partitions)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -242,7 +243,7 @@ func (c *Collector) CollectAt(
 		orgID = org.ID
 	}
 	if orgID == "" {
-		orgID = effectiveName
+		return OrgAssessments{}, scheduler.AsTransient(fmt.Errorf("assessments: %w for %q", orgid.ErrUnknown, effectiveName))
 	}
 	if inv.Host != "" {
 		host = inv.Host
@@ -1228,30 +1229,18 @@ func (c *Collector) recordFailure(
 	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
 }
 
-// orgIDResolver is implemented by the inventory collector, which learns the
-// immutable organisation ID before its first snapshot is published.
-type orgIDResolver interface {
-	ResolvedOrganizationID(orgName string) string
-}
-
 // failurePartitionKey returns the partition to record a failure under. The
 // configured organisation name is never an ID: known is false until the
 // immutable ID is configured or has been resolved.
 func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) (key snapshot.PartitionKey, known bool) {
-	orgID := org.ID
-	if orgID == "" {
-		c.mu.RLock()
-		if st := c.orgState[effectiveName]; st != nil {
-			orgID = st.resolvedOrgID
-		}
-		c.mu.RUnlock()
+	c.mu.RLock()
+	own := ""
+	if st := c.orgState[effectiveName]; st != nil {
+		own = st.resolvedOrgID
 	}
-	if orgID == "" {
-		if r, ok := c.inventory.(orgIDResolver); ok {
-			orgID = r.ResolvedOrganizationID(effectiveName)
-		}
-	}
-	if orgID == "" {
+	c.mu.RUnlock()
+	orgID, known := orgid.Resolve(org.ID, own, c.inventory, effectiveName, org.Name)
+	if !known {
 		return snapshot.PartitionKey{}, false
 	}
 	return snapshot.PartitionKey{
