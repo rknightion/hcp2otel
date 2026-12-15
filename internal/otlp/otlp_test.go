@@ -1565,3 +1565,109 @@ func TestRedaction_TraceURLAndServerAddressIPLiteralsAndPathTokens(t *testing.T)
 		}
 	}
 }
+
+func TestExportSnapshot_OrdersAfterQueuedViews(t *testing.T) {
+	rcv := newLocalOTLPReceiver(t, nil)
+	block := make(chan struct{})
+	started := make(chan struct{})
+	var once, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(block) }) }
+	t.Cleanup(release)
+	rcv.metricsBehavior = func(call int) receiverResponseBehavior {
+		if call == 1 {
+			once.Do(func() { close(started) })
+			return receiverResponseBehavior{BlockChan: block}
+		}
+		return receiverResponseBehavior{}
+	}
+
+	res := newTestResource(t)
+	t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	cur := t0
+	var clockMu sync.Mutex
+	st, err := snapshot.NewStore(
+		snapshot.WithResource(res),
+		snapshot.WithClock(func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return cur
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	populateSampleSnapshot(t, st)
+	setClock := func(d time.Duration) {
+		clockMu.Lock()
+		cur = t0.Add(d)
+		clockMu.Unlock()
+	}
+
+	cfg := testOTLPConfig(rcv.HTTPURL(), "http/protobuf", "none", nil, config.OTLPTLSConfig{Insecure: boolPtr(true)})
+	mexp, err := otlp.NewMetricsExporter(
+		context.Background(),
+		cfg.ResolvedMetrics(),
+		false,
+		res,
+		otlp.WithCounterWriter(st),
+		otlp.WithRetryPolicy(otlp.RetryPolicy{Enabled: false}),
+		otlp.WithMetricsQueueLimits(256, 1<<20),
+	)
+	if err != nil {
+		t.Fatalf("NewMetricsExporter: %v", err)
+	}
+	defer func() { _ = mexp.Shutdown(context.Background()) }()
+
+	// View 1 is in flight (blocked at the receiver), view 2 is queued behind it.
+	setClock(10 * time.Second)
+	if err := mexp.EnqueueSnapshot(st.Read()); err != nil {
+		t.Fatalf("enqueue 1: %v", err)
+	}
+	<-started
+	// Many queued views give the final export many chances to take the exporter's
+	// internal lock ahead of the worker, so an unordered final export is caught
+	// reliably rather than occasionally.
+	const queued = 100
+	for i := 1; i <= queued; i++ {
+		setClock(time.Duration(10+i) * time.Second)
+		if err := mexp.EnqueueSnapshot(st.Read()); err != nil {
+			t.Fatalf("enqueue %d: %v", i+1, err)
+		}
+	}
+
+	// The final, newest view is exported directly while the worker still holds
+	// older views.
+	setClock(time.Duration(10+queued+1) * time.Second)
+	final := st.Read()
+	finalDone := make(chan error, 1)
+	go func() { finalDone <- mexp.ExportSnapshot(context.Background(), final) }()
+
+	time.Sleep(100 * time.Millisecond)
+	release()
+	if err := <-finalDone; err != nil {
+		t.Fatalf("final ExportSnapshot: %v", err)
+	}
+	if err := mexp.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	rms := rcv.allResourceMetrics()
+	if len(rms) != queued+2 {
+		t.Fatalf("expected %d exports, got %d", queued+2, len(rms))
+	}
+	var prev uint64
+	for i, rm := range rms {
+		var ts uint64
+		for _, sm := range rm.GetScopeMetrics() {
+			for _, m := range sm.GetMetrics() {
+				if m.GetName() == telemetry.MetricRunCompleted {
+					ts = m.GetSum().GetDataPoints()[0].GetTimeUnixNano()
+				}
+			}
+		}
+		if ts == 0 || ts <= prev {
+			t.Fatalf("export %d has sample time %d, not after previous %d: final view overtook queued views", i, ts, prev)
+		}
+		prev = ts
+	}
+}
