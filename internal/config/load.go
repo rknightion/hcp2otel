@@ -757,6 +757,9 @@ func validateCollectorFlags(prefix string, col OrganizationCollectorsConfig) err
 	if col.AgentTokens && !col.Tokens {
 		return fmt.Errorf("%s.agent_tokens requires %s.tokens to be enabled", prefix, prefix)
 	}
+	if col.ProjectTeamAccess && !col.Tokens {
+		return fmt.Errorf("%s.project_team_access requires %s.tokens to be enabled", prefix, prefix)
+	}
 	if col.StackDeployments && !col.Stacks {
 		return fmt.Errorf("%s.stack_deployments requires %s.stacks to be enabled", prefix, prefix)
 	}

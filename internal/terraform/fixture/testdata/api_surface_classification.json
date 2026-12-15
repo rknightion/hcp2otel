@@ -6837,9 +6837,9 @@
       "privilege": "organization_read",
       "edition": "standard",
       "cost": "medium_per_pool_or_project",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred project RBAC grant posture (access, project-access, workspace-access); supports DESIGN.md access grant counts.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "access_tokens",
+      "exclusion_reason": "",
+      "notes": "Active opt-in access collector (collectors.tokens plus collectors.project_team_access): one read per inventory project filtered by filter[project][id], at most 100; only the access level is decoded, so project-access, workspace-access and team relationships are never retained."
     },
     {
       "tag": "team-projects",

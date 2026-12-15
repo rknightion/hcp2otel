@@ -80,6 +80,7 @@ terraform:
       token_file: %q
       collectors:
         tokens: true
+        project_team_access: true
       audit:
         enabled: true
         token_file: %q

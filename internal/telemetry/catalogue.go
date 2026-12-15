@@ -242,6 +242,7 @@ var (
 		"hyok",
 		"organization_memberships",
 		"run_tasks",
+		"team_projects",
 		ValueUnknown,
 	}
 

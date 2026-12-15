@@ -353,6 +353,28 @@ func (u *Upstream) RequestTimestamps(substr string) []RequestLog {
 	return out
 }
 
+// teamProjectGrants returns the synthetic team access grants of one project:
+// one read and one admin grant, with per-area permissions that must never
+// reach the output.
+func (u *Upstream) teamProjectGrants(projectID string) []synthResource {
+	var grants []synthResource
+	for i, level := range []string{"read", "admin"} {
+		grants = append(grants, synthResource{
+			ID:   fmt.Sprintf("tprj-%s-%d", projectID, i),
+			Type: "team-projects",
+			Attributes: map[string]any{
+				"access":         level,
+				"project-access": map[string]any{"settings": "read", "teams": "none"},
+			},
+			Relationships: map[string]any{
+				"project": map[string]any{"data": map[string]any{"id": projectID, "type": "projects"}},
+				"team":    map[string]any{"data": map[string]any{"id": fmt.Sprintf("team-proof-%d", i), "type": "teams"}},
+			},
+		})
+	}
+	return grants
+}
+
 func (u *Upstream) buildDataset() {
 	base := u.opts.BaseTime
 	can := u.opts.Canaries
@@ -1050,6 +1072,10 @@ func (u *Upstream) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case path == orgPrefix+"/tasks":
 		status := writePagedJSONAPI(w, r, u.runTasks, 100, true)
+		record(status)
+
+	case path == "/api/v2/team-projects":
+		status := writePagedJSONAPI(w, r, u.teamProjectGrants(r.URL.Query().Get("filter[project][id]")), 100, true)
 		record(status)
 
 	case path == orgPrefix+"/policies":

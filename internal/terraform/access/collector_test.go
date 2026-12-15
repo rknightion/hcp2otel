@@ -70,8 +70,8 @@ func TestExtraInstrumentsCompatibleWithCatalogueAndPrometheus(t *testing.T) {
 	cat, store := newExtendedStore(t, clk)
 
 	extra := access.ExtraInstruments()
-	if len(extra) != 9 {
-		t.Fatalf("len(ExtraInstruments()) = %d, want 9", len(extra))
+	if len(extra) != 10 {
+		t.Fatalf("len(ExtraInstruments()) = %d, want 10", len(extra))
 	}
 	// Mutate returned slice to confirm defensive copy.
 	extra[0].Dimensions[0].AllowedValues[0] = "mutated"
@@ -109,6 +109,10 @@ func TestExtraInstrumentsCompatibleWithCatalogueAndPrometheus(t *testing.T) {
 				telemetry.Attribute{Key: access.AttrTokenType, Value: "team"}),
 			telemetry.NewGauge(access.MetricTokenTTLMaxSeconds, telemetry.ScopeOrganization, "org-synth-01", 86400,
 				telemetry.Attribute{Key: access.AttrTokenType, Value: "team"}),
+			telemetry.NewGauge(access.MetricProjectTeamAccessCount, telemetry.ScopeOrganization, "org-synth-01", 3,
+				telemetry.Attribute{Key: access.AttrAccess, Value: "admin"}),
+			telemetry.NewGauge(access.MetricProjectTeamAccessCount, telemetry.ScopeProject, "org-synth-01", 1,
+				telemetry.Attribute{Key: access.AttrAccess, Value: "admin"}).WithProject("prj-synth-01"),
 		},
 	}); err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -140,6 +144,7 @@ func TestExtraInstrumentsCompatibleWithCatalogueAndPrometheus(t *testing.T) {
 		access.MetricTypedTokenCount,
 		access.MetricTokenTTLPolicyCount,
 		access.MetricTokenTTLMaxSeconds,
+		access.MetricProjectTeamAccessCount,
 	} {
 		tr, ok := cat.Prometheus(otlpName)
 		if !ok {
