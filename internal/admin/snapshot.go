@@ -531,6 +531,8 @@ func classifyPartitionFailure(p snapshot.PartitionStatus, jobErr scheduler.Error
 		return FailureCanceled
 	case scheduler.ErrorPermanent:
 		return FailurePermanent
+	case scheduler.ErrorUnavailable:
+		return FailureUnavailable
 	case scheduler.ErrorTransient:
 		if fc := classifyErrorText(p.LastError); fc != FailureNone {
 			return fc
@@ -581,7 +583,7 @@ func classifyErrorText(raw string) FailureClass {
 		return FailureRateLimited
 	case strings.Contains(lower, "denied") || strings.Contains(lower, "forbidden") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "403") || strings.Contains(lower, "401"):
 		return FailureDenied
-	case strings.Contains(lower, "unavailable") || strings.Contains(lower, "502") || strings.Contains(lower, "503") || strings.Contains(lower, "504"):
+	case strings.Contains(lower, "unavailable") || strings.Contains(lower, "transport absent") || strings.Contains(lower, "502") || strings.Contains(lower, "503") || strings.Contains(lower, "504"):
 		return FailureUnavailable
 	default:
 		return FailureTransient
@@ -613,7 +615,7 @@ func classifyDropReason(raw string) FailureClass {
 
 func normalizeErrorKind(k scheduler.ErrorKind) scheduler.ErrorKind {
 	switch k {
-	case scheduler.ErrorNone, scheduler.ErrorTransient, scheduler.ErrorRateLimited, scheduler.ErrorDenied, scheduler.ErrorCanceled, scheduler.ErrorPermanent:
+	case scheduler.ErrorNone, scheduler.ErrorTransient, scheduler.ErrorRateLimited, scheduler.ErrorDenied, scheduler.ErrorCanceled, scheduler.ErrorPermanent, scheduler.ErrorUnavailable:
 		return k
 	default:
 		return scheduler.ErrorTransient

@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"time"
@@ -197,6 +198,13 @@ func (a *TransportAdapter) ObserveRequest(ctx context.Context, event transport.R
 func ClassifyError(err error) scheduler.ErrorClassification {
 	if err == nil {
 		return scheduler.ErrorClassification{Kind: scheduler.ErrorNone}
+	}
+	// A collector that knows a 404 is a stable whole-feature answer marks it
+	// explicitly; other absent errors (for example a transiently missing
+	// child resource) stay permanent so they are retried at the normal interval.
+	var ce *scheduler.ClassifiedError
+	if errors.As(err, &ce) && ce.Kind == scheduler.ErrorUnavailable {
+		return scheduler.ErrorClassification{Kind: scheduler.ErrorUnavailable}
 	}
 	switch transport.ErrorClassOf(err) {
 	case transport.ClassDenied, transport.ClassHidden:

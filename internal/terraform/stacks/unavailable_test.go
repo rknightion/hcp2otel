@@ -51,7 +51,7 @@ func TestStacks404IsStableUnavailableNotTransient(t *testing.T) {
 	// falls back to the name while the published partition uses the resolved id.
 	org := config.OrganizationConfig{Name: "plan-org", APIURL: ts.URL}
 	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
-	if err := sched.Register(coll.Job(org, client, stacks.WithJobMaxJitter(scheduler.NoJitter))); err != nil {
+	if err := sched.Register(coll.Job(org, client, stacks.WithJobInterval(5*time.Minute), stacks.WithJobMaxJitter(scheduler.NoJitter))); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -72,6 +72,13 @@ func TestStacks404IsStableUnavailableNotTransient(t *testing.T) {
 	}
 	if want := now.Add(scheduler.DefaultCapabilityRecheckInterval); !job.NextRunAt.Equal(want) {
 		t.Errorf("next run = %v, want capability recheck at %v", job.NextRunAt, want)
+	}
+
+	// The answer stays "unavailable" across several scan intervals while the
+	// job is suspended; it must not age into stale before the recheck.
+	clk.Advance(30 * time.Minute) // 6 scan intervals, past the 3-interval stale window, before the 1h recheck
+	if rv := store.ReadAt(clk.Now()); len(rv.Partitions) != 1 || rv.Partitions[0].Coverage != snapshot.CoverageUnavailable {
+		t.Errorf("after 6 scan intervals coverage = %+v, want unavailable", rv.Partitions)
 	}
 
 	handler := admin.NewHandler(admin.Config{
