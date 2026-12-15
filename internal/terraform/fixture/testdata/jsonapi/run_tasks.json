@@ -1,0 +1,43 @@
+[
+  {
+    "id": "task-ex-01",
+    "type": "tasks",
+    "attributes": {
+      "name": "synthetic-scanner",
+      "description": "Synthetic run task",
+      "url": "https://run-task.example.invalid/hook",
+      "hmac-key": null,
+      "category": "task",
+      "enabled": true,
+      "global-configuration": { "enabled": true, "stages": ["post-plan"], "enforcement-level": "mandatory" }
+    },
+    "relationships": { "organization": { "data": { "id": "example-org", "type": "organizations" } } }
+  },
+  {
+    "id": "task-ex-02",
+    "type": "tasks",
+    "attributes": {
+      "name": "synthetic-cost-check",
+      "description": "Synthetic run task",
+      "url": "https://run-task.example.invalid/cost",
+      "hmac-key": null,
+      "category": "task",
+      "enabled": true,
+      "global-configuration": null
+    },
+    "relationships": { "organization": { "data": { "id": "example-org", "type": "organizations" } } }
+  },
+  {
+    "id": "task-ex-03",
+    "type": "tasks",
+    "attributes": {
+      "name": "synthetic-disabled",
+      "description": "Synthetic run task",
+      "url": "https://run-task.example.invalid/off",
+      "hmac-key": null,
+      "category": "task",
+      "enabled": false
+    },
+    "relationships": { "organization": { "data": { "id": "example-org", "type": "organizations" } } }
+  }
+]

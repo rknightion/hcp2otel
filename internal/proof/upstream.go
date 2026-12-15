@@ -71,6 +71,7 @@ type Upstream struct {
 	agents        []synthResource
 	teams         []synthResource
 	teamTokens    []synthResource
+	runTasks      []synthResource
 	policies      []synthResource
 	policyChecks  map[string][]synthResource
 	costEstimates map[string]synthResource
@@ -606,6 +607,20 @@ func (u *Upstream) buildDataset() {
 		},
 	}
 
+	u.runTasks = []synthResource{
+		{
+			ID:   "task-proof-01",
+			Type: "tasks",
+			Attributes: map[string]any{
+				"name":                 "proof-scanner",
+				"url":                  "https://run-task.example.invalid/hook",
+				"hmac-key":             can.APIToken,
+				"enabled":              true,
+				"global-configuration": map[string]any{"enabled": true, "stages": []string{"post-plan"}, "enforcement-level": "mandatory"},
+			},
+		},
+	}
+
 	// Policies & varsets & stacks.
 	u.policies = []synthResource{
 		{
@@ -1019,6 +1034,21 @@ func (u *Upstream) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case path == orgPrefix+"/team-tokens":
 		status := writePagedJSONAPI(w, r, u.teamTokens, 100, true)
+		record(status)
+
+	case path == orgPrefix+"/organization-memberships":
+		writeUpstreamJSON(w, http.StatusOK, "application/vnd.api+json", map[string]any{
+			"data": []map[string]any{{
+				"id":         "ou-proof-01",
+				"type":       "organization-memberships",
+				"attributes": map[string]any{"status": "active", "email": "member@example.invalid"},
+			}},
+			"meta": map[string]any{"status-counts": map[string]any{"total": 3, "active": 2, "invited": 1}},
+		})
+		record(http.StatusOK)
+
+	case path == orgPrefix+"/tasks":
+		status := writePagedJSONAPI(w, r, u.runTasks, 100, true)
 		record(status)
 
 	case path == orgPrefix+"/policies":

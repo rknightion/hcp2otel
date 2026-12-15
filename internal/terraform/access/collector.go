@@ -63,6 +63,13 @@ type Collector struct {
 	hasTTLMaxMetric         bool
 	ttlMaxTypeSpec          telemetry.DimensionSpec
 
+	hasOrgMembershipMetric bool
+	orgMembershipSpec      telemetry.DimensionSpec
+	hasRunTaskMetric       bool
+	runTaskEnabledSpec     telemetry.DimensionSpec
+	runTaskGlobalSpec      telemetry.DimensionSpec
+	runTaskEnforcementSpec telemetry.DimensionSpec
+
 	mu       sync.RWMutex
 	orgState map[string]*orgRuntimeState
 }
@@ -182,6 +189,32 @@ func NewCollector(cfg Config) (*Collector, error) {
 		}
 		c.hasTTLMaxMetric = true
 		c.ttlMaxTypeSpec = typeSpec
+	}
+	if _, ok := cat.Lookup(MetricOrganizationMembershipCount); ok {
+		spec, err := lookupDimensionSpec(cat, MetricOrganizationMembershipCount, telemetry.AttrStatus)
+		if err != nil {
+			return nil, err
+		}
+		c.hasOrgMembershipMetric = true
+		c.orgMembershipSpec = spec
+	}
+	if _, ok := cat.Lookup(MetricRunTaskCount); ok {
+		enabledSpec, err := lookupDimensionSpec(cat, MetricRunTaskCount, AttrRunTaskEnabled)
+		if err != nil {
+			return nil, err
+		}
+		globalSpec, err := lookupDimensionSpec(cat, MetricRunTaskCount, AttrRunTaskGlobal)
+		if err != nil {
+			return nil, err
+		}
+		enforcementSpec, err := lookupDimensionSpec(cat, MetricRunTaskCount, AttrRunTaskEnforcement)
+		if err != nil {
+			return nil, err
+		}
+		c.hasRunTaskMetric = true
+		c.runTaskEnabledSpec = enabledSpec
+		c.runTaskGlobalSpec = globalSpec
+		c.runTaskEnforcementSpec = enforcementSpec
 	}
 
 	return c, nil
@@ -463,11 +496,47 @@ func (c *Collector) CollectAt(
 		}
 	}
 
+	var memRes membershipCountsResult
+	var taskRes runTasksResult
+	if c.hasOrgMembershipMetric {
+		memRes, err = c.fetchMembershipCounts(ctx, org.Name, client)
+		if err != nil {
+			safeErr := sanitizeUpstreamError(err)
+			c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+			return OrgAccessSummary{}, safeErr
+		}
+	}
+	if c.hasRunTaskMetric {
+		taskRes, err = c.fetchRunTasks(ctx, org.Name, client)
+		if err != nil {
+			safeErr := sanitizeUpstreamError(err)
+			c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+			return OrgAccessSummary{}, safeErr
+		}
+	}
+
+	summary.MembershipsDenied = memRes.denied
+	summary.RunTasksDenied = taskRes.denied
+	if memRes.available {
+		summary.OrganizationMembershipsByStatus = memRes.byStatus
+	}
+	if taskRes.available {
+		summary.RunTasksByKey = make(map[RunTaskKey]int, len(taskRes.tasks))
+		for _, tk := range taskRes.tasks {
+			summary.RunTasksByKey[RunTaskKey{
+				Enabled:     c.runTaskEnabledSpec.Normalize(tk.enabled),
+				Global:      c.runTaskGlobalSpec.Normalize(tk.global),
+				Enforcement: c.runTaskEnforcementSpec.Normalize(tk.enforcement),
+			}]++
+		}
+	}
+
 	coverage := snapshot.CoverageHealthy
 	if teamsDenied || tokensDenied || summary.UnknownMembershipTeams > 0 || summary.UnknownGrantTeams > 0 || partialGrantVisibility || partialTeamVisibility ||
 		ttlRes.denied || ttlRes.unavailable ||
 		orgTok.denied || orgTok.unavailable ||
-		agentRes.denied || agentRes.unavailable || agentRes.partial {
+		agentRes.denied || agentRes.unavailable || agentRes.partial ||
+		(c.hasOrgMembershipMetric && !memRes.available) || (c.hasRunTaskMetric && !taskRes.available) {
 		coverage = snapshot.CoveragePartial
 	}
 	summary.Coverage = coverage
@@ -660,6 +729,51 @@ func (c *Collector) CollectAt(
 						orgID,
 						maxSec,
 						telemetry.Attribute{Key: AttrTokenType, Value: c.ttlMaxTypeSpec.Normalize(tt)},
+					).WithObservedAt(collectedAt))
+				}
+			}
+		}
+	}
+
+	// Never fabricate zeros for a denied, hidden or unreadable posture read.
+	if memRes.available {
+		for _, st := range OrganizationMembershipStatuses {
+			n, ok := memRes.byStatus[st]
+			if !ok && st != telemetry.ValueUnknown {
+				continue
+			}
+			if st == telemetry.ValueUnknown && n == 0 {
+				continue
+			}
+			observations = append(observations, telemetry.NewGauge(
+				MetricOrganizationMembershipCount,
+				telemetry.ScopeOrganization,
+				orgID,
+				float64(n),
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: c.orgMembershipSpec.Normalize(st)},
+			).WithObservedAt(collectedAt))
+		}
+	}
+	if taskRes.available {
+		for _, enabled := range RunTaskBools {
+			for _, global := range RunTaskBools {
+				for _, enf := range RunTaskEnforcements {
+					n := summary.RunTasksByKey[RunTaskKey{Enabled: enabled, Global: global, Enforcement: enf}]
+					// Zero-fill the valid combinations so absence means unreadable,
+					// never zero; unexpected combinations appear only when present.
+					valid := enabled != telemetry.ValueUnknown &&
+						((global == "false" && enf == "none") || (global == "true" && (enf == "advisory" || enf == "mandatory")))
+					if n == 0 && !valid {
+						continue
+					}
+					observations = append(observations, telemetry.NewGauge(
+						MetricRunTaskCount,
+						telemetry.ScopeOrganization,
+						orgID,
+						float64(n),
+						telemetry.Attribute{Key: AttrRunTaskEnabled, Value: enabled},
+						telemetry.Attribute{Key: AttrRunTaskGlobal, Value: global},
+						telemetry.Attribute{Key: AttrRunTaskEnforcement, Value: enf},
 					).WithObservedAt(collectedAt))
 				}
 			}
@@ -1150,6 +1264,156 @@ func (c *Collector) fetchTokenTTLPolicies(
 	}
 
 	return ttlPoliciesFetchResult{policies: policies, available: true}, nil
+}
+
+type membershipCountsResult struct {
+	byStatus    map[string]int
+	available   bool
+	denied      bool
+	unavailable bool
+	err         error
+}
+
+// fetchMembershipCounts reads meta.status-counts from a single one-item page of
+// organization memberships. It never requests include=user and never decodes
+// the returned membership resource, so no member identity is retained.
+func (c *Collector) fetchMembershipCounts(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) (membershipCountsResult, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return membershipCountsResult{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "invalid organization name",
+		}
+	}
+	page, err := client.GetJSONAPIPage(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg+"/organization-memberships",
+		transport.WithPage(1, 1),
+		transport.WithNotFoundAsHidden(),
+	)
+	if err != nil {
+		return classifyPostureError[membershipCountsResult](err, func(denied bool) membershipCountsResult {
+			return membershipCountsResult{denied: denied, unavailable: !denied, err: err}
+		})
+	}
+	total, hasTotal := page.StatusCounts["total"]
+	active, hasActive := page.StatusCounts["active"]
+	invited, hasInvited := page.StatusCounts["invited"]
+	if !hasTotal || !hasActive || !hasInvited || total < 0 || active < 0 || invited < 0 {
+		return membershipCountsResult{unavailable: true}, nil
+	}
+	by := map[string]int{"active": active, "invited": invited}
+	if rest := total - active - invited; rest > 0 {
+		by[telemetry.ValueUnknown] = rest
+	}
+	return membershipCountsResult{byStatus: by, available: true}, nil
+}
+
+type runTaskAttributes struct {
+	Enabled             *bool `json:"enabled"`
+	GlobalConfiguration *struct {
+		Enabled          *bool  `json:"enabled"`
+		EnforcementLevel string `json:"enforcement-level"`
+	} `json:"global-configuration"`
+}
+
+type runTaskRecord struct {
+	enabled     string
+	global      string
+	enforcement string
+}
+
+type runTasksResult struct {
+	tasks       []runTaskRecord
+	available   bool
+	denied      bool
+	unavailable bool
+	err         error
+}
+
+// fetchRunTasks counts organization run tasks from the enabled and
+// global-configuration attributes only. Task names, descriptions, URLs and HMAC
+// keys are never decoded.
+func (c *Collector) fetchRunTasks(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) (runTasksResult, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return runTasksResult{}, &transport.Error{
+			Class:   transport.ClassMalformed,
+			Message: "invalid organization name",
+		}
+	}
+	seen := make(map[string]struct{})
+	var tasks []runTaskRecord
+	err = client.IterateJSONAPI(
+		ctx,
+		"/api/v2/organizations/"+escapedOrg+"/tasks",
+		func(page *transport.JSONAPIPage) error {
+			for _, item := range page.Data {
+				if _, dup := seen[item.ID]; dup {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+				var attrs runTaskAttributes
+				if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+					return &transport.Error{
+						Class:   transport.ClassMalformed,
+						Message: "decode run task attributes",
+					}
+				}
+				rec := runTaskRecord{enabled: boolString(attrs.Enabled), global: "false", enforcement: "none"}
+				if gc := attrs.GlobalConfiguration; gc != nil && gc.Enabled != nil && *gc.Enabled {
+					rec.global = "true"
+					rec.enforcement = strings.ToLower(strings.TrimSpace(gc.EnforcementLevel))
+				}
+				tasks = append(tasks, rec)
+			}
+			return nil
+		},
+		c.listOptions(transport.WithNotFoundAsHidden())...,
+	)
+	if err != nil {
+		return classifyPostureError[runTasksResult](err, func(denied bool) runTasksResult {
+			return runTasksResult{denied: denied, unavailable: !denied, err: err}
+		})
+	}
+	return runTasksResult{tasks: tasks, available: true}, nil
+}
+
+func boolString(b *bool) string {
+	switch {
+	case b == nil:
+		return telemetry.ValueUnknown
+	case *b:
+		return "true"
+	default:
+		return "false"
+	}
+}
+
+// classifyPostureError turns a read error into a degraded result: only
+// cancellation and 401 abort the scan; denied, hidden and other failures
+// degrade that read alone.
+func classifyPostureError[R any](err error, degraded func(denied bool) R) (R, error) {
+	var zero R
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return zero, err
+	}
+	if transport.IsDeniedOrHidden(err) {
+		var te *transport.Error
+		if errors.As(err, &te) && te.StatusCode == http.StatusUnauthorized {
+			return zero, err
+		}
+		return degraded(true), nil
+	}
+	return degraded(false), nil
 }
 
 type orgTokenFetchResult struct {

@@ -164,6 +164,8 @@ var (
 		"recoverable_items",
 		"workspace_transfers",
 		"hyok",
+		"organization_memberships",
+		"run_tasks",
 		ValueUnknown,
 	}
 

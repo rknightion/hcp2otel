@@ -38,6 +38,8 @@ type fixtureDataset struct {
 	agents                     []Resource
 	teams                      []Resource
 	teamTokens                 []Resource
+	organizationMemberships    []Resource
+	runTasks                   []Resource
 	metricsTokens              []Resource
 	policies                   []Resource
 	policyChecks               []Resource
@@ -74,6 +76,8 @@ func loadDataset() (*fixtureDataset, error) {
 		{"testdata/jsonapi/agents.json", &ds.agents},
 		{"testdata/jsonapi/teams.json", &ds.teams},
 		{"testdata/jsonapi/team_tokens.json", &ds.teamTokens},
+		{"testdata/jsonapi/organization_memberships.json", &ds.organizationMemberships},
+		{"testdata/jsonapi/run_tasks.json", &ds.runTasks},
 		{"testdata/jsonapi/metrics_tokens.json", &ds.metricsTokens},
 		{"testdata/jsonapi/policies.json", &ds.policies},
 		{"testdata/jsonapi/policy_checks.json", &ds.policyChecks},

@@ -513,6 +513,28 @@ func TestCompiledBinary_YAMLOptionalCollectorsAndPerOrgIsolation(t *testing.T) {
 				},
 			})
 
+		case "/api/v2/organizations/org-full/organization-memberships":
+			writeJSON(w, map[string]any{
+				"data": []map[string]any{{
+					"id":         "ou-01",
+					"type":       "organization-memberships",
+					"attributes": map[string]any{"status": "active"},
+				}},
+				"meta": map[string]any{"status-counts": map[string]any{"total": 5, "active": 4, "invited": 1}},
+			})
+
+		case "/api/v2/organizations/org-full/tasks":
+			writeJSON(w, map[string]any{
+				"data": []map[string]any{{
+					"id":   "task-01",
+					"type": "tasks",
+					"attributes": map[string]any{
+						"enabled":              true,
+						"global-configuration": map[string]any{"enabled": true, "stages": []string{"post-plan"}, "enforcement-level": "advisory"},
+					},
+				}},
+			})
+
 		case "/api/v2/organizations/org-full/token-ttl-policies":
 			writeJSON(w, map[string]any{
 				"data": []map[string]any{
@@ -950,6 +972,8 @@ admin:
 		// tokens + #46 TTL/org/agent tokens
 		"hcp_terraform_token_count",
 		"hcp_terraform_team_count",
+		"hcp_terraform_organization_membership_count",
+		"hcp_terraform_run_task_count",
 		"hcp_terraform_token_ttl_policy_count",
 		"hcp_terraform_token_ttl_max_seconds",
 		"hcp_terraform_typed_token_count",
@@ -1042,7 +1066,7 @@ admin:
 	forbiddenSubstringsForMin := []string{
 		"/policy-sets", "/policy-checks", "/tf-policy-evaluations", "/task-stages", "/task-results",
 		"/cost-estimates/", "/plans/", "/applies/", "/configuration-versions/",
-		"/teams", "/team-tokens", "/token-ttl-policies", "/authentication-token", "/authentication-tokens",
+		"/teams", "/team-tokens", "/organization-memberships", "/tasks", "/token-ttl-policies", "/authentication-token", "/authentication-tokens",
 		"/stacks", "/registry-modules", "/registry-providers",
 		"/run-triggers", "/varsets", "/recoverable-items", "/workspace-transfers", "/hyok-configurations",
 		"/current-state-version", "/feature-sets", "/subscriptions/",
