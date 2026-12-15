@@ -57,6 +57,21 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.59.0"
+      # promtool runs the alert rule tests in deploy/. The tarball is pinned by version and
+      # sha256 (from the release's sha256sums.txt); keep the two in step when bumping.
+      - name: Install promtool
+        env:
+          PROMETHEUS_VERSION: "3.7.3"
+          PROMETHEUS_SHA256: fc9e5da126817438cf2820d9a7206c75e3122802ba8d20add3a6219a59ca6913
+        run: |
+          archive="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${archive}"
+          echo "${PROMETHEUS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict -
+          mkdir -p "${RUNNER_TEMP}/promtool"
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/promtool" --strip-components=1 "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+          echo "${RUNNER_TEMP}/promtool" >> "$GITHUB_PATH"
       - name: Check justfile dump
         run: just --dump --dump-format json > /dev/null </dev/null
       - name: Run local Go gate
