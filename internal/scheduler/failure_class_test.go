@@ -19,6 +19,14 @@ func TestSchedulerReportsJobResultClass(t *testing.T) {
 	var mu sync.Mutex
 	var got []result
 	reported := make(chan struct{}, 10)
+	waitReported := func(what string) {
+		t.Helper()
+		select {
+		case <-reported:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for OnJobResult after %s", what)
+		}
+	}
 
 	s, err := New(Config{
 		Workers:       1,
@@ -59,7 +67,7 @@ func TestSchedulerReportsJobResultClass(t *testing.T) {
 	}
 	defer s.Stop()
 
-	<-reported
+	waitReported("the failing run")
 	mu.Lock()
 	fail = false
 	first := got[0]
@@ -72,7 +80,7 @@ func TestSchedulerReportsJobResultClass(t *testing.T) {
 		t.Fatalf("WaitForWaiters: %v", err)
 	}
 	clk.Advance(time.Hour)
-	<-reported
+	waitReported("the recovery run")
 	mu.Lock()
 	defer mu.Unlock()
 	if last := got[len(got)-1]; last.kind != ErrorNone {
