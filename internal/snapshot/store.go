@@ -587,6 +587,7 @@ func (s *Store) ExportState() CumulativeState {
 	})
 
 	return CumulativeState{
+		Version:        StateVersion,
 		StoreStartedAt: s.startedAt,
 		Counters:       counters,
 		Histograms:     histograms,
@@ -597,24 +598,44 @@ func (s *Store) ExportState() CumulativeState {
 // replaces the store's cumulative state, preserving each series' original start
 // time without double-counting. If validation fails, no state is modified.
 func (s *Store) RestoreState(state CumulativeState) error {
+	_, err := s.RestoreStateExcluding(state, nil)
+	return err
+}
+
+// RestoreStateExcluding is RestoreState that first discards every persisted
+// counter and histogram whose organisation ID is in excludeOrgIDs, and returns
+// how many series it discarded. This is a one-off migration: builds before the
+// organisation name was kept out of hcp_organization_id persisted
+// name-labelled series, so only state older than StateVersion is filtered.
+// State written by this build is restored whole, because an id can legitimately
+// equal the organisation name.
+func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[string]struct{}) (int, error) {
 	now := s.now()
 	fallbackStart := state.StoreStartedAt.UTC()
 	if state.StoreStartedAt.IsZero() {
 		fallbackStart = s.startedAt
 	}
 
+	dropped := 0
+	if state.Version >= StateVersion {
+		excludeOrgIDs = nil
+	}
 	nextCounters := make(map[string]*counterRecord, len(state.Counters))
 	for i, cp := range state.Counters {
+		if _, drop := excludeOrgIDs[cp.Observation.OrganizationID]; drop {
+			dropped++
+			continue
+		}
 		fallbackUpdated := cp.UpdatedAt.UTC()
 		if cp.UpdatedAt.IsZero() {
 			fallbackUpdated = now
 		}
 		obs, sk, err := s.prepareCounterObservation(cp.Observation, fallbackUpdated)
 		if err != nil {
-			return fmt.Errorf("counter[%d]: %w", i, err)
+			return 0, fmt.Errorf("counter[%d]: %w", i, err)
 		}
 		if _, dup := nextCounters[sk]; dup {
-			return fmt.Errorf("counter[%d]: %w: instrument %q", i, ErrDuplicateSeries, obs.Instrument)
+			return 0, fmt.Errorf("counter[%d]: %w: instrument %q", i, ErrDuplicateSeries, obs.Instrument)
 		}
 		st := cp.StartTime.UTC()
 		if cp.StartTime.IsZero() {
@@ -633,19 +654,23 @@ func (s *Store) RestoreState(state CumulativeState) error {
 
 	nextHistograms := make(map[string]*histogramRecord, len(state.Histograms))
 	for i, hp := range state.Histograms {
+		if _, drop := excludeOrgIDs[hp.Observation.OrganizationID]; drop {
+			dropped++
+			continue
+		}
 		fallbackUpdated := hp.UpdatedAt.UTC()
 		if hp.UpdatedAt.IsZero() {
 			fallbackUpdated = now
 		}
 		obs, buckets, sk, err := s.prepareHistogramObservation(hp.Observation, fallbackUpdated)
 		if err != nil {
-			return fmt.Errorf("histogram[%d]: %w", i, err)
+			return 0, fmt.Errorf("histogram[%d]: %w", i, err)
 		}
 		if err := validateHistogramBounds(obs.Instrument, hp.Buckets, buckets); err != nil {
-			return fmt.Errorf("histogram[%d]: %w", i, err)
+			return 0, fmt.Errorf("histogram[%d]: %w", i, err)
 		}
 		if _, dup := nextHistograms[sk]; dup {
-			return fmt.Errorf("histogram[%d]: %w: instrument %q", i, ErrDuplicateSeries, obs.Instrument)
+			return 0, fmt.Errorf("histogram[%d]: %w: instrument %q", i, ErrDuplicateSeries, obs.Instrument)
 		}
 		st := hp.StartTime.UTC()
 		if hp.StartTime.IsZero() {
@@ -669,7 +694,7 @@ func (s *Store) RestoreState(state CumulativeState) error {
 	s.counters = nextCounters
 	s.histograms = nextHistograms
 	s.generation++
-	return nil
+	return dropped, nil
 }
 
 func (s *Store) prepareCounterObservation(raw telemetry.Observation, fallbackTime time.Time) (telemetry.Observation, string, error) {

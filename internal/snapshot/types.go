@@ -196,10 +196,17 @@ func (h HistogramPoint) Clone() HistogramPoint {
 	}
 }
 
+// StateVersion is the CumulativeState schema written by this build.
+const StateVersion = 1
+
 // CumulativeState is a serializable snapshot of all cumulative counters and
 // histograms, used to persist and restore cumulative totals across restarts
 // without double-counting.
 type CumulativeState struct {
+	// Version is the persisted-state schema. It is 0 for state written before
+	// the organisation name was kept out of hcp_organization_id, and
+	// StateVersion for state written by this build.
+	Version        int              `json:"version,omitempty"`
 	StoreStartedAt time.Time        `json:"store_started_at"`
 	Counters       []CounterPoint   `json:"counters,omitempty"`
 	Histograms     []HistogramPoint `json:"histograms,omitempty"`

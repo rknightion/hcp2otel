@@ -1506,3 +1506,122 @@ func TestRetainCountersPrunesEvictedWorkspacesWhileKeepingRollups(t *testing.T) 
 		}
 	}
 }
+
+func TestRestoreStateExcludingDropsNameLabelledSeries(t *testing.T) {
+	t0 := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	seed, err := snapshot.NewStore(snapshot.WithClock(newFakeClock(t0).Now))
+	if err != nil {
+		t.Fatalf("NewStore seed: %v", err)
+	}
+	counter := func(orgID string, val float64) telemetry.Observation {
+		return telemetry.NewCounter(
+			telemetry.MetricRunCompleted,
+			telemetry.ScopeOrganization,
+			orgID,
+			val,
+			telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "errored"},
+			telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_only"},
+		)
+	}
+	hist := func(orgID string) telemetry.Observation {
+		return telemetry.Observation{
+			Instrument:     telemetry.MetricRunDuration,
+			Scope:          telemetry.ScopeOrganization,
+			OrganizationID: orgID,
+			Attributes: []telemetry.Attribute{
+				{Key: telemetry.AttrPhase, Value: "plan"},
+				{Key: telemetry.AttrOutcome, Value: "errored"},
+			},
+		}
+	}
+	// A name-labelled series left by a build older than the fix, beside a
+	// correctly labelled one.
+	for orgID, val := range map[string]float64{"example-org": 4, "org-example1": 9} {
+		if err := seed.AddCounter(counter(orgID, val)); err != nil {
+			t.Fatalf("AddCounter %s: %v", orgID, err)
+		}
+		if err := seed.RecordHistogramSample(hist(orgID), 3); err != nil {
+			t.Fatalf("RecordHistogramSample %s: %v", orgID, err)
+		}
+	}
+	state := seed.ExportState()
+	state.Version = 0 // written by a build older than the fix
+
+	restored, err := snapshot.NewStore(snapshot.WithClock(newFakeClock(t0.Add(time.Hour)).Now))
+	if err != nil {
+		t.Fatalf("NewStore restored: %v", err)
+	}
+	dropped, err := restored.RestoreStateExcluding(state, map[string]struct{}{"example-org": {}})
+	if err != nil {
+		t.Fatalf("RestoreStateExcluding: %v", err)
+	}
+	if dropped != 2 {
+		t.Fatalf("dropped = %d, want 2 (one counter, one histogram)", dropped)
+	}
+	view := restored.Read()
+	if len(view.Counters) != 1 || view.Counters[0].Observation.OrganizationID != "org-example1" || view.Counters[0].Observation.Value != 9 {
+		t.Fatalf("counters after restore = %+v, want only org-example1 value 9", view.Counters)
+	}
+	if len(view.Histograms) != 1 || view.Histograms[0].Observation.OrganizationID != "org-example1" {
+		t.Fatalf("histograms after restore = %+v, want only org-example1", view.Histograms)
+	}
+}
+
+func TestRestoreStateExcludingIsAOneOffMigration(t *testing.T) {
+	t0 := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	seed, err := snapshot.NewStore(snapshot.WithClock(newFakeClock(t0).Now))
+	if err != nil {
+		t.Fatalf("NewStore seed: %v", err)
+	}
+	// An id that legitimately equals the organisation name.
+	if err := seed.AddCounter(telemetry.NewCounter(
+		telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "example-org", 5,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "errored"},
+		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_only"},
+	)); err != nil {
+		t.Fatalf("AddCounter: %v", err)
+	}
+	stale := map[string]struct{}{"example-org": {}}
+	newStore := func() *snapshot.Store {
+		s, err := snapshot.NewStore(snapshot.WithClock(newFakeClock(t0.Add(time.Hour)).Now))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		return s
+	}
+
+	current := seed.ExportState()
+	if current.Version != snapshot.StateVersion {
+		t.Fatalf("ExportState version = %d, want %d", current.Version, snapshot.StateVersion)
+	}
+	kept := newStore()
+	if dropped, err := kept.RestoreStateExcluding(current, stale); err != nil || dropped != 0 {
+		t.Fatalf("current-format restore dropped=%d err=%v, want 0 nil", dropped, err)
+	}
+	if got := kept.Read().Counters; len(got) != 1 || got[0].Observation.Value != 5 {
+		t.Fatalf("current-format counters = %+v, want the id-equals-name series kept", got)
+	}
+
+	// Old format: dropped once; the next persist is current format and a
+	// restart then keeps whatever has been counted since.
+	old := current
+	old.Version = 0
+	migrated := newStore()
+	if dropped, err := migrated.RestoreStateExcluding(old, stale); err != nil || dropped != 1 {
+		t.Fatalf("old-format restore dropped=%d err=%v, want 1 nil", dropped, err)
+	}
+	if err := migrated.AddCounter(telemetry.NewCounter(
+		telemetry.MetricRunCompleted, telemetry.ScopeOrganization, "example-org", 2,
+		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "errored"},
+		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_only"},
+	)); err != nil {
+		t.Fatalf("AddCounter after migration: %v", err)
+	}
+	restarted := newStore()
+	if dropped, err := restarted.RestoreStateExcluding(migrated.ExportState(), stale); err != nil || dropped != 0 {
+		t.Fatalf("restart after migration dropped=%d err=%v, want 0 nil", dropped, err)
+	}
+	if got := restarted.Read().Counters; len(got) != 1 || got[0].Observation.Value != 2 {
+		t.Fatalf("counters after restart = %+v, want value 2 kept", got)
+	}
+}
