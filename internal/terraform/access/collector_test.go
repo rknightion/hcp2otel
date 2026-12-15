@@ -1483,10 +1483,9 @@ func TestTokenTTLPoliciesAndOrgAndAgentTokens(t *testing.T) {
 	}
 }
 
-// A 404 on the organisation token read means the organisation has no token
-// (the docs list only generate and delete, so the read is undocumented). It
-// must report zero tokens with healthy coverage, not a denial.
-func TestOrganizationToken404MeansNoToken(t *testing.T) {
+// A 404 on the organisation token read is ambiguous (no token, or not
+// authorised): coverage stays healthy but no organisation count is emitted.
+func TestOrganizationToken404KeepsCoverageAndEmitsNoCount(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	clk := scheduler.NewFakeClock(now)
 	srv := newSyntheticAccessServer()
@@ -1518,27 +1517,21 @@ func TestOrganizationToken404MeansNoToken(t *testing.T) {
 		t.Fatalf("Collect: %v", err)
 	}
 	if summary.OrgTokenDenied || summary.Coverage != snapshot.CoverageHealthy {
-		t.Fatalf("404 must mean no token: denied=%v coverage=%q", summary.OrgTokenDenied, summary.Coverage)
+		t.Fatalf("404 must keep coverage healthy: denied=%v coverage=%q", summary.OrgTokenDenied, summary.Coverage)
 	}
-	if summary.RevokedOrgTokens != 0 {
-		t.Fatalf("RevokedOrgTokens = %d, want 0", summary.RevokedOrgTokens)
+	if summary.OrgTokensByBand != nil {
+		t.Fatalf("OrgTokensByBand = %v, want nil (unknown)", summary.OrgTokensByBand)
 	}
 
 	rv := store.ReadAt(now)
 	assertCollectionStatus(t, rv.Gauges, "org-synth-1", "tokens", snapshot.CoverageHealthy, 1)
-	orgBands := 0
+	// Team tokens are still collected.
+	assertGauge(t, rv.Gauges, telemetry.MetricTokenCount, "org-synth-1", 1,
+		telemetry.Attribute{Key: telemetry.AttrExpiryBand, Value: "0-7d"})
 	for _, g := range rv.Gauges {
-		if g.Instrument != access.MetricTypedTokenCount ||
-			!slices.Contains(g.Attributes, telemetry.Attribute{Key: access.AttrTokenType, Value: "organization"}) {
-			continue
+		if g.Instrument == access.MetricTypedTokenCount {
+			t.Fatalf("typed token count emitted for an unknown organisation token: %+v", g)
 		}
-		orgBands++
-		if g.Value != 0 {
-			t.Fatalf("organization token count = %v, want 0: %+v", g.Value, g)
-		}
-	}
-	if orgBands != len(telemetry.TokenExpiryBands) {
-		t.Fatalf("organization token bands = %d, want %d", orgBands, len(telemetry.TokenExpiryBands))
 	}
 }
 

@@ -439,7 +439,7 @@ func (c *Collector) CollectAt(
 		}
 	}
 
-	if c.collectOrganizationToken && orgTok.available {
+	if c.collectOrganizationToken && orgTok.available && !orgTok.notFound {
 		summary.OrgTokensByBand = newBandCounter()
 		if orgTok.token != nil {
 			if orgTok.token.revoked {
@@ -601,7 +601,7 @@ func (c *Collector) CollectAt(
 	}
 
 	if c.hasTypedTokenMetric {
-		if c.collectOrganizationToken && orgTok.available {
+		if c.collectOrganizationToken && orgTok.available && !orgTok.notFound {
 			for _, band := range telemetry.TokenExpiryBands {
 				observations = append(observations, telemetry.NewGauge(
 					MetricTypedTokenCount,
@@ -1157,7 +1157,9 @@ type orgTokenFetchResult struct {
 	available   bool
 	denied      bool
 	unavailable bool
-	err         error
+	// notFound is a 404: no token or not authorised, so the count is unknown.
+	notFound bool
+	err      error
 }
 
 func (c *Collector) fetchOrgAuthToken(
@@ -1181,10 +1183,11 @@ func (c *Collector) fetchOrgAuthToken(
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return orgTokenFetchResult{}, err
 		}
-		// The read is undocumented; a 404 means the organisation has no token.
+		// A 404 means either "no organisation token" or "not authorised", so
+		// coverage stays healthy and no count is emitted (absence = unknown).
 		var nf *transport.Error
 		if errors.As(err, &nf) && nf.StatusCode == http.StatusNotFound {
-			return orgTokenFetchResult{available: true}, nil
+			return orgTokenFetchResult{available: true, notFound: true}, nil
 		}
 		if transport.IsDeniedOrHidden(err) {
 			var te *transport.Error
