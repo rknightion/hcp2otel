@@ -40,7 +40,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Health assessment classification counts (clean, drifted, failed_checks, stale, never_assessed, unknown), assessment age, collector coverage, and drift transition logs.",
+  "description": "Health assessment classification counts (clean, drifted, failed_checks, stale, never_assessed, disabled, unknown), assessment age, collector coverage, and drift transition logs.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,

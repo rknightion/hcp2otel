@@ -124,7 +124,7 @@ Number of visible HCP Terraform workspaces by health assessment result.
 - **Sensitivity**: `low`
 - **Availability**: Standard or Premium with health assessments enabled (workspace read permission).
 - **Extra dimensions**:
-  - `result` (Prometheus: `result`): Health assessment classification. Allowed values: `clean`, `drifted`, `failed_checks`, `stale`, `never_assessed`, `unknown`.
+  - `result` (Prometheus: `result`): Health assessment classification. disabled counts workspaces that are not assessed: assessments off and not enforced by the organisation, or local execution. Allowed values: `clean`, `drifted`, `failed_checks`, `stale`, `never_assessed`, `disabled`, `unknown`.
 
 ### `hcp.terraform.agent.count`
 
@@ -272,7 +272,7 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp.terraform.run.active` | 1 | 0 | 8 | 80 | 8000 | 8088 |
 | `hcp.terraform.run.completed` | 1 | 0 | 48 | 480 | 48000 | 48528 |
 | `hcp.terraform.run.duration` | 14 | 0 | 490 | 0 | 0 | 490 |
-| `hcp.terraform.assessment.count` | 1 | 0 | 6 | 60 | 6000 | 6066 |
+| `hcp.terraform.assessment.count` | 1 | 0 | 7 | 70 | 7000 | 7077 |
 | `hcp.terraform.agent.count` | 1 | 0 | 25 | 0 | 0 | 25 |
 | `hcp2otel.collection.age` | 1 | 0 | 19 | 0 | 0 | 19 |
 | `hcp2otel.collection.last_success` | 1 | 0 | 19 | 0 | 0 | 19 |
@@ -280,4 +280,4 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp2otel.request.count` | 1 | 224 | 224 | 0 | 0 | 448 |
 | `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
 | `hcp2otel.cardinality.excluded` | 1 | 0 | 4 | 0 | 0 | 4 |
-| **Total** | | | | | | **77016** |
+| **Total** | | | | | | **78027** |

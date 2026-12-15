@@ -82,6 +82,7 @@ var (
 		"failed_checks",
 		"stale",
 		"never_assessed",
+		"disabled",
 		ValueUnknown,
 	}
 
@@ -759,7 +760,7 @@ func defaultInstruments() []Instrument {
 			Dimensions: []DimensionSpec{
 				{
 					Key:           AttrResult,
-					Description:   "Health assessment classification.",
+					Description:   "Health assessment classification. disabled counts workspaces that are not assessed: assessments off and not enforced by the organisation, or local execution.",
 					Kind:          DimensionEnum,
 					AllowedValues: AssessmentResults,
 					Required:      true,
