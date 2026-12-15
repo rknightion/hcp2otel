@@ -165,7 +165,11 @@ func BuildStatusReport(cfg Config, now time.Time) StatusReport {
 	jobSummaries := make([]JobSummary, 0, len(schedStats.Jobs))
 	for _, j := range schedStats.Jobs {
 		errClass := normalizeErrorKind(j.LastErrorClass)
-		jobClassByPartition[j.Partition] = errClass
+		// Join on the partition as published: a name-only organisation's job is
+		// keyed by name until its ID is learned, its partitions by the ID.
+		if jp := redactJobPartition(j, orgIDByName); jp.OrganizationID != "" {
+			jobClassByPartition[jp] = errClass
+		}
 		jobSummaries = append(jobSummaries, JobSummary{
 			ID:                  j.ID,
 			Partition:           redactJobPartition(j, orgIDByName),
