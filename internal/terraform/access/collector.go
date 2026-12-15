@@ -266,7 +266,7 @@ func (c *Collector) CollectAt(
 	host := extractHost(client.Origin(), org.EffectiveAPIURL())
 	effectiveName := org.EffectiveName()
 
-	orgID, err := c.resolveOrganizationID(ctx, org, client)
+	orgID, orgRead, err := c.resolveOrganizationID(ctx, org, client)
 	if err != nil {
 		safeErr := sanitizeUpstreamError(err)
 		// No ID yet: the configured name is not an ID, so record nothing. The
@@ -499,7 +499,7 @@ func (c *Collector) CollectAt(
 	var memRes membershipCountsResult
 	var taskRes runTasksResult
 	if c.hasOrgMembershipMetric {
-		memRes, err = c.fetchMembershipCounts(ctx, org.Name, client)
+		memRes, err = c.fetchMembershipCounts(ctx, org.Name, orgRead, client)
 		if err != nil {
 			safeErr := sanitizeUpstreamError(err)
 			c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
@@ -857,31 +857,60 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 }
 
 type organizationIDAttributes struct {
-	ExternalID string `json:"external-id"`
+	ExternalID  string `json:"external-id"`
+	Permissions struct {
+		CanManageUsers *bool `json:"can-manage-users"`
+	} `json:"permissions"`
+}
+
+// canManageUsers reports whether the organization response said the caller may
+// manage users. A missing field is false: the membership read then only shows
+// the caller's own membership, so it is not trusted as a seat count.
+func (a organizationIDAttributes) canManageUsers() bool {
+	return a.Permissions.CanManageUsers != nil && *a.Permissions.CanManageUsers
+}
+
+// organizationRead is what one organization response yields for access.
+type organizationRead struct {
+	id             string
+	canManageUsers bool
 }
 
 func (c *Collector) resolveOrganizationID(
 	ctx context.Context,
 	org config.OrganizationConfig,
 	client *transport.Client,
-) (string, error) {
+) (string, *organizationRead, error) {
 	if org.ID != "" {
-		return org.ID, nil
+		return org.ID, nil, nil
 	}
 	if c.inventory != nil {
 		if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok && snap.OrganizationID != "" {
-			return snap.OrganizationID, nil
+			return snap.OrganizationID, nil, nil
 		}
 		if org.Name != org.EffectiveName() {
 			if snap, ok := c.inventory.Snapshot(org.Name); ok && snap.OrganizationID != "" {
-				return snap.OrganizationID, nil
+				return snap.OrganizationID, nil, nil
 			}
 		}
 	}
-
-	escapedOrg, err := transport.EscapePathSegment(org.Name)
+	read, err := c.readOrganization(ctx, org.Name, client)
 	if err != nil {
-		return "", &transport.Error{
+		return "", nil, err
+	}
+	return read.id, &read, nil
+}
+
+// readOrganization reads the organization resource once and returns its
+// identifier and the caller's can-manage-users permission.
+func (c *Collector) readOrganization(
+	ctx context.Context,
+	orgName string,
+	client *transport.Client,
+) (organizationRead, error) {
+	escapedOrg, err := transport.EscapePathSegment(orgName)
+	if err != nil {
+		return organizationRead{}, &transport.Error{
 			Class:   transport.ClassMalformed,
 			Message: "invalid organization name",
 		}
@@ -893,12 +922,12 @@ func (c *Collector) resolveOrganizationID(
 		transport.WithNotFoundAsHidden(),
 	)
 	if err != nil {
-		return "", err
+		return organizationRead{}, err
 	}
 
 	var attrs organizationIDAttributes
 	if err := res.Data.DecodeAttributes(&attrs); err != nil {
-		return "", &transport.Error{
+		return organizationRead{}, &transport.Error{
 			Class:   transport.ClassMalformed,
 			Message: "decode organization attributes",
 		}
@@ -909,12 +938,12 @@ func (c *Collector) resolveOrganizationID(
 		orgID = res.Data.ID
 	}
 	if orgID == "" {
-		return "", &transport.Error{
+		return organizationRead{}, &transport.Error{
 			Class:   transport.ClassMalformed,
 			Message: "organization response missing identifier",
 		}
 	}
-	return orgID, nil
+	return organizationRead{id: orgID, canManageUsers: attrs.canManageUsers()}, nil
 }
 
 // teamAttributes decodes only privacy-safe team metadata. Fields such as
@@ -1277,11 +1306,29 @@ type membershipCountsResult struct {
 // fetchMembershipCounts reads meta.status-counts from a single one-item page of
 // organization memberships. It never requests include=user and never decodes
 // the returned membership resource, so no member identity is retained.
+//
+// Without the can-manage-users permission the API lists only the caller's own
+// membership, so the count would be a wrong seat total. The read is then
+// skipped and reported as denied (permission-limited). known is the
+// organization response already read this scan, or nil to read it here.
 func (c *Collector) fetchMembershipCounts(
 	ctx context.Context,
 	orgName string,
+	known *organizationRead,
 	client *transport.Client,
 ) (membershipCountsResult, error) {
+	if known == nil {
+		read, err := c.readOrganization(ctx, orgName, client)
+		if err != nil {
+			return classifyPostureError[membershipCountsResult](err, func(denied bool) membershipCountsResult {
+				return membershipCountsResult{denied: denied, unavailable: !denied, err: err}
+			})
+		}
+		known = &read
+	}
+	if !known.canManageUsers {
+		return membershipCountsResult{denied: true}, nil
+	}
 	escapedOrg, err := transport.EscapePathSegment(orgName)
 	if err != nil {
 		return membershipCountsResult{}, &transport.Error{

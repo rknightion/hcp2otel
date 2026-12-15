@@ -201,9 +201,10 @@ func TestFixtureIntegrationAndInventoryOrgResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("access.Collect: %v", err)
 	}
-	// OrganizationID must come from inventory.Provider without an extra org GET call.
-	if hits := srv.Accounting().RouteCount("/api/v2/organizations/{organization_name}"); hits != orgHitsBeforeAccess {
-		t.Fatalf("expected 0 extra org lookup calls when inventory snapshot exists, got %d", hits-orgHitsBeforeAccess)
+	// OrganizationID comes from inventory.Provider, so the only org GET is the
+	// one permission read (can-manage-users) that gates the membership read.
+	if hits := srv.Accounting().RouteCount("/api/v2/organizations/{organization_name}"); hits-orgHitsBeforeAccess != 1 {
+		t.Fatalf("expected exactly 1 org GET (permission read) when inventory snapshot exists, got %d", hits-orgHitsBeforeAccess)
 	}
 
 	if summary.OrganizationID != "org-example-01" || summary.Coverage != snapshot.CoverageHealthy {
@@ -977,8 +978,12 @@ type syntheticAccessServer struct {
 	membershipsStatus int
 	membershipCounts  map[string]any
 	membershipQueries []string
-	tasksStatus       int
-	tasks             []syntheticRunTask
+	// canManageUsers is the organization's permissions.can-manage-users value;
+	// nil leaves the field out of the response.
+	canManageUsers any
+	orgReads       int
+	tasksStatus    int
+	tasks          []syntheticRunTask
 }
 
 type syntheticRunTask struct {
@@ -990,6 +995,7 @@ func newSyntheticAccessServer() *syntheticAccessServer {
 	return &syntheticAccessServer{
 		membershipsStatus:     http.StatusOK,
 		membershipCounts:      map[string]any{"total": 0, "active": 0, "invited": 0},
+		canManageUsers:        true,
 		tasksStatus:           http.StatusOK,
 		teamsListStatus:       http.StatusOK,
 		teamTokensStatus:      http.StatusOK,
@@ -1290,6 +1296,20 @@ func (s *syntheticAccessServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 			}
 		}
 		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+
+	if r.URL.Path == "/api/v2/organizations/synth-org" {
+		s.orgReads++
+		perms := map[string]any{}
+		if s.canManageUsers != nil {
+			perms["can-manage-users"] = s.canManageUsers
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"id":         "synth-org",
+			"type":       "organizations",
+			"attributes": map[string]any{"external-id": "org-synth-1", "permissions": perms},
+		}})
 		return
 	}
 
@@ -1965,5 +1985,34 @@ func TestMembershipStatusCountsMissingIsPartialNotZero(t *testing.T) {
 	}
 	if n := countInstrument(store.ReadAt(now), access.MetricOrganizationMembershipCount); n != 0 {
 		t.Fatalf("fabricated %d membership series without status-counts", n)
+	}
+}
+
+func TestOrganizationMembershipSkippedWithoutCanManageUsers(t *testing.T) {
+	cases := map[string]any{"false": false, "missing": nil}
+	for name, perm := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := newSyntheticAccessServer()
+			srv.teams = []syntheticTeam{{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)}}
+			// Without the permission the real API lists only the caller.
+			srv.membershipCounts = map[string]any{"total": 1, "active": 1, "invited": 0}
+			srv.canManageUsers = perm
+			srv.tasks = []syntheticRunTask{{ID: "task-1", Attributes: runTaskAttrs(true, nil, "")}}
+			summary, store, now, err := collectPosture(t, srv)
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			if len(srv.membershipQueries) != 0 {
+				t.Fatalf("membership endpoint called without can-manage-users: %v", srv.membershipQueries)
+			}
+			if summary.Coverage != snapshot.CoveragePartial || !summary.MembershipsDenied || summary.RunTasksDenied {
+				t.Fatalf("unexpected summary: %+v", summary)
+			}
+			rv := store.ReadAt(now)
+			if n := countInstrument(rv, access.MetricOrganizationMembershipCount); n != 0 {
+				t.Fatalf("published %d membership series without can-manage-users", n)
+			}
+			assertCollectionStatus(t, rv.Gauges, "org-synth-1", "tokens", snapshot.CoveragePartial, 1)
+		})
 	}
 }

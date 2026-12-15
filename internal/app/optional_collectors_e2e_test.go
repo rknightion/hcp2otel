@@ -87,6 +87,7 @@ func TestCompiledBinary_YAMLOptionalCollectorsAndPerOrgIsolation(t *testing.T) {
 						"stacks-enabled":        true,
 						"assessments-enforced":  false,
 						"two-factor-conformant": true,
+						"permissions":           map[string]any{"can-manage-users": true},
 					},
 					"relationships": map[string]any{
 						"subscription": map[string]any{

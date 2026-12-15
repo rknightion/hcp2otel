@@ -370,6 +370,7 @@ func (u *Upstream) buildDataset() {
 			"assessments-enforced":     false,
 			"stacks-enabled":           true,
 			"default-execution-mode":   "remote",
+			"permissions":              map[string]any{"can-manage-users": true},
 		},
 	}
 
