@@ -35,6 +35,8 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | `hcp.terraform.workspace.kpi.runs` | `hcp_terraform_workspace_kpi_runs` | gauge | `{run}` | `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; admitted workspaces only). |
 | `hcp.terraform.workspace.idle.count` | `hcp_terraform_workspace_idle_count` | gauge | `{workspace}` | `organization`, `project` | `inventory` | default | low | All HCP Terraform editions (workspace read permission). |
 | `hcp.terraform.workspace.setting.count` | `hcp_terraform_workspace_setting_count` | gauge | `{workspace}` | `organization`, `project` | `inventory` | default | low | All HCP Terraform editions (workspace read permission). |
+| `hcp.terraform.workspace.terraform_version.count` | `hcp_terraform_workspace_terraform_version_count` | gauge | `{workspace}` | `organization`, `project` | `inventory` | default | low | All HCP Terraform editions (workspace read permission). |
+| `hcp.terraform.workspace.workflow.count` | `hcp_terraform_workspace_workflow_count` | gauge | `{workspace}` | `organization`, `project` | `inventory` | default | low | All HCP Terraform editions (workspace read permission). |
 | `hcp.terraform.run.active` | `hcp_terraform_run_active` | gauge | `{run}` | `organization`, `project`, `workspace` | `runs` | default | low | All HCP Terraform editions (run read permission). |
 | `hcp.terraform.run.completed` | `hcp_terraform_run_completed_total` | counter | `{run}` | `organization`, `project`, `workspace` | `runs` | default | low | All HCP Terraform editions (run read permission). |
 | `hcp.terraform.run.duration` | `hcp_terraform_run_duration_seconds` | histogram | `s` | `organization` | `runs` | default | low | All HCP Terraform editions (computed only from ordered source timestamps; organization scope). |
@@ -167,6 +169,34 @@ Number of visible workspaces by boolean setting and value; workspaces with an un
 - **Extra dimensions**:
   - `setting` (Prometheus: `setting`): Workspace setting name. Allowed values: `queue_all_runs`, `speculative_enabled`, `global_remote_state`, `project_remote_state`, `allow_destroy_plan`, `file_triggers_enabled`, `auto_apply_run_trigger`, `auto_destroy_scheduled`, `unknown`.
   - `enabled` (Prometheus: `enabled`): Whether the setting is enabled. Allowed values: `true`, `false`, `unknown`.
+
+### `hcp.terraform.workspace.terraform_version.count`
+
+Number of visible workspaces by Terraform MAJOR.MINOR version and whether it is pinned exactly or set by a constraint.
+
+- **Prometheus family**: `hcp_terraform_workspace_terraform_version_count` (series: `hcp_terraform_workspace_terraform_version_count`)
+- **Type and unit**: `gauge`, unit `{workspace}`
+- **Allowed scopes**: `organization`, `project`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (workspace read permission).
+- **Extra dimensions**:
+  - `terraform_version_minor` (Prometheus: `terraform_version_minor`): Terraform MAJOR.MINOR version (for a constraint, the first version in it), latest, or unknown when the setting is empty or unparseable. Allowed values: `0.11`, `0.12`, `0.13`, `0.14`, `0.15`, `1.0`, `1.1`, `1.2`, `1.3`, `1.4`, `1.5`, `1.6`, `1.7`, `1.8`, `1.9`, `1.10`, `1.11`, `1.12`, `1.13`, `1.14`, `1.15`, `1.16`, `1.17`, `1.18`, `1.19`, `1.20`, `1.21`, `1.22`, `1.23`, `1.24`, `1.25`, `1.26`, `1.27`, `1.28`, `1.29`, `1.30`, `1.31`, `1.32`, `1.33`, `1.34`, `1.35`, `1.36`, `1.37`, `1.38`, `1.39`, `1.40`, `2.0`, `2.1`, `2.2`, `2.3`, `2.4`, `2.5`, `latest`, `unknown`.
+  - `version_constraint` (Prometheus: `version_constraint`): Whether the workspace pins an exact version or sets a constraint such as ~> 1.15 or latest. Allowed values: `exact`, `constraint`, `unknown`.
+
+### `hcp.terraform.workspace.workflow.count`
+
+Number of visible workspaces by workflow (VCS-driven or API/CLI) and VCS provider.
+
+- **Prometheus family**: `hcp_terraform_workspace_workflow_count` (series: `hcp_terraform_workspace_workflow_count`)
+- **Type and unit**: `gauge`, unit `{workspace}`
+- **Allowed scopes**: `organization`, `project`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (workspace read permission).
+- **Extra dimensions**:
+  - `workflow` (Prometheus: `workflow`): vcs when the workspace has a VCS repository, otherwise api_or_cli. Allowed values: `vcs`, `api_or_cli`, `unknown`.
+  - `vcs_provider` (Prometheus: `vcs_provider`): VCS service provider, other for an unlisted provider, none without a VCS repository. Allowed values: `github`, `github_enterprise`, `github_app`, `gitlab_hosted`, `gitlab_community_edition`, `gitlab_enterprise_edition`, `bitbucket_hosted`, `bitbucket_server`, `bitbucket_data_center`, `ado_services`, `ado_server`, `other`, `none`, `unknown`.
 
 ### `hcp.terraform.run.active`
 
@@ -414,6 +444,8 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp.terraform.workspace.kpi.runs` | 1 | 0 | 0 | 0 | 1000 | 1000 |
 | `hcp.terraform.workspace.idle.count` | 1 | 0 | 5 | 50 | 0 | 55 |
 | `hcp.terraform.workspace.setting.count` | 1 | 0 | 27 | 270 | 0 | 297 |
+| `hcp.terraform.workspace.terraform_version.count` | 1 | 0 | 162 | 1620 | 0 | 1782 |
+| `hcp.terraform.workspace.workflow.count` | 1 | 0 | 42 | 420 | 0 | 462 |
 | `hcp.terraform.run.active` | 1 | 0 | 8 | 80 | 8000 | 8088 |
 | `hcp.terraform.run.completed` | 1 | 0 | 48 | 480 | 48000 | 48528 |
 | `hcp.terraform.run.duration` | 14 | 0 | 490 | 0 | 0 | 490 |
@@ -428,4 +460,4 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp2otel.request.count` | 1 | 238 | 238 | 0 | 0 | 476 |
 | `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
 | `hcp2otel.cardinality.excluded` | 1 | 0 | 4 | 0 | 0 | 4 |
-| **Total** | | | | | | **107911** |
+| **Total** | | | | | | **110155** |

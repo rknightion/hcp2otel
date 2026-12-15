@@ -18,6 +18,8 @@ const (
 	MetricWorkspaceKPIRuns      = "hcp.terraform.workspace.kpi.runs"
 	MetricWorkspaceIdleCount    = "hcp.terraform.workspace.idle.count"
 	MetricWorkspaceSettingCount = "hcp.terraform.workspace.setting.count"
+	MetricWorkspaceVersionCount = "hcp.terraform.workspace.terraform_version.count"
+	MetricWorkspaceWorkflow     = "hcp.terraform.workspace.workflow.count"
 	MetricRunActive             = "hcp.terraform.run.active"
 	MetricRunCompleted          = "hcp.terraform.run.completed"
 	MetricRunDuration           = "hcp.terraform.run.duration"
@@ -132,6 +134,38 @@ var (
 		"file_triggers_enabled",
 		"auto_apply_run_trigger",
 		"auto_destroy_scheduled",
+		ValueUnknown,
+	}
+
+	// TerraformVersionMinors are the MAJOR.MINOR Terraform versions reported by the
+	// version spread, plus "latest" for a workspace tracking the newest release.
+	// A minor outside this list is reported as unknown; extend the list when
+	// Terraform ships a minor beyond it.
+	TerraformVersionMinors = terraformVersionMinors()
+
+	// VersionConstraintKinds say whether a workspace pins an exact version or
+	// sets a constraint (including "latest").
+	VersionConstraintKinds = []string{"exact", "constraint", ValueUnknown}
+
+	// WorkspaceWorkflows distinguish VCS-driven workspaces from API or CLI ones.
+	WorkspaceWorkflows = []string{"vcs", "api_or_cli", ValueUnknown}
+
+	// VCSProviders are the go-tfe VCS service providers, "other" for a provider
+	// outside that list and "none" for a workspace without a VCS repository.
+	VCSProviders = []string{
+		"github",
+		"github_enterprise",
+		"github_app",
+		"gitlab_hosted",
+		"gitlab_community_edition",
+		"gitlab_enterprise_edition",
+		"bitbucket_hosted",
+		"bitbucket_server",
+		"bitbucket_data_center",
+		"ado_services",
+		"ado_server",
+		"other",
+		"none",
 		ValueUnknown,
 	}
 
@@ -660,6 +694,20 @@ func validateDimensionSpec(instName string, dim DimensionSpec) error {
 	return nil
 }
 
+func terraformVersionMinors() []string {
+	var out []string
+	for minor := 11; minor <= 15; minor++ {
+		out = append(out, fmt.Sprintf("0.%d", minor))
+	}
+	for minor := 0; minor <= 40; minor++ {
+		out = append(out, fmt.Sprintf("1.%d", minor))
+	}
+	for minor := 0; minor <= 5; minor++ {
+		out = append(out, fmt.Sprintf("2.%d", minor))
+	}
+	return append(out, "latest", ValueUnknown)
+}
+
 // workspaceKPI declares a default-on, workspace-scoped inventory gauge for a
 // KPI the workspaces list reports. There is no organisation or project rollup:
 // summing averages or per-workspace windows would be meaningless.
@@ -781,6 +829,60 @@ func defaultInstruments() []Instrument {
 					Description:   "Whether the setting is enabled.",
 					Kind:          DimensionEnum,
 					AllowedValues: SettingEnabledStates,
+					Required:      true,
+				},
+			},
+			Collector:    "inventory",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (workspace read permission).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricWorkspaceVersionCount,
+			Description:   "Number of visible workspaces by Terraform MAJOR.MINOR version and whether it is pinned exactly or set by a constraint.",
+			Kind:          KindGauge,
+			Unit:          "{workspace}",
+			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrTerraformVersionMinor,
+					Description:   "Terraform MAJOR.MINOR version (for a constraint, the first version in it), latest, or unknown when the setting is empty or unparseable.",
+					Kind:          DimensionEnum,
+					AllowedValues: TerraformVersionMinors,
+					Required:      true,
+				},
+				{
+					Key:           AttrVersionConstraint,
+					Description:   "Whether the workspace pins an exact version or sets a constraint such as ~> 1.15 or latest.",
+					Kind:          DimensionEnum,
+					AllowedValues: VersionConstraintKinds,
+					Required:      true,
+				},
+			},
+			Collector:    "inventory",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (workspace read permission).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricWorkspaceWorkflow,
+			Description:   "Number of visible workspaces by workflow (VCS-driven or API/CLI) and VCS provider.",
+			Kind:          KindGauge,
+			Unit:          "{workspace}",
+			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrWorkflow,
+					Description:   "vcs when the workspace has a VCS repository, otherwise api_or_cli.",
+					Kind:          DimensionEnum,
+					AllowedValues: WorkspaceWorkflows,
+					Required:      true,
+				},
+				{
+					Key:           AttrVCSProvider,
+					Description:   "VCS service provider, other for an unlisted provider, none without a VCS repository.",
+					Kind:          DimensionEnum,
+					AllowedValues: VCSProviders,
 					Required:      true,
 				},
 			},

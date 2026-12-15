@@ -312,6 +312,82 @@
     ]
   },
   {
+    "otlp_name": "hcp.terraform.workspace.terraform_version.count",
+    "family_name": "hcp_terraform_workspace_terraform_version_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_workspace_terraform_version_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "scope": "scope",
+      "terraform_version_minor": "terraform_version_minor",
+      "version_constraint": "version_constraint"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "project"
+      },
+      {
+        "Key": "terraform_version_minor",
+        "Value": "0.11"
+      },
+      {
+        "Key": "version_constraint",
+        "Value": "exact"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.workspace.workflow.count",
+    "family_name": "hcp_terraform_workspace_workflow_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_workspace_workflow_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "scope": "scope",
+      "vcs_provider": "vcs_provider",
+      "workflow": "workflow"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "project"
+      },
+      {
+        "Key": "vcs_provider",
+        "Value": "github"
+      },
+      {
+        "Key": "workflow",
+        "Value": "vcs"
+      }
+    ]
+  },
+  {
     "otlp_name": "hcp.terraform.run.active",
     "family_name": "hcp_terraform_run_active",
     "type": "gauge",

@@ -657,6 +657,22 @@ type workspaceAttributes struct {
 	FileTriggersEnabled *bool           `json:"file-triggers-enabled"`
 	AutoApplyRunTrigger *bool           `json:"auto-apply-run-trigger"`
 	AutoDestroyAt       json.RawMessage `json:"auto-destroy-at"`
+
+	// VCSRepo is an object when the workspace is VCS-driven and null otherwise.
+	VCSRepo json.RawMessage `json:"vcs-repo"`
+}
+
+// vcsRepo reports whether the workspace has a VCS repository and its service
+// provider. Anything other than a JSON object is treated as no repository.
+func vcsRepo(raw json.RawMessage) (bool, string) {
+	var repo struct {
+		ServiceProvider string `json:"service-provider"`
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &repo) != nil {
+		return false, ""
+	}
+	return true, repo.ServiceProvider
 }
 
 // kpiCount converts an upstream KPI count; null and negative values are unknown.
@@ -858,6 +874,8 @@ func mergeWorkspaceRecord(
 		}
 	}
 
+	hasVCS, provider := vcsRepo(attrs.VCSRepo)
+
 	return WorkspaceRecord{
 		ID:                 item.ID,
 		ProjectID:          projectID,
@@ -881,6 +899,8 @@ func mergeWorkspaceRecord(
 		PlanDurationAverage:  kpiDuration(attrs.PlanDurationAverage),
 		ApplyDurationAverage: kpiDuration(attrs.ApplyDurationAverage),
 		Settings:             workspaceSettings(attrs),
+		HasVCSRepo:           hasVCS,
+		VCSProvider:          provider,
 	}, lockState
 }
 
@@ -1043,8 +1063,23 @@ func (c *Collector) buildPostureObservations(
 ) ([]telemetry.Observation, error) {
 	idle := newCountRollup(orgID)
 	settings := newCountRollup(orgID)
+	versions := newCountRollup(orgID)
+	workflows := newCountRollup(orgID)
 	for _, id := range wsIDs {
 		ws := wsRecords[id]
+		minor, constraint := parseTerraformVersion(ws.TerraformVersion)
+		versions.add(ws.ProjectID,
+			telemetry.Attribute{Key: telemetry.AttrTerraformVersionMinor, Value: minor},
+			telemetry.Attribute{Key: telemetry.AttrVersionConstraint, Value: constraint},
+		)
+		workflow := "api_or_cli"
+		if ws.HasVCSRepo {
+			workflow = "vcs"
+		}
+		workflows.add(ws.ProjectID,
+			telemetry.Attribute{Key: telemetry.AttrWorkflow, Value: workflow},
+			telemetry.Attribute{Key: telemetry.AttrVCSProvider, Value: vcsProvider(ws.HasVCSRepo, ws.VCSProvider)},
+		)
 		idle.add(ws.ProjectID, telemetry.Attribute{Key: telemetry.AttrIdleBand, Value: idleBand(ws.LatestChangeAt, collectedAt)})
 		for _, name := range telemetry.WorkspaceSettings {
 			enabled, ok := ws.Settings[name]
@@ -1070,6 +1105,8 @@ func (c *Collector) buildPostureObservations(
 	}{
 		{telemetry.MetricWorkspaceIdleCount, idle},
 		{telemetry.MetricWorkspaceSettingCount, settings},
+		{telemetry.MetricWorkspaceVersionCount, versions},
+		{telemetry.MetricWorkspaceWorkflow, workflows},
 	} {
 		obs, err := r.roll.observations(r.metric, collectedAt)
 		if err != nil {
