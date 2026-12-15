@@ -127,11 +127,21 @@ func WithOrganizationIDs(orgIDByName map[string]string) AdapterOption {
 	}
 }
 
+// WithOrganizationIDResolver supplies a lookup for organisation IDs that are
+// only learned at runtime (an organisation configured without an id). It is
+// consulted after the static map and returns "" while the ID is unknown.
+func WithOrganizationIDResolver(resolve func(orgName string) string) AdapterOption {
+	return func(a *TransportAdapter) {
+		a.resolveOrgID = resolve
+	}
+}
+
 // TransportAdapter bridges internal/terraform/transport (BudgetHook and
 // RequestObserver) to the product-generic scheduler.Budget.
 type TransportAdapter struct {
-	budget      *scheduler.Budget
-	orgIDByName map[string]string
+	budget       *scheduler.Budget
+	orgIDByName  map[string]string
+	resolveOrgID func(orgName string) string
 }
 
 // NewTransportAdapter creates a TransportAdapter backed by budget.
@@ -169,9 +179,11 @@ func (a *TransportAdapter) ObserveRequest(ctx context.Context, event transport.R
 	if a == nil || a.budget == nil {
 		return
 	}
-	orgID := event.Organization
-	if resolved, ok := a.orgIDByName[event.Organization]; ok && resolved != "" {
-		orgID = resolved
+	// The organisation name is never used as an ID: until the immutable ID
+	// is known the request is counted at global scope.
+	orgID := a.orgIDByName[event.Organization]
+	if orgID == "" && a.resolveOrgID != nil {
+		orgID = a.resolveOrgID(event.Organization)
 	}
 	a.budget.Observe(ctx, scheduler.RequestOutcome{
 		Principal:      event.Principal,

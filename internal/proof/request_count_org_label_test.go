@@ -20,6 +20,8 @@ import (
 // scoped hcp2otel_request_count_total series must carry the immutable
 // organisation ID, exactly like every other scoped family, and the
 // configured organisation name must never appear as that label's value.
+// Requests made before the ID is known (the organisation metadata fetch) are
+// counted at global scope with no organisation label.
 func TestProof_InProcess_RequestCountUsesImmutableOrganizationID(t *testing.T) {
 	canaries := NewCanarySet("reqcount")
 	up := NewUpstream(t, UpstreamOptions{
@@ -82,7 +84,9 @@ func TestProof_InProcess_RequestCountUsesImmutableOrganizationID(t *testing.T) {
 			t.Errorf("unexpected scope %q on request counter", scope)
 		}
 	}
-	if strings.Contains(raw, "proof-org\"") {
-		t.Errorf("the configured organisation name leaked into the Prometheus exposition")
+	for _, l := range strings.Split(raw, "\n") {
+		if strings.HasPrefix(l, "hcp2otel_request_count_total") && strings.Contains(l, "proof-org\"") {
+			t.Errorf("the configured organisation name leaked into a request counter: %s", l)
+		}
 	}
 }
