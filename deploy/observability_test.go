@@ -571,8 +571,16 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 		}
 	}
 
-	// Verify promtool check rules & promtool test rules when promtool is available.
-	if promtoolPath, err := exec.LookPath("promtool"); err == nil {
+	// Verify promtool check rules & promtool test rules. Locally a missing promtool is only
+	// logged; CI installs a pinned promtool, so there a missing one fails rather than hides the
+	// alert tests.
+	promtoolPath, lookErr := exec.LookPath("promtool")
+	if lookErr != nil && os.Getenv("CI") != "" {
+		t.Fatalf("promtool not on PATH while CI is set: %v", lookErr)
+	}
+	if lookErr != nil {
+		t.Logf("promtool not on PATH; skipping promtool rule checks: %v", lookErr)
+	} else {
 		checkCmd := exec.Command(promtoolPath, "check", "rules", rulesPath)
 		if out, err := checkCmd.CombinedOutput(); err != nil {
 			t.Fatalf("promtool check rules failed: %v\n%s", err, string(out))
