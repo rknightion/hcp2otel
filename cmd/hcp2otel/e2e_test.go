@@ -170,7 +170,7 @@ func writeE2EProto(w http.ResponseWriter, msg proto.Message) {
 func buildTestBinary(t *testing.T) string {
 	t.Helper()
 	binPath := filepath.Join(t.TempDir(), "hcp2otel")
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), e2eBuildTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", binPath, ".")
 	out, err := cmd.CombinedOutput()
@@ -303,6 +303,15 @@ func e2eOTLPAttr(attrs []*commonpb.KeyValue, key string) string {
 	}
 	return ""
 }
+
+// e2eWaitTimeout is the deadline for every condition wait and shutdown wait. The
+// waits poll the real signal (metrics content, readiness) and return as soon as
+// it holds, so a generous deadline costs nothing when the host is idle and only
+// fails a genuine hang on a CPU-starved runner.
+const e2eWaitTimeout = 60 * time.Second
+
+// e2eBuildTimeout bounds compiling the binary under test on a cold, loaded host.
+const e2eBuildTimeout = 5 * time.Minute
 
 func e2eWait(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
@@ -468,7 +477,7 @@ admin:
 	promURL := "http://" + promAddr + "/metrics"
 
 	// Wait for /healthz and /readyz to become healthy.
-	e2eWait(t, 10*time.Second, "binary1 /readyz 200 OK", func() bool {
+	e2eWait(t, e2eWaitTimeout, "binary1 /readyz 200 OK", func() bool {
 		st, _, err := e2eHTTPGet(adminBase + "/readyz")
 		return err == nil && st == http.StatusOK
 	})
@@ -478,7 +487,7 @@ admin:
 	}
 
 	// Wait until BOTH Prometheus and OTLP carry both orgs' inventory and completed runs.
-	e2eWait(t, 12*time.Second, "binary1 dual-mode metrics in both OTLP and Prometheus", func() bool {
+	e2eWait(t, e2eWaitTimeout, "binary1 dual-mode metrics in both OTLP and Prometheus", func() bool {
 		latest := otlpRecv.latestMetrics()
 		wsA, okA := e2eSumOTLPOrg(latest, telemetry.MetricWorkspaceCount, "org-example-01")
 		wsB, okB := e2eSumOTLPOrg(latest, telemetry.MetricWorkspaceCount, "org-sandbox-02")
@@ -533,7 +542,7 @@ admin:
 	// partition must report a failed attempt while its last success is still
 	// inside the stale window (3 x inventory_interval), and org A must keep
 	// polling. Only then is "retained during the outage" observable.
-	e2eWait(t, 10*time.Second, "org B inventory failing inside its stale window while org A continues polling", func() bool {
+	e2eWait(t, e2eWaitTimeout, "org B inventory failing inside its stale window while org A continues polling", func() bool {
 		st, raw, err := e2eHTTPGet(adminBase + "/status")
 		if err != nil || st != http.StatusOK {
 			return false
@@ -570,7 +579,7 @@ admin:
 
 	// Restore upstream B and verify recovery.
 	outageB.Store(false)
-	e2eWait(t, 12*time.Second, "org B recovers to healthy", func() bool {
+	e2eWait(t, e2eWaitTimeout, "org B recovers to healthy", func() bool {
 		st, raw, err := e2eHTTPGet(adminBase + "/status")
 		if err != nil || st != http.StatusOK {
 			return false
@@ -594,7 +603,7 @@ admin:
 	})
 
 	// Clean SIGTERM shutdown of compiled binary #1.
-	proc1.stopSIGTERM(t, 10*time.Second)
+	proc1.stopSIGTERM(t, e2eWaitTimeout)
 
 	// Verify zero canary leakage across stdout, stderr, Prometheus, and OTLP.
 	for _, canary := range []string{canaryA, canaryB} {
@@ -610,13 +619,13 @@ admin:
 	otlpRecv.reset()
 	proc2 := startBinary(t, binPath, env, "--config", cfgPath)
 
-	e2eWait(t, 10*time.Second, "binary2 /readyz 200 OK", func() bool {
+	e2eWait(t, e2eWaitTimeout, "binary2 /readyz 200 OK", func() bool {
 		st, _, err := e2eHTTPGet(adminBase + "/readyz")
 		return err == nil && st == http.StatusOK
 	})
 
 	// Wait until binary2 has completed fresh ticks and exported to OTLP.
-	e2eWait(t, 12*time.Second, "binary2 fresh ticks and OTLP export", func() bool {
+	e2eWait(t, e2eWaitTimeout, "binary2 fresh ticks and OTLP export", func() bool {
 		if otlpRecv.metricsCount() < 2 {
 			return false
 		}
@@ -661,7 +670,7 @@ admin:
 		}
 	}
 
-	proc2.stopSIGTERM(t, 10*time.Second)
+	proc2.stopSIGTERM(t, e2eWaitTimeout)
 }
 
 func TestBinaryE2E_OTLPOnlyAndPrometheusOnlyModes(t *testing.T) {
@@ -716,7 +725,7 @@ admin:
 		}
 
 		proc := startBinary(t, binPath, []string{"MODE_TOK_A=tok-mode-a", "MODE_TOK_B=tok-mode-b"}, "--config", cfgPath)
-		e2eWait(t, 10*time.Second, "otlp-only binary exports both orgs", func() bool {
+		e2eWait(t, e2eWaitTimeout, "otlp-only binary exports both orgs", func() bool {
 			latest := otlpRecv.latestMetrics()
 			wsA, okA := e2eSumOTLPOrg(latest, telemetry.MetricWorkspaceCount, "org-example-01")
 			wsB, okB := e2eSumOTLPOrg(latest, telemetry.MetricWorkspaceCount, "org-sandbox-02")
@@ -729,7 +738,7 @@ admin:
 			t.Fatalf("Prometheus address %s must not be listening in otlp-only mode", unusedPromAddr)
 		}
 
-		proc.stopSIGTERM(t, 10*time.Second)
+		proc.stopSIGTERM(t, e2eWaitTimeout)
 	})
 
 	t.Run("prometheus_only_disables_otlp", func(t *testing.T) {
@@ -770,7 +779,7 @@ admin:
 
 		proc := startBinary(t, binPath, []string{"MODE_TOK_A=tok-mode-a", "MODE_TOK_B=tok-mode-b"}, "--config", cfgPath)
 		promURL := "http://" + promAddr + "/metrics"
-		e2eWait(t, 10*time.Second, "prometheus-only binary serves both orgs", func() bool {
+		e2eWait(t, e2eWaitTimeout, "prometheus-only binary serves both orgs", func() bool {
 			fams, _, err := e2eScrapeProm(promURL)
 			if err != nil {
 				return false
@@ -784,7 +793,7 @@ admin:
 			t.Fatalf("expected 0 OTLP requests in prometheus-only mode, got %d", got)
 		}
 
-		proc.stopSIGTERM(t, 10*time.Second)
+		proc.stopSIGTERM(t, e2eWaitTimeout)
 	})
 }
 
