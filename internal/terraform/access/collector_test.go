@@ -1556,7 +1556,9 @@ func TestExtendedTokenEndpoints403And404CleanDegradation(t *testing.T) {
 				{{ID: "ttok-1", TeamID: "team-a", HasExpiredAt: true, ExpiredAt: strPtr(now.Add(48 * time.Hour).Format(time.RFC3339))}},
 			}
 			srv.ttlPoliciesStatus = code
-			srv.orgTokenStatus = code
+			// A 404 on the organisation token read means "no token" and is
+			// covered by TestOrganizationToken404MeansNoToken; denial is 403.
+			srv.orgTokenStatus = http.StatusForbidden
 			srv.agentPoolsStatus = code
 
 			ts := httptest.NewServer(srv)

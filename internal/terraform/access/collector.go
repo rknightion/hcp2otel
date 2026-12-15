@@ -1176,11 +1176,15 @@ func (c *Collector) fetchOrgAuthToken(
 	res, err := client.GetJSONAPIResource(
 		ctx,
 		"/api/v2/organizations/"+escapedOrg+"/authentication-token",
-		transport.WithNotFoundAsHidden(),
 	)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return orgTokenFetchResult{}, err
+		}
+		// The read is undocumented; a 404 means the organisation has no token.
+		var nf *transport.Error
+		if errors.As(err, &nf) && nf.StatusCode == http.StatusNotFound {
+			return orgTokenFetchResult{available: true}, nil
 		}
 		if transport.IsDeniedOrHidden(err) {
 			var te *transport.Error
