@@ -1506,3 +1506,62 @@ func TestRetainCountersPrunesEvictedWorkspacesWhileKeepingRollups(t *testing.T) 
 		}
 	}
 }
+
+func TestRestoreStateExcludingDropsNameLabelledSeries(t *testing.T) {
+	t0 := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	seed, err := snapshot.NewStore(snapshot.WithClock(newFakeClock(t0).Now))
+	if err != nil {
+		t.Fatalf("NewStore seed: %v", err)
+	}
+	counter := func(orgID string, val float64) telemetry.Observation {
+		return telemetry.NewCounter(
+			telemetry.MetricRunCompleted,
+			telemetry.ScopeOrganization,
+			orgID,
+			val,
+			telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "errored"},
+			telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_only"},
+		)
+	}
+	hist := func(orgID string) telemetry.Observation {
+		return telemetry.Observation{
+			Instrument:     telemetry.MetricRunDuration,
+			Scope:          telemetry.ScopeOrganization,
+			OrganizationID: orgID,
+			Attributes: []telemetry.Attribute{
+				{Key: telemetry.AttrPhase, Value: "plan"},
+				{Key: telemetry.AttrOutcome, Value: "errored"},
+			},
+		}
+	}
+	// A name-labelled series left by a build older than the fix, beside a
+	// correctly labelled one.
+	for orgID, val := range map[string]float64{"example-org": 4, "org-example1": 9} {
+		if err := seed.AddCounter(counter(orgID, val)); err != nil {
+			t.Fatalf("AddCounter %s: %v", orgID, err)
+		}
+		if err := seed.RecordHistogramSample(hist(orgID), 3); err != nil {
+			t.Fatalf("RecordHistogramSample %s: %v", orgID, err)
+		}
+	}
+	state := seed.ExportState()
+
+	restored, err := snapshot.NewStore(snapshot.WithClock(newFakeClock(t0.Add(time.Hour)).Now))
+	if err != nil {
+		t.Fatalf("NewStore restored: %v", err)
+	}
+	dropped, err := restored.RestoreStateExcluding(state, map[string]struct{}{"example-org": {}})
+	if err != nil {
+		t.Fatalf("RestoreStateExcluding: %v", err)
+	}
+	if dropped != 2 {
+		t.Fatalf("dropped = %d, want 2 (one counter, one histogram)", dropped)
+	}
+	view := restored.Read()
+	if len(view.Counters) != 1 || view.Counters[0].Observation.OrganizationID != "org-example1" || view.Counters[0].Observation.Value != 9 {
+		t.Fatalf("counters after restore = %+v, want only org-example1 value 9", view.Counters)
+	}
+	if len(view.Histograms) != 1 || view.Histograms[0].Observation.OrganizationID != "org-example1" {
+		t.Fatalf("histograms after restore = %+v, want only org-example1", view.Histograms)
+	}
+}
