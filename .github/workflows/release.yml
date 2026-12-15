@@ -119,7 +119,7 @@ jobs:
       id-token: write # Keyless Cosign signing and provenance attestation via GitHub OIDC
       packages: write # Required by the shared binaries reusable
       attestations: write # SLSA build provenance attestation
-    uses: rknightion/.github/.github/workflows/binaries.yml@53760ecd3433ecc0b62a6fb88bb7eaf23635897c # v1.50.1
+    uses: rknightion/.github/.github/workflows/binaries.yml@bc994900bb6491b97b8b2549280077b81e099bd3 # v1.50.2
     with:
       release-tag: ${{ needs.approve.outputs.release_tag }}
       qualify-release-tag: true
@@ -137,7 +137,7 @@ jobs:
       id-token: write # Keyless Cosign signing and provenance attestation via GitHub OIDC
       attestations: write # SLSA build provenance attestation
       security-events: write # Upload Trivy SARIF scan results
-    uses: rknightion/.github/.github/workflows/container-publish.yml@53760ecd3433ecc0b62a6fb88bb7eaf23635897c # v1.50.1
+    uses: rknightion/.github/.github/workflows/container-publish.yml@bc994900bb6491b97b8b2549280077b81e099bd3 # v1.50.2
     with:
       release-tag: ${{ needs.approve.outputs.release_tag }}
       checkout-ref: ${{ needs.approve.outputs.commit }}
