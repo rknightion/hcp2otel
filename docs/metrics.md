@@ -28,6 +28,13 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `hcp.terraform.workspace.count` | `hcp_terraform_workspace_count` | gauge | `{workspace}` | `organization`, `project`, `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; Explorer preferred when permitted). |
 | `hcp.terraform.resource.count` | `hcp_terraform_resource_count` | gauge | `{resource}` | `organization`, `project`, `workspace` | `inventory` | default | low | All HCP Terraform editions (null Explorer resource counts omitted as unknown). |
+| `hcp.terraform.workspace.run_failures` | `hcp_terraform_workspace_run_failures` | gauge | `{run}` | `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; admitted workspaces only). |
+| `hcp.terraform.workspace.policy_check_failures` | `hcp_terraform_workspace_policy_check_failures` | gauge | `{check}` | `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; admitted workspaces only). |
+| `hcp.terraform.workspace.plan.duration.average` | `hcp_terraform_workspace_plan_duration_average_seconds` | gauge | `s` | `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; admitted workspaces only). |
+| `hcp.terraform.workspace.apply.duration.average` | `hcp_terraform_workspace_apply_duration_average_seconds` | gauge | `s` | `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; admitted workspaces only). |
+| `hcp.terraform.workspace.kpi.runs` | `hcp_terraform_workspace_kpi_runs` | gauge | `{run}` | `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; admitted workspaces only). |
+| `hcp.terraform.workspace.idle.count` | `hcp_terraform_workspace_idle_count` | gauge | `{workspace}` | `organization`, `project` | `inventory` | default | low | All HCP Terraform editions (workspace read permission). |
+| `hcp.terraform.workspace.setting.count` | `hcp_terraform_workspace_setting_count` | gauge | `{workspace}` | `organization`, `project` | `inventory` | default | low | All HCP Terraform editions (workspace read permission). |
 | `hcp.terraform.run.active` | `hcp_terraform_run_active` | gauge | `{run}` | `organization`, `project`, `workspace` | `runs` | default | low | All HCP Terraform editions (run read permission). |
 | `hcp.terraform.run.completed` | `hcp_terraform_run_completed_total` | counter | `{run}` | `organization`, `project`, `workspace` | `runs` | default | low | All HCP Terraform editions (run read permission). |
 | `hcp.terraform.run.duration` | `hcp_terraform_run_duration_seconds` | histogram | `s` | `organization` | `runs` | default | low | All HCP Terraform editions (computed only from ordered source timestamps; organization scope). |
@@ -70,6 +77,93 @@ Number of resources under management across visible HCP Terraform workspaces.
 - **Sensitivity**: `low`
 - **Availability**: All HCP Terraform editions (null Explorer resource counts omitted as unknown).
 - **Extra dimensions**: none (structural scope and entity IDs only)
+
+### `hcp.terraform.workspace.run_failures`
+
+Run failures in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.
+
+- **Prometheus family**: `hcp_terraform_workspace_run_failures` (series: `hcp_terraform_workspace_run_failures`)
+- **Type and unit**: `gauge`, unit `{run}`
+- **Allowed scopes**: `workspace`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (workspace read permission; admitted workspaces only).
+- **Extra dimensions**: none (structural scope and entity IDs only)
+
+### `hcp.terraform.workspace.policy_check_failures`
+
+Policy check failures in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.
+
+- **Prometheus family**: `hcp_terraform_workspace_policy_check_failures` (series: `hcp_terraform_workspace_policy_check_failures`)
+- **Type and unit**: `gauge`, unit `{check}`
+- **Allowed scopes**: `workspace`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (workspace read permission; admitted workspaces only).
+- **Extra dimensions**: none (structural scope and entity IDs only)
+
+### `hcp.terraform.workspace.plan.duration.average`
+
+Average plan duration in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.
+
+- **Prometheus family**: `hcp_terraform_workspace_plan_duration_average_seconds` (series: `hcp_terraform_workspace_plan_duration_average_seconds`)
+- **Type and unit**: `gauge`, unit `s`
+- **Allowed scopes**: `workspace`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (workspace read permission; admitted workspaces only).
+- **Extra dimensions**: none (structural scope and entity IDs only)
+
+### `hcp.terraform.workspace.apply.duration.average`
+
+Average apply duration in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.
+
+- **Prometheus family**: `hcp_terraform_workspace_apply_duration_average_seconds` (series: `hcp_terraform_workspace_apply_duration_average_seconds`)
+- **Type and unit**: `gauge`, unit `s`
+- **Allowed scopes**: `workspace`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (workspace read permission; admitted workspaces only).
+- **Extra dimensions**: none (structural scope and entity IDs only)
+
+### `hcp.terraform.workspace.kpi.runs`
+
+Number of runs the workspace KPI values are based on; omitted when the upstream value is null.
+
+- **Prometheus family**: `hcp_terraform_workspace_kpi_runs` (series: `hcp_terraform_workspace_kpi_runs`)
+- **Type and unit**: `gauge`, unit `{run}`
+- **Allowed scopes**: `workspace`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (workspace read permission; admitted workspaces only).
+- **Extra dimensions**: none (structural scope and entity IDs only)
+
+### `hcp.terraform.workspace.idle.count`
+
+Number of visible workspaces by time since their latest change, measured at collection time.
+
+- **Prometheus family**: `hcp_terraform_workspace_idle_count` (series: `hcp_terraform_workspace_idle_count`)
+- **Type and unit**: `gauge`, unit `{workspace}`
+- **Allowed scopes**: `organization`, `project`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (workspace read permission).
+- **Extra dimensions**:
+  - `idle_band` (Prometheus: `idle_band`): Time since the workspace latest change; unknown when the upstream timestamp is missing. Allowed values: `0-7d`, `7-30d`, `30-90d`, `90d+`, `unknown`.
+
+### `hcp.terraform.workspace.setting.count`
+
+Number of visible workspaces by boolean setting and value; workspaces with an unreported setting are not counted for it.
+
+- **Prometheus family**: `hcp_terraform_workspace_setting_count` (series: `hcp_terraform_workspace_setting_count`)
+- **Type and unit**: `gauge`, unit `{workspace}`
+- **Allowed scopes**: `organization`, `project`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (workspace read permission).
+- **Extra dimensions**:
+  - `setting` (Prometheus: `setting`): Workspace setting name. Allowed values: `queue_all_runs`, `speculative_enabled`, `global_remote_state`, `project_remote_state`, `allow_destroy_plan`, `file_triggers_enabled`, `auto_apply_run_trigger`, `auto_destroy_scheduled`, `unknown`.
+  - `enabled` (Prometheus: `enabled`): Whether the setting is enabled. Allowed values: `true`, `false`, `unknown`.
 
 ### `hcp.terraform.run.active`
 
@@ -269,6 +363,13 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `hcp.terraform.workspace.count` | 1 | 0 | 12 | 120 | 12000 | 12132 |
 | `hcp.terraform.resource.count` | 1 | 0 | 1 | 10 | 1000 | 1011 |
+| `hcp.terraform.workspace.run_failures` | 1 | 0 | 0 | 0 | 1000 | 1000 |
+| `hcp.terraform.workspace.policy_check_failures` | 1 | 0 | 0 | 0 | 1000 | 1000 |
+| `hcp.terraform.workspace.plan.duration.average` | 1 | 0 | 0 | 0 | 1000 | 1000 |
+| `hcp.terraform.workspace.apply.duration.average` | 1 | 0 | 0 | 0 | 1000 | 1000 |
+| `hcp.terraform.workspace.kpi.runs` | 1 | 0 | 0 | 0 | 1000 | 1000 |
+| `hcp.terraform.workspace.idle.count` | 1 | 0 | 5 | 50 | 0 | 55 |
+| `hcp.terraform.workspace.setting.count` | 1 | 0 | 27 | 270 | 0 | 297 |
 | `hcp.terraform.run.active` | 1 | 0 | 8 | 80 | 8000 | 8088 |
 | `hcp.terraform.run.completed` | 1 | 0 | 48 | 480 | 48000 | 48528 |
 | `hcp.terraform.run.duration` | 14 | 0 | 490 | 0 | 0 | 490 |
@@ -280,4 +381,4 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp2otel.request.count` | 1 | 238 | 238 | 0 | 0 | 476 |
 | `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
 | `hcp2otel.cardinality.excluded` | 1 | 0 | 4 | 0 | 0 | 4 |
-| **Total** | | | | | | **78055** |
+| **Total** | | | | | | **83407** |

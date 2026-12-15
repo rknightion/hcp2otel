@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -638,6 +640,87 @@ type workspaceAttributes struct {
 	AssessmentsEnabled bool       `json:"assessments-enabled"`
 	AutoApply          bool       `json:"auto-apply"`
 	UpdatedAt          *time.Time `json:"updated-at"`
+
+	LatestChangeAt      *time.Time `json:"latest-change-at"`
+	RunFailures         *float64   `json:"run-failures"`
+	PolicyCheckFailures *float64   `json:"policy-check-failures"`
+	KPIRunsCount        *float64   `json:"workspace-kpis-runs-count"`
+	PlanDurationAverage *float64   `json:"plan-duration-average"`
+	// ApplyDurationAverage is in milliseconds, like PlanDurationAverage.
+	ApplyDurationAverage *float64 `json:"apply-duration-average"`
+
+	QueueAllRuns        *bool           `json:"queue-all-runs"`
+	SpeculativeEnabled  *bool           `json:"speculative-enabled"`
+	GlobalRemoteState   *bool           `json:"global-remote-state"`
+	ProjectRemoteState  *bool           `json:"project-remote-state"`
+	AllowDestroyPlan    *bool           `json:"allow-destroy-plan"`
+	FileTriggersEnabled *bool           `json:"file-triggers-enabled"`
+	AutoApplyRunTrigger *bool           `json:"auto-apply-run-trigger"`
+	AutoDestroyAt       json.RawMessage `json:"auto-destroy-at"`
+}
+
+// kpiCount converts an upstream KPI count; null and negative values are unknown.
+func kpiCount(v *float64) *int {
+	if v == nil || *v < 0 || *v > math.MaxInt32 {
+		return nil
+	}
+	n := int(math.Round(*v))
+	return &n
+}
+
+// kpiDuration converts an upstream millisecond KPI; null and negative values are unknown.
+func kpiDuration(ms *float64) *time.Duration {
+	if ms == nil || *ms < 0 || *ms > float64(math.MaxInt32)*1000 {
+		return nil
+	}
+	d := time.Duration(*ms * float64(time.Millisecond))
+	return &d
+}
+
+// workspaceSettings returns the boolean settings the list reported. A missing or
+// null setting is left out so unknown is never published as disabled.
+func workspaceSettings(a workspaceAttributes) map[string]bool {
+	out := make(map[string]bool)
+	for name, v := range map[string]*bool{
+		"queue_all_runs":         a.QueueAllRuns,
+		"speculative_enabled":    a.SpeculativeEnabled,
+		"global_remote_state":    a.GlobalRemoteState,
+		"project_remote_state":   a.ProjectRemoteState,
+		"allow_destroy_plan":     a.AllowDestroyPlan,
+		"file_triggers_enabled":  a.FileTriggersEnabled,
+		"auto_apply_run_trigger": a.AutoApplyRunTrigger,
+	} {
+		if v != nil {
+			out[name] = *v
+		}
+	}
+	// auto-destroy-at is a timestamp when a destroy is scheduled and null when not.
+	if raw := bytes.TrimSpace(a.AutoDestroyAt); len(raw) > 0 {
+		out["auto_destroy_scheduled"] = !bytes.Equal(raw, []byte("null"))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// idleBand classifies time since the latest change at collection time. A zero
+// timestamp is unknown; a timestamp ahead of collectedAt counts as just changed.
+func idleBand(latestChange, collectedAt time.Time) string {
+	if latestChange.IsZero() {
+		return telemetry.ValueUnknown
+	}
+	age := collectedAt.Sub(latestChange)
+	switch {
+	case age < 7*24*time.Hour:
+		return "0-7d"
+	case age < 30*24*time.Hour:
+		return "7-30d"
+	case age < 90*24*time.Hour:
+		return "30-90d"
+	default:
+		return "90d+"
+	}
 }
 
 func (c *Collector) fetchAndMergeWorkspaces(
@@ -759,6 +842,11 @@ func mergeWorkspaceRecord(
 		}
 	}
 
+	var latestChange time.Time
+	if attrs.LatestChangeAt != nil && !attrs.LatestChangeAt.IsZero() {
+		latestChange = attrs.LatestChangeAt.UTC()
+	}
+
 	locked := false
 	lockState := telemetry.ValueUnknown
 	if attrs.Locked != nil {
@@ -785,6 +873,14 @@ func mergeWorkspaceRecord(
 		Drifted:            drifted,
 		AllChecksSucceeded: allChecksSucceeded,
 		UpdatedAt:          updatedAt,
+
+		LatestChangeAt:       latestChange,
+		RunFailures:          kpiCount(attrs.RunFailures),
+		PolicyCheckFailures:  kpiCount(attrs.PolicyCheckFailures),
+		KPIRuns:              kpiCount(attrs.KPIRunsCount),
+		PlanDurationAverage:  kpiDuration(attrs.PlanDurationAverage),
+		ApplyDurationAverage: kpiDuration(attrs.ApplyDurationAverage),
+		Settings:             workspaceSettings(attrs),
 	}, lockState
 }
 
@@ -856,15 +952,136 @@ func (c *Collector) buildObservations(
 		}
 	}
 
+	kpiObs, err := c.buildKPIObservations(orgID, wsIDs, wsRecords, admission, collectedAt)
+	if err != nil {
+		return nil, err
+	}
+	postureObs, err := c.buildPostureObservations(orgID, wsIDs, wsRecords, collectedAt)
+	if err != nil {
+		return nil, err
+	}
+
 	excludedObs := admission.ExcludedObservation("workspace", collectedAt)
 	if err := c.catalogue.ValidateObservation(excludedObs); err != nil {
 		return nil, fmt.Errorf("inventory: validate excluded observation: %w", err)
 	}
 
-	out := make([]telemetry.Observation, 0, len(wsObs)+len(resObs)+1)
+	out := make([]telemetry.Observation, 0, len(wsObs)+len(resObs)+len(kpiObs)+len(postureObs)+1)
 	out = append(out, wsObs...)
 	out = append(out, resObs...)
+	out = append(out, kpiObs...)
+	out = append(out, postureObs...)
 	out = append(out, excludedObs)
+	return out, nil
+}
+
+// buildKPIObservations emits the workspace-scoped KPI gauges for admitted
+// workspaces only. A null upstream value yields no point for that workspace.
+func (c *Collector) buildKPIObservations(
+	orgID string,
+	wsIDs []string,
+	wsRecords map[string]WorkspaceRecord,
+	admission telemetry.AdmissionResult,
+	collectedAt time.Time,
+) ([]telemetry.Observation, error) {
+	intVal := func(v *int) (float64, bool) {
+		if v == nil {
+			return 0, false
+		}
+		return float64(*v), true
+	}
+	secVal := func(v *time.Duration) (float64, bool) {
+		if v == nil {
+			return 0, false
+		}
+		return v.Seconds(), true
+	}
+	families := []struct {
+		metric string
+		value  func(WorkspaceRecord) (float64, bool)
+	}{
+		{telemetry.MetricWorkspaceRunFailures, func(w WorkspaceRecord) (float64, bool) { return intVal(w.RunFailures) }},
+		{telemetry.MetricWorkspacePolicyFails, func(w WorkspaceRecord) (float64, bool) { return intVal(w.PolicyCheckFailures) }},
+		{telemetry.MetricWorkspacePlanAverage, func(w WorkspaceRecord) (float64, bool) { return secVal(w.PlanDurationAverage) }},
+		{telemetry.MetricWorkspaceApplyAverage, func(w WorkspaceRecord) (float64, bool) { return secVal(w.ApplyDurationAverage) }},
+		{telemetry.MetricWorkspaceKPIRuns, func(w WorkspaceRecord) (float64, bool) { return intVal(w.KPIRuns) }},
+	}
+
+	var out []telemetry.Observation
+	for _, fam := range families {
+		points := make([]telemetry.EntityPoint, 0, len(wsIDs))
+		for _, id := range wsIDs {
+			ws := wsRecords[id]
+			v, ok := fam.value(ws)
+			if !ok {
+				continue
+			}
+			points = append(points, telemetry.EntityPoint{
+				OrganizationID: orgID,
+				ProjectID:      ws.ProjectID,
+				EntityID:       ws.ID,
+				Value:          v,
+			})
+		}
+		obs, err := telemetry.BuildWorkspaceRollupsWithAdmission(c.catalogue, fam.metric, admission, points, collectedAt)
+		if err != nil {
+			return nil, fmt.Errorf("inventory: build %s: %w", fam.metric, err)
+		}
+		out = append(out, obs...)
+	}
+	return out, nil
+}
+
+// buildPostureObservations emits organisation and project counts for the idle
+// band and boolean settings. Every visible workspace is counted, whether or not
+// it is admitted at workspace scope, because there is no workspace-scoped series.
+func (c *Collector) buildPostureObservations(
+	orgID string,
+	wsIDs []string,
+	wsRecords map[string]WorkspaceRecord,
+	collectedAt time.Time,
+) ([]telemetry.Observation, error) {
+	idle := newCountRollup(orgID)
+	settings := newCountRollup(orgID)
+	for _, id := range wsIDs {
+		ws := wsRecords[id]
+		idle.add(ws.ProjectID, telemetry.Attribute{Key: telemetry.AttrIdleBand, Value: idleBand(ws.LatestChangeAt, collectedAt)})
+		for _, name := range telemetry.WorkspaceSettings {
+			enabled, ok := ws.Settings[name]
+			if !ok {
+				continue
+			}
+			settings.add(ws.ProjectID,
+				telemetry.Attribute{Key: telemetry.AttrSetting, Value: name},
+				telemetry.Attribute{Key: telemetry.AttrEnabled, Value: strconv.FormatBool(enabled)},
+			)
+		}
+	}
+	if len(wsIDs) == 0 {
+		// A genuinely empty organisation is a known zero, as for workspace.count.
+		idle.add("", telemetry.Attribute{Key: telemetry.AttrIdleBand, Value: telemetry.ValueUnknown})
+		idle.zeroOnly()
+	}
+
+	var out []telemetry.Observation
+	for _, r := range []struct {
+		metric string
+		roll   *countRollup
+	}{
+		{telemetry.MetricWorkspaceIdleCount, idle},
+		{telemetry.MetricWorkspaceSettingCount, settings},
+	} {
+		obs, err := r.roll.observations(r.metric, collectedAt)
+		if err != nil {
+			return nil, fmt.Errorf("inventory: build %s: %w", r.metric, err)
+		}
+		for _, o := range obs {
+			if err := c.catalogue.ValidateObservation(o); err != nil {
+				return nil, fmt.Errorf("inventory: validate %s: %w", r.metric, err)
+			}
+		}
+		out = append(out, obs...)
+	}
 	return out, nil
 }
 

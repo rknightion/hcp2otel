@@ -910,6 +910,8 @@ type syntheticWorkspace struct {
 	ExecutionMode string
 	Locked        bool
 	ResourceCount *int
+	// Extra holds additional workspace-list attributes (KPIs, settings).
+	Extra map[string]any
 }
 
 type syntheticInventoryServer struct {
@@ -982,15 +984,19 @@ func (s *syntheticInventoryServer) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		s.mu.RUnlock()
 		rows := make([]map[string]any, 0, len(wsList))
 		for _, ws := range wsList {
+			attrs := map[string]any{
+				"execution-mode":    ws.ExecutionMode,
+				"locked":            ws.Locked,
+				"resource-count":    ws.ResourceCount,
+				"terraform-version": "1.9.8",
+			}
+			for k, v := range ws.Extra {
+				attrs[k] = v
+			}
 			rows = append(rows, map[string]any{
-				"id":   ws.ID,
-				"type": "workspaces",
-				"attributes": map[string]any{
-					"execution-mode":    ws.ExecutionMode,
-					"locked":            ws.Locked,
-					"resource-count":    ws.ResourceCount,
-					"terraform-version": "1.9.8",
-				},
+				"id":         ws.ID,
+				"type":       "workspaces",
+				"attributes": attrs,
 				"relationships": map[string]any{
 					"project": map[string]any{
 						"data": map[string]any{"id": ws.ProjectID, "type": "projects"},

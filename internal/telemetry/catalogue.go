@@ -11,6 +11,13 @@ import (
 const (
 	MetricWorkspaceCount        = "hcp.terraform.workspace.count"
 	MetricResourceCount         = "hcp.terraform.resource.count"
+	MetricWorkspaceRunFailures  = "hcp.terraform.workspace.run_failures"
+	MetricWorkspacePolicyFails  = "hcp.terraform.workspace.policy_check_failures"
+	MetricWorkspacePlanAverage  = "hcp.terraform.workspace.plan.duration.average"
+	MetricWorkspaceApplyAverage = "hcp.terraform.workspace.apply.duration.average"
+	MetricWorkspaceKPIRuns      = "hcp.terraform.workspace.kpi.runs"
+	MetricWorkspaceIdleCount    = "hcp.terraform.workspace.idle.count"
+	MetricWorkspaceSettingCount = "hcp.terraform.workspace.setting.count"
 	MetricRunActive             = "hcp.terraform.run.active"
 	MetricRunCompleted          = "hcp.terraform.run.completed"
 	MetricRunDuration           = "hcp.terraform.run.duration"
@@ -99,6 +106,25 @@ var (
 		"canceled",
 		ValueUnknown,
 	}
+
+	// WorkspaceIdleBands partition workspaces by time since their latest change.
+	WorkspaceIdleBands = []string{"0-7d", "7-30d", "30-90d", "90d+", ValueUnknown}
+
+	// WorkspaceSettings are the boolean workspace settings reported as posture counts.
+	WorkspaceSettings = []string{
+		"queue_all_runs",
+		"speculative_enabled",
+		"global_remote_state",
+		"project_remote_state",
+		"allow_destroy_plan",
+		"file_triggers_enabled",
+		"auto_apply_run_trigger",
+		"auto_destroy_scheduled",
+		ValueUnknown,
+	}
+
+	// SettingEnabledStates are the values of a workspace setting.
+	SettingEnabledStates = []string{"true", "false", ValueUnknown}
 
 	TokenExpiryBands = []string{"expired", "0-7d", "7-30d", "later", "none", ValueUnknown}
 
@@ -618,6 +644,23 @@ func validateDimensionSpec(instName string, dim DimensionSpec) error {
 	return nil
 }
 
+// workspaceKPI declares a default-on, workspace-scoped inventory gauge for a
+// KPI the workspaces list reports. There is no organisation or project rollup:
+// summing averages or per-workspace windows would be meaningless.
+func workspaceKPI(name, description, unit string) Instrument {
+	return Instrument{
+		Name:          name,
+		Description:   description,
+		Kind:          KindGauge,
+		Unit:          unit,
+		AllowedScopes: []Scope{ScopeWorkspace},
+		Collector:     "inventory",
+		Default:       DefaultEnabled,
+		Availability:  "All HCP Terraform editions (workspace read permission; admitted workspaces only).",
+		Sensitivity:   SensitivityLow,
+	}
+}
+
 // defaultCatalogue is the validated singleton built-in catalogue.
 var defaultCatalogue = mustBuildDefaultCatalogue()
 
@@ -677,6 +720,58 @@ func defaultInstruments() []Instrument {
 			Default:       DefaultEnabled,
 			Availability:  "All HCP Terraform editions (null Explorer resource counts omitted as unknown).",
 			Sensitivity:   SensitivityLow,
+		},
+		workspaceKPI(MetricWorkspaceRunFailures, "Run failures in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.", "{run}"),
+		workspaceKPI(MetricWorkspacePolicyFails, "Policy check failures in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.", "{check}"),
+		workspaceKPI(MetricWorkspacePlanAverage, "Average plan duration in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.", "s"),
+		workspaceKPI(MetricWorkspaceApplyAverage, "Average apply duration in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.", "s"),
+		workspaceKPI(MetricWorkspaceKPIRuns, "Number of runs the workspace KPI values are based on; omitted when the upstream value is null.", "{run}"),
+		{
+			Name:          MetricWorkspaceIdleCount,
+			Description:   "Number of visible workspaces by time since their latest change, measured at collection time.",
+			Kind:          KindGauge,
+			Unit:          "{workspace}",
+			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrIdleBand,
+					Description:   "Time since the workspace latest change; unknown when the upstream timestamp is missing.",
+					Kind:          DimensionEnum,
+					AllowedValues: WorkspaceIdleBands,
+					Required:      true,
+				},
+			},
+			Collector:    "inventory",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (workspace read permission).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricWorkspaceSettingCount,
+			Description:   "Number of visible workspaces by boolean setting and value; workspaces with an unreported setting are not counted for it.",
+			Kind:          KindGauge,
+			Unit:          "{workspace}",
+			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrSetting,
+					Description:   "Workspace setting name.",
+					Kind:          DimensionEnum,
+					AllowedValues: WorkspaceSettings,
+					Required:      true,
+				},
+				{
+					Key:           AttrEnabled,
+					Description:   "Whether the setting is enabled.",
+					Kind:          DimensionEnum,
+					AllowedValues: SettingEnabledStates,
+					Required:      true,
+				},
+			},
+			Collector:    "inventory",
+			Default:      DefaultEnabled,
+			Availability: "All HCP Terraform editions (workspace read permission).",
+			Sensitivity:  SensitivityLow,
 		},
 		{
 			Name:          MetricRunActive,

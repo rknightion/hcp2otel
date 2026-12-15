@@ -72,6 +72,18 @@ type WorkspaceRecord struct {
 	Drifted            *bool
 	AllChecksSucceeded *bool
 	UpdatedAt          time.Time
+
+	// LatestChangeAt is the workspace latest-change-at timestamp; zero when absent.
+	LatestChangeAt time.Time
+	// KPIs from the workspaces list. A nil value is unknown and never zero.
+	RunFailures         *int
+	PolicyCheckFailures *int
+	KPIRuns             *int
+	PlanDurationAverage *time.Duration
+	// ApplyDurationAverage is the average apply duration.
+	ApplyDurationAverage *time.Duration
+	// Settings holds boolean settings by catalogue setting name; unreported settings are absent.
+	Settings map[string]bool
 }
 
 // Clone returns a deep copy of w with pointer fields copied independently.
@@ -89,7 +101,31 @@ func (w WorkspaceRecord) Clone() WorkspaceRecord {
 		v := *w.AllChecksSucceeded
 		out.AllChecksSucceeded = &v
 	}
+	out.RunFailures = cloneInt(w.RunFailures)
+	out.PolicyCheckFailures = cloneInt(w.PolicyCheckFailures)
+	out.KPIRuns = cloneInt(w.KPIRuns)
+	out.PlanDurationAverage = cloneDuration(w.PlanDurationAverage)
+	out.ApplyDurationAverage = cloneDuration(w.ApplyDurationAverage)
+	if w.Settings != nil {
+		out.Settings = maps.Clone(w.Settings)
+	}
 	return out
+}
+
+func cloneInt(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneDuration(p *time.Duration) *time.Duration {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // Config configures an inventory Collector.
