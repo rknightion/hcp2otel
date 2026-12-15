@@ -1073,6 +1073,7 @@ terraform:
         token_ttl_policies: true
         organization_token: true
         agent_tokens: true
+        project_team_access: true
         stacks: true
         stack_deployments: true
         registry: true
@@ -1105,7 +1106,7 @@ scheduler:
 
 		c0 := cfg.Terraform.Organizations[0].Collectors
 		if !c0.Policies || !c0.CostEstimates || !c0.CostFinancialDetail || !c0.RunDetails ||
-			!c0.Tokens || !c0.TokenTTLPolicies || !c0.OrganizationToken || !c0.AgentTokens ||
+			!c0.Tokens || !c0.TokenTTLPolicies || !c0.OrganizationToken || !c0.AgentTokens || !c0.ProjectTeamAccess ||
 			!c0.Stacks || !c0.StackDeployments || !c0.Registry || !c0.Governance ||
 			!c0.RecoverableItems || !c0.WorkspaceTransfers || !c0.HYOK ||
 			!c0.State || !c0.Subscriptions || !c0.VCS {
@@ -1114,7 +1115,7 @@ scheduler:
 
 		c1 := cfg.Terraform.Organizations[1].Collectors
 		if c1.Policies || c1.CostEstimates || c1.CostFinancialDetail || c1.RunDetails ||
-			c1.Tokens || c1.TokenTTLPolicies || c1.OrganizationToken || c1.AgentTokens ||
+			c1.Tokens || c1.TokenTTLPolicies || c1.OrganizationToken || c1.AgentTokens || c1.ProjectTeamAccess ||
 			c1.Stacks || c1.StackDeployments || c1.Registry || c1.Governance ||
 			c1.RecoverableItems || c1.WorkspaceTransfers || c1.HYOK ||
 			c1.State || c1.Subscriptions || c1.VCS {
@@ -1143,6 +1144,7 @@ scheduler:
 		{"token_ttl_policies_without_tokens", "token_ttl_policies: true", "token_ttl_policies requires"},
 		{"organization_token_without_tokens", "organization_token: true", "organization_token requires"},
 		{"agent_tokens_without_tokens", "agent_tokens: true", "agent_tokens requires"},
+		{"project_team_access_without_tokens", "project_team_access: true", "project_team_access requires"},
 		{"stack_deployments_without_stacks", "stack_deployments: true", "stack_deployments requires"},
 		{"recoverable_items_without_governance", "recoverable_items: true", "recoverable_items requires"},
 		{"workspace_transfers_without_governance", "workspace_transfers: true", "workspace_transfers requires"},

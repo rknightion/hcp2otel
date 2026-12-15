@@ -275,6 +275,10 @@
           "type": "boolean",
           "description": "Opt in to organisation authentication token expiry reads when tokens is enabled (default false)."
         },
+        "project_team_access": {
+          "type": "boolean",
+          "description": "Opt in to team access counts by level for each project (one read per project, at most 100) when tokens is enabled (default false)."
+        },
         "agent_tokens": {
           "type": "boolean",
           "description": "Opt in to agent pool authentication token expiry reads when tokens is enabled (default false)."

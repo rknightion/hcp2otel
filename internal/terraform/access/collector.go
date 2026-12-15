@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -45,6 +46,7 @@ type Collector struct {
 	collectTokenTTLPolicies   bool
 	collectOrganizationToken  bool
 	collectAgentTokens        bool
+	collectProjectTeamAccess  bool
 
 	expiryBandSpec          telemetry.DimensionSpec
 	hasTeamMetric           bool
@@ -69,6 +71,7 @@ type Collector struct {
 	runTaskEnabledSpec     telemetry.DimensionSpec
 	runTaskGlobalSpec      telemetry.DimensionSpec
 	runTaskEnforcementSpec telemetry.DimensionSpec
+	projectTeamAccessSpec  telemetry.DimensionSpec
 
 	mu       sync.RWMutex
 	orgState map[string]*orgRuntimeState
@@ -215,6 +218,16 @@ func NewCollector(cfg Config) (*Collector, error) {
 		c.runTaskEnabledSpec = enabledSpec
 		c.runTaskGlobalSpec = globalSpec
 		c.runTaskEnforcementSpec = enforcementSpec
+	}
+	if cfg.CollectProjectTeamAccess {
+		if _, ok := cat.Lookup(MetricProjectTeamAccessCount); ok {
+			spec, err := lookupDimensionSpec(cat, MetricProjectTeamAccessCount, AttrAccess)
+			if err != nil {
+				return nil, err
+			}
+			c.collectProjectTeamAccess = true
+			c.projectTeamAccessSpec = spec
+		}
 	}
 
 	return c, nil
@@ -515,6 +528,16 @@ func (c *Collector) CollectAt(
 		}
 	}
 
+	var ptaRes projectTeamAccessResult
+	if c.collectProjectTeamAccess {
+		ptaRes, err = c.fetchProjectTeamAccess(ctx, org, orgID, client)
+		if err != nil {
+			safeErr := sanitizeUpstreamError(err)
+			c.recordFailure(ctx, partKey, interval, collectedAt, safeErr)
+			return OrgAccessSummary{}, safeErr
+		}
+	}
+
 	summary.MembershipsDenied = memRes.denied
 	summary.RunTasksDenied = taskRes.denied
 	if memRes.available {
@@ -531,8 +554,21 @@ func (c *Collector) CollectAt(
 		}
 	}
 
+	summary.ProjectTeamAccessDenied = ptaRes.denied
+	if c.collectProjectTeamAccess {
+		summary.ProjectTeamAccessByProject = ptaRes.byProject
+		if ptaRes.complete {
+			summary.ProjectTeamAccessByLevel = make(map[string]int)
+			for _, levels := range ptaRes.byProject {
+				for lvl, n := range levels {
+					summary.ProjectTeamAccessByLevel[lvl] += n
+				}
+			}
+		}
+	}
+
 	coverage := snapshot.CoverageHealthy
-	if teamsDenied || tokensDenied || summary.UnknownMembershipTeams > 0 || summary.UnknownGrantTeams > 0 || partialGrantVisibility || partialTeamVisibility ||
+	if (c.collectProjectTeamAccess && !ptaRes.complete) || teamsDenied || tokensDenied || summary.UnknownMembershipTeams > 0 || summary.UnknownGrantTeams > 0 || partialGrantVisibility || partialTeamVisibility ||
 		ttlRes.denied || ttlRes.unavailable ||
 		orgTok.denied || orgTok.unavailable ||
 		agentRes.denied || agentRes.unavailable || agentRes.partial ||
@@ -777,6 +813,36 @@ func (c *Collector) CollectAt(
 					).WithObservedAt(collectedAt))
 				}
 			}
+		}
+	}
+
+	// Never fabricate zeros for a project that was not read. The organization
+	// total is published only when every project was read.
+	if c.collectProjectTeamAccess {
+		accessGauge := func(scope telemetry.Scope, projectID string, levels map[string]int) {
+			for _, lvl := range ProjectTeamAccessLevels {
+				n := levels[lvl]
+				if lvl == telemetry.ValueUnknown && n == 0 {
+					continue
+				}
+				g := telemetry.NewGauge(
+					MetricProjectTeamAccessCount,
+					scope,
+					orgID,
+					float64(n),
+					telemetry.Attribute{Key: AttrAccess, Value: c.projectTeamAccessSpec.Normalize(lvl)},
+				).WithObservedAt(collectedAt)
+				if projectID != "" {
+					g = g.WithProject(projectID)
+				}
+				observations = append(observations, g)
+			}
+		}
+		if ptaRes.complete {
+			accessGauge(telemetry.ScopeOrganization, "", summary.ProjectTeamAccessByLevel)
+		}
+		for _, id := range slices.Sorted(maps.Keys(ptaRes.byProject)) {
+			accessGauge(telemetry.ScopeProject, id, ptaRes.byProject[id])
 		}
 	}
 
@@ -1432,6 +1498,116 @@ func (c *Collector) fetchRunTasks(
 		})
 	}
 	return runTasksResult{tasks: tasks, available: true}, nil
+}
+
+type projectTeamAccessAttributes struct {
+	Access string `json:"access"`
+}
+
+type projectTeamAccessResult struct {
+	// byProject holds access level counts for each project that was read in full.
+	byProject map[string]map[string]int
+	// complete is true only when every project was read.
+	complete bool
+	denied   bool
+}
+
+// inventoryProjectIDs returns the visible project IDs from the inventory
+// snapshot, without any upstream request. ok is false when no project list is
+// known.
+func (c *Collector) inventoryProjectIDs(org config.OrganizationConfig) ([]string, bool) {
+	if c.inventory == nil {
+		return nil, false
+	}
+	snap, ok := c.inventory.Snapshot(org.EffectiveName())
+	if !ok && org.Name != org.EffectiveName() {
+		snap, ok = c.inventory.Snapshot(org.Name)
+	}
+	if !ok {
+		return nil, false
+	}
+	if known, has := snap.Capabilities["projects"]; has && !known {
+		return nil, false
+	}
+	return slices.Sorted(maps.Keys(snap.Projects)), true
+}
+
+// fetchProjectTeamAccess counts team access grants by level for each project
+// in the inventory snapshot, one paginated team-projects read per project, at
+// most ProjectTeamAccessProjectLimit projects. Only the access attribute is
+// decoded: team IDs, team names and per-area permissions are never retained.
+//
+// A hidden project (404) is skipped; a 403 or any other failure stops the
+// fan-out, since the remaining projects would fail the same way.
+func (c *Collector) fetchProjectTeamAccess(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	orgID string,
+	client *transport.Client,
+) (projectTeamAccessResult, error) {
+	res := projectTeamAccessResult{byProject: make(map[string]map[string]int)}
+	ids, ok := c.inventoryProjectIDs(org)
+	if !ok {
+		return res, nil
+	}
+	complete := true
+	if len(ids) > ProjectTeamAccessProjectLimit {
+		admitter, err := telemetry.NewEntityAdmitter(ProjectTeamAccessProjectLimit)
+		if err != nil {
+			return res, err
+		}
+		admission, err := admitter.Admit(orgID, ids)
+		if err != nil {
+			return res, &transport.Error{Class: transport.ClassMalformed, Message: "invalid project identifier"}
+		}
+		ids = admission.AdmittedIDs()
+		complete = false
+	}
+
+	for _, id := range ids {
+		levels := make(map[string]int)
+		seen := make(map[string]struct{})
+		err := client.IterateJSONAPI(
+			ctx,
+			"/api/v2/team-projects",
+			func(page *transport.JSONAPIPage) error {
+				for _, item := range page.Data {
+					if _, dup := seen[item.ID]; dup {
+						continue
+					}
+					seen[item.ID] = struct{}{}
+					var attrs projectTeamAccessAttributes
+					if decErr := item.DecodeAttributes(&attrs); decErr != nil {
+						return &transport.Error{
+							Class:   transport.ClassMalformed,
+							Message: "decode team-project attributes",
+						}
+					}
+					levels[c.projectTeamAccessSpec.Normalize(attrs.Access)]++
+				}
+				return nil
+			},
+			c.listOptions(
+				transport.WithNotFoundAsHidden(),
+				transport.WithQuery(url.Values{"filter[project][id]": {id}}),
+			)...,
+		)
+		if err != nil {
+			if _, abort := classifyPostureError[struct{}](err, func(bool) struct{} { return struct{}{} }); abort != nil {
+				return projectTeamAccessResult{}, abort
+			}
+			complete = false
+			res.denied = res.denied || transport.IsDeniedOrHidden(err)
+			var te *transport.Error
+			if errors.As(err, &te) && te.StatusCode == http.StatusNotFound {
+				continue
+			}
+			break
+		}
+		res.byProject[id] = levels
+	}
+	res.complete = complete
+	return res, nil
 }
 
 func boolString(b *bool) string {

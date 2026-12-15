@@ -592,6 +592,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				CollectTokenTTLPolicies:  org.Collectors.TokenTTLPolicies,
 				CollectOrganizationToken: org.Collectors.OrganizationToken,
 				CollectAgentTokens:       org.Collectors.AgentTokens,
+				CollectProjectTeamAccess: org.Collectors.ProjectTeamAccess,
 			})
 			if accErr != nil {
 				return nil, fmt.Errorf("app: create access collector for %q: %w", orgKey, accErr)
