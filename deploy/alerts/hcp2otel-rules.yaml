@@ -108,6 +108,14 @@ groups:
       - alert: Hcp2OtelCollectorUnhealthy
         expr: |
           hcp2otel_collection_status{scope="organization",coverage=~"denied|unavailable|stale|unknown"} == 1
+          unless
+          (
+            hcp2otel_collection_status{scope="organization",coverage="unavailable"} == 1
+            and
+            (hcp2otel_collection_status{scope="organization",coverage="unavailable"} offset 6h) == 1
+            and
+            min_over_time(hcp2otel_collection_status{scope="organization",coverage="unavailable"}[6h]) == 1
+          )
         for: 5m
         labels:
           severity: warning
@@ -115,6 +123,27 @@ groups:
         annotations:
           summary: "hcp2otel collector {{ $labels.collector }} is {{ $labels.coverage }} for {{ $labels.hcp_organization_id }}"
           description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has coverage state {{ $labels.coverage }} for at least 5m. Inspect /admin or /status for budget cooldowns, permissions, or upstream errors."
+
+      # Stable capability answer: coverage="unavailable" for the whole of the last 6h and
+      # already unavailable 6h ago (for example a plan without Stacks). Not an outage, so
+      # Hcp2OtelCollectorUnhealthy excludes it and this info alert keeps it visible. A new
+      # or flapping unavailable state fails the test and still raises the warning.
+      - alert: Hcp2OtelCollectorCapabilityUnavailable
+        expr: |
+          (
+            hcp2otel_collection_status{scope="organization",coverage="unavailable"} == 1
+            and
+            (hcp2otel_collection_status{scope="organization",coverage="unavailable"} offset 6h) == 1
+            and
+            min_over_time(hcp2otel_collection_status{scope="organization",coverage="unavailable"}[6h]) == 1
+          )
+        for: 5m
+        labels:
+          severity: info
+          component: exporter
+        annotations:
+          summary: "hcp2otel collector {{ $labels.collector }} has a stable unavailable capability for {{ $labels.hcp_organization_id }}"
+          description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has reported coverage=unavailable without interruption for at least 6h, so the plan or API most likely lacks the capability. This is informational; a change to or from unavailable raises Hcp2OtelCollectorUnhealthy instead."
 
       - alert: Hcp2OtelCollectorPartialCoverage
         expr: |
