@@ -806,8 +806,6 @@ func (c *Collector) buildSnapshotLocked(
 	switch {
 	case eligibleCount > 0 && deniedCount == eligibleCount:
 		cov = snapshot.CoverageDenied
-	case len(wsIDs) > 0 && eligibleCount == 0:
-		cov = snapshot.CoverageUnavailable
 	case deniedCount > 0 || pendingBackfill > 0:
 		cov = snapshot.CoveragePartial
 	}
@@ -1165,8 +1163,6 @@ func (c *Collector) buildSuccessAgeObservations(
 
 func buildCoverageNote(cov snapshot.Coverage, eligibleCount, deniedCount, pendingBackfill int) string {
 	switch cov {
-	case snapshot.CoverageUnavailable:
-		return "health assessments disabled for all visible workspaces"
 	case snapshot.CoverageDenied:
 		return fmt.Sprintf("assessment reads denied for all %d eligible workspaces", eligibleCount)
 	case snapshot.CoveragePartial:
