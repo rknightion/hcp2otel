@@ -332,7 +332,7 @@ func (s *Scheduler) Trigger(key snapshot.PartitionKey) bool {
 	id, ok := s.byPartition[key]
 	s.mu.Unlock()
 	if !ok {
-		return s.TriggerByID(PartitionJobID(key))
+		return false
 	}
 	return s.TriggerByID(id)
 }
