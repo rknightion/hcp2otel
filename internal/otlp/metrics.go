@@ -170,7 +170,9 @@ func buildMetricSDKExporter(
 }
 
 // ExportSnapshot synchronously translates and exports an immutable snapshot
-// view using the configured per-signal export timeout.
+// view using the configured per-signal export timeout. It first waits, bounded
+// by ctx, for views already queued to finish exporting so that this newer view
+// cannot reach the backend ahead of older ones and be rejected as out of order.
 func (m *MetricsExporter) ExportSnapshot(ctx context.Context, view *snapshot.ReadView) error {
 	if view == nil {
 		return nil
@@ -180,6 +182,9 @@ func (m *MetricsExporter) ExportSnapshot(ctx context.Context, view *snapshot.Rea
 	m.mu.Unlock()
 	if closed {
 		return ErrShuttingDown
+	}
+	if err := m.queue.waitFlush(ctx); err != nil {
+		return err
 	}
 
 	rm, points, err := BuildResourceMetrics(view, m.resource, m.catalogue)
