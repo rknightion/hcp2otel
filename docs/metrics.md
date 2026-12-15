@@ -399,7 +399,7 @@ Cumulative count of upstream HTTP requests by bounded route template and status 
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `route_template` (Prometheus: `route_template`): Bounded upstream API route template (never a raw URL). Allowed values: `explorer_workspaces`, `organizations_workspaces`, `organizations_projects`, `organizations_runs`, `workspace_runs`, `run_detail`, `assessment_result`, `policy_checks`, `cost_estimate`, `agent_pools`, `agents`, `team_tokens`, `audit_trail`, `native_metrics`, `organizations`, `teams`, `plans`, `applies`, `configuration_versions`, `task_stages`, `state_versions`, `stacks`, `registry`, `notification_configurations`, `run_triggers`, `variable_sets`, `subscriptions`, `vcs`, `recoverable_items`, `workspace_transfers`, `hyok`, `organization_memberships`, `run_tasks`, `unknown`.
+  - `route_template` (Prometheus: `route_template`): Bounded upstream API route template (never a raw URL). Allowed values: `explorer_workspaces`, `organizations_workspaces`, `organizations_projects`, `organizations_runs`, `workspace_runs`, `run_detail`, `assessment_result`, `policy_checks`, `cost_estimate`, `agent_pools`, `agents`, `team_tokens`, `audit_trail`, `native_metrics`, `organizations`, `teams`, `plans`, `applies`, `configuration_versions`, `task_stages`, `state_versions`, `stacks`, `registry`, `notification_configurations`, `run_triggers`, `variable_sets`, `subscriptions`, `vcs`, `recoverable_items`, `workspace_transfers`, `hyok`, `organization_memberships`, `run_tasks`, `team_projects`, `unknown`.
   - `status_class` (Prometheus: `status_class`): Bounded HTTP response status class or transport outcome. Allowed values: `2xx`, `3xx`, `4xx`, `429`, `5xx`, `error`, `unknown`.
 
 ### `hcp2otel.export.dropped`
@@ -457,7 +457,7 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp2otel.collection.last_success` | 1 | 0 | 19 | 0 | 0 | 19 |
 | `hcp2otel.collection.status` | 1 | 0 | 114 | 0 | 0 | 114 |
 | `hcp2otel.collection.failure` | 1 | 0 | 152 | 0 | 0 | 152 |
-| `hcp2otel.request.count` | 1 | 238 | 238 | 0 | 0 | 476 |
+| `hcp2otel.request.count` | 1 | 245 | 245 | 0 | 0 | 490 |
 | `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
 | `hcp2otel.cardinality.excluded` | 1 | 0 | 4 | 0 | 0 | 4 |
-| **Total** | | | | | | **110155** |
+| **Total** | | | | | | **110169** |
