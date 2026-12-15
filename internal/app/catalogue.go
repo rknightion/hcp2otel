@@ -8,6 +8,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/access"
 	"github.com/rknightion/hcp2otel/internal/terraform/agents"
 	"github.com/rknightion/hcp2otel/internal/terraform/assessments"
+	"github.com/rknightion/hcp2otel/internal/terraform/audit"
 	"github.com/rknightion/hcp2otel/internal/terraform/cost"
 	"github.com/rknightion/hcp2otel/internal/terraform/governance"
 	"github.com/rknightion/hcp2otel/internal/terraform/nativemetrics"
@@ -44,6 +45,7 @@ func BuildCatalogue(extra ...telemetry.Instrument) (*telemetry.Catalogue, error)
 	wiredExtra = append(wiredExtra, subscription.ExtraInstruments()...)
 	wiredExtra = append(wiredExtra, vcs.ExtraInstruments()...)
 	wiredExtra = append(wiredExtra, webhooks.ExtraInstruments()...)
+	wiredExtra = append(wiredExtra, audit.ExtraInstruments()...)
 
 	base, err := telemetry.DefaultCatalogue().WithExtra(wiredExtra...)
 	if err != nil {

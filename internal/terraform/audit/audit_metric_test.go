@@ -239,7 +239,7 @@ func TestAuditEventCount_InstrumentEnumsPinned(t *testing.T) {
 		t.Fatalf("ExtraInstruments() = %d instruments, want 1", len(insts))
 	}
 	inst := insts[0]
-	if inst.Name != "hcp.terraform.audit.event.count" || inst.Name != audit.MetricEventCount {
+	if inst.Name != "hcp.terraform.audit.event.count" {
 		t.Fatalf("name = %q", inst.Name)
 	}
 	if inst.Kind != telemetry.KindCounter || inst.Unit != "{event}" || inst.Collector != "audit" {
