@@ -29,6 +29,7 @@ const (
 	MetricCollectionAge         = "hcp2otel.collection.age"
 	MetricCollectionLastSuccess = "hcp2otel.collection.last_success"
 	MetricCollectionStatus      = "hcp2otel.collection.status"
+	MetricCollectionFailure     = "hcp2otel.collection.failure"
 	MetricRequestCount          = "hcp2otel.request.count"
 	MetricExportDropped         = "hcp2otel.export.dropped"
 	MetricCardinalityExcluded   = "hcp2otel.cardinality.excluded"
@@ -155,6 +156,10 @@ var (
 		"webhooks",
 		ValueUnknown,
 	}
+
+	// FailureClasses are the scheduler's job error classes, with "none" for a job
+	// whose last run succeeded or has not yet reported.
+	FailureClasses = []string{"none", "transient", "rate_limited", "denied", "canceled", "permanent", "unavailable", ValueUnknown}
 
 	CoverageStates = []string{"healthy", "partial", "stale", "denied", "unavailable", ValueUnknown}
 
@@ -1021,6 +1026,33 @@ func defaultInstruments() []Instrument {
 					Description:   "Collector visibility and freshness state.",
 					Kind:          DimensionEnum,
 					AllowedValues: CoverageStates,
+					Required:      true,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricCollectionFailure,
+			Description:   "Scheduler failure class of the last collector run (1 for the active class, 0 otherwise); unavailable marks a stable capability answer such as a feature the plan does not offer.",
+			Kind:          KindGauge,
+			Unit:          "{collector}",
+			AllowedScopes: orgOnly,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrCollector,
+					Description:   "Collector stream name.",
+					Kind:          DimensionEnum,
+					AllowedValues: CollectorNames,
+					Required:      true,
+				},
+				{
+					Key:           AttrFailureClass,
+					Description:   "Scheduler failure class of the collector's last run.",
+					Kind:          DimensionEnum,
+					AllowedValues: FailureClasses,
 					Required:      true,
 				},
 			},

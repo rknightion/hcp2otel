@@ -621,7 +621,8 @@ tests:
   #    agents: unavailable coverage but a transient failure class -> still pages.
   #    inventory: the exporter restarted at 20m (instance label changed) while
   #      unavailable -> info only, because joins ignore instance and other labels.
-  #    state: stale coverage is never excused by an unavailable failure class.
+  #    state: stale coverage is never excused by an unavailable failure class (it pages
+  #      and also shows on the info alert).
   #    tokens: denied coverage still pages.
   - interval: 1m
     input_series:
@@ -715,3 +716,13 @@ tests:
             exp_annotations:
               summary: "hcp2otel collector stacks reports a capability that is unavailable for org-synth-03"
               description: "Collector stacks for organization org-synth-03 has a scheduler failure class of unavailable: the plan or API does not offer the capability. This is a stable answer, not an outage, so it does not page; a different failure class or coverage raises Hcp2OtelCollectorUnhealthy."
+          - exp_labels:
+              severity: info
+              component: exporter
+              scope: organization
+              hcp_organization_id: org-synth-03
+              collector: state
+              failure_class: unavailable
+            exp_annotations:
+              summary: "hcp2otel collector state reports a capability that is unavailable for org-synth-03"
+              description: "Collector state for organization org-synth-03 has a scheduler failure class of unavailable: the plan or API does not offer the capability. This is a stable answer, not an outage, so it does not page; a different failure class or coverage raises Hcp2OtelCollectorUnhealthy."

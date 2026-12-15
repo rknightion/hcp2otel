@@ -69,6 +69,7 @@ type Scheduler struct {
 	clock                  Clock
 	randFn                 RandFunc
 	classifyError          ErrorClassifier
+	onJobResult            func(snapshot.PartitionKey, ErrorKind)
 	budget                 *Budget
 
 	mu                  sync.Mutex
@@ -152,6 +153,7 @@ func New(cfg Config) (*Scheduler, error) {
 		clock:                  clk,
 		randFn:                 randFn,
 		classifyError:          cfg.ClassifyError,
+		onJobResult:            cfg.OnJobResult,
 		budget:                 cfg.Budget,
 		jobs:                   make(map[string]*jobEntry),
 		byPartition:            make(map[snapshot.PartitionKey]string),
@@ -864,7 +866,13 @@ func (s *Scheduler) finishItem(item dispatchItem, completedAt time.Time, duratio
 			entry.nextTrigger = TriggerScheduled
 		}
 	}
+	resultClass := entry.lastErrorClass
 	s.mu.Unlock()
+
+	// A canceled run is a shutdown artefact, not a collector result.
+	if s.onJobResult != nil && resultClass != ErrorCanceled {
+		s.onJobResult(entry.job.Partition, resultClass)
+	}
 
 	s.signalWakeup()
 }

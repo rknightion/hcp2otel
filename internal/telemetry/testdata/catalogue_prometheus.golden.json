@@ -711,6 +711,39 @@
     ]
   },
   {
+    "otlp_name": "hcp2otel.collection.failure",
+    "family_name": "hcp2otel_collection_failure",
+    "type": "gauge",
+    "series_names": [
+      "hcp2otel_collection_failure"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "collector": "collector",
+      "failure_class": "failure_class",
+      "hcp.organization.id": "hcp_organization_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "collector",
+        "Value": "inventory"
+      },
+      {
+        "Key": "failure_class",
+        "Value": "none"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ]
+  },
+  {
     "otlp_name": "hcp2otel.request.count",
     "family_name": "hcp2otel_request_count_total",
     "type": "counter",

@@ -3,6 +3,7 @@ package snapshot
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -99,11 +100,17 @@ type Store struct {
 	hasStatusMetric    bool
 	statusCoverageVals []string
 
+	hasFailureMetric bool
+	failureClassVals []string
+
 	mu         sync.RWMutex
 	generation uint64
 	partitions map[PartitionKey]*partitionRecord
-	counters   map[string]*counterRecord
-	histograms map[string]*histogramRecord
+	// failureClass holds the scheduler's last job result class per partition. It is
+	// in-memory only and absent (none) until a job has reported after a restart.
+	failureClass map[PartitionKey]string
+	counters     map[string]*counterRecord
+	histograms   map[string]*histogramRecord
 }
 
 // NewStore creates a new Store with the given options.
@@ -152,7 +159,20 @@ func NewStore(opts ...Option) (*Store, error) {
 		}
 	}
 
+	var failureClassVals []string
+	failureInst, hasFailure := cfg.catalogue.Lookup(telemetry.MetricCollectionFailure)
+	if hasFailure {
+		for _, d := range failureInst.Dimensions {
+			if d.Key == telemetry.AttrFailureClass {
+				failureClassVals = slices.Clone(d.AllowedValues)
+			}
+		}
+	}
+
 	return &Store{
+		hasFailureMetric:   hasFailure,
+		failureClassVals:   failureClassVals,
+		failureClass:       make(map[PartitionKey]string),
 		catalogue:          cfg.catalogue,
 		clock:              cfg.clock,
 		staleMultiplier:    cfg.staleMultiplier,
@@ -285,8 +305,47 @@ func (s *Store) RemovePartition(key PartitionKey) bool {
 		return false
 	}
 	delete(s.partitions, key)
+	delete(s.failureClass, key)
 	s.generation++
 	return true
+}
+
+// RecordFailureClass records the scheduler's failure class for the partition's
+// last job run (a scheduler.ErrorKind string; empty means the run succeeded).
+// It feeds the hcp2otel.collection.failure gauge and is not persisted.
+func (s *Store) RecordFailureClass(key PartitionKey, class string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if class == "" || class == failureClassNone {
+		delete(s.failureClass, key)
+		return
+	}
+	s.failureClass[key] = class
+}
+
+const failureClassNone = "none"
+
+// failureClassSeverity ranks scheduler failure classes so a collector rollup
+// reports the class that most needs attention: unavailable (a stable capability
+// answer) ranks lowest of the failures, so it never hides a transient or denied
+// partition of the same collector.
+func failureClassSeverity(class string) int {
+	switch class {
+	case "unavailable":
+		return 1
+	case "canceled":
+		return 2
+	case "rate_limited":
+		return 3
+	case "transient", telemetry.ValueUnknown:
+		return 4
+	case "permanent":
+		return 5
+	case "denied":
+		return 6
+	default:
+		return 0
+	}
 }
 
 // RemoveCounters deletes all cumulative counter series matching organizationID
@@ -798,6 +857,7 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 	for _, p := range s.partitions {
 		partitions = append(partitions, p)
 	}
+	failureClasses := maps.Clone(s.failureClass)
 	counters := make([]CounterPoint, 0, len(s.counters))
 	for _, rec := range s.counters {
 		obs := rec.obs.Clone()
@@ -839,6 +899,7 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 	}
 	type collectorRollup struct {
 		coverage       Coverage
+		failureClass   string
 		allHaveSuccess bool
 		oldestSuccess  time.Time
 	}
@@ -867,9 +928,11 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 				orgID:     p.key.OrganizationID,
 				collector: s.normalizeCollector(p.key.Collector),
 			}
+			fc := failureClasses[p.key]
 			r, exists := rollups[rk]
 			if !exists {
 				r = &collectorRollup{
+					failureClass:   fc,
 					coverage:       st.Coverage,
 					allHaveSuccess: st.HasSuccess,
 					oldestSuccess:  st.LastSuccessAt,
@@ -878,6 +941,9 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 			} else {
 				if coverageSeverity(st.Coverage) > coverageSeverity(r.coverage) {
 					r.coverage = st.Coverage
+				}
+				if failureClassSeverity(fc) > failureClassSeverity(r.failureClass) {
+					r.failureClass = fc
 				}
 				if !st.HasSuccess {
 					r.allHaveSuccess = false
@@ -901,7 +967,7 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 		return cmp.Compare(a.collector, b.collector)
 	})
 
-	freshnessObs := make([]telemetry.Observation, 0, len(rollupKeys)*(len(s.statusCoverageVals)+2))
+	freshnessObs := make([]telemetry.Observation, 0, len(rollupKeys)*(len(s.statusCoverageVals)+len(s.failureClassVals)+2))
 	for _, rk := range rollupKeys {
 		r := rollups[rk]
 		collectorAttr := telemetry.Attribute{Key: telemetry.AttrCollector, Value: rk.collector}
@@ -959,6 +1025,32 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 						val,
 						collectorAttr,
 						telemetry.Attribute{Key: telemetry.AttrCoverage, Value: state},
+					).WithObservedAt(now),
+				)
+			}
+		}
+
+		if s.hasFailureMetric {
+			active := r.failureClass
+			if active == "" {
+				active = failureClassNone
+			}
+			if !slices.Contains(s.failureClassVals, active) {
+				active = telemetry.ValueUnknown
+			}
+			for _, class := range s.failureClassVals {
+				val := 0.0
+				if class == active {
+					val = 1.0
+				}
+				freshnessObs = append(freshnessObs,
+					telemetry.NewGauge(
+						telemetry.MetricCollectionFailure,
+						telemetry.ScopeOrganization,
+						rk.orgID,
+						val,
+						collectorAttr,
+						telemetry.Attribute{Key: telemetry.AttrFailureClass, Value: class},
 					).WithObservedAt(now),
 				)
 			}
