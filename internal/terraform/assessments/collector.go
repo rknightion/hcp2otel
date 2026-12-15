@@ -228,10 +228,14 @@ func (c *Collector) CollectAt(
 	inv, ok := c.lookupInventory(org)
 	if !ok {
 		err := fmt.Errorf("assessments: inventory snapshot unavailable for %q", effectiveName)
-		fallbackKey := c.failurePartitionKey(effectiveName, host, org)
-		c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		// Until the immutable organisation ID is known there is nothing safe
+		// to label the failure with; the scheduler still retries the job.
+		if fallbackKey, known := c.failurePartitionKey(effectiveName, host, org); known {
+			c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		}
 		return OrgAssessments{}, scheduler.AsTransient(err)
 	}
+	inv = applyOrganizationEnforcement(inv)
 
 	orgID := inv.OrganizationID
 	if orgID == "" {
@@ -1224,17 +1228,31 @@ func (c *Collector) recordFailure(
 	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
 }
 
-func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) snapshot.PartitionKey {
+// orgIDResolver is implemented by the inventory collector, which learns the
+// immutable organisation ID before its first snapshot is published.
+type orgIDResolver interface {
+	ResolvedOrganizationID(orgName string) string
+}
+
+// failurePartitionKey returns the partition to record a failure under. The
+// configured organisation name is never an ID: known is false until the
+// immutable ID is configured or has been resolved.
+func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) (key snapshot.PartitionKey, known bool) {
 	orgID := org.ID
 	if orgID == "" {
 		c.mu.RLock()
-		if st := c.orgState[effectiveName]; st != nil && st.resolvedOrgID != "" {
+		if st := c.orgState[effectiveName]; st != nil {
 			orgID = st.resolvedOrgID
 		}
 		c.mu.RUnlock()
 	}
 	if orgID == "" {
-		orgID = effectiveName
+		if r, ok := c.inventory.(orgIDResolver); ok {
+			orgID = r.ResolvedOrganizationID(effectiveName)
+		}
+	}
+	if orgID == "" {
+		return snapshot.PartitionKey{}, false
 	}
 	return snapshot.PartitionKey{
 		Product:        productName,
@@ -1242,7 +1260,31 @@ func (c *Collector) failurePartitionKey(effectiveName, host string, org config.O
 		OrganizationID: orgID,
 		Collector:      collectorName,
 		Scope:          telemetry.ScopeOrganization,
+	}, true
+}
+
+// applyOrganizationEnforcement makes the workspace records carry the
+// effective assessment eligibility. When the organisation enforces health
+// assessments, HCP Terraform assesses every compatible workspace "regardless
+// of the value of the workspace setting assessments-enabled"
+// (https://developer.hashicorp.com/terraform/cloud-docs/api-docs/organizations),
+// so the per-workspace flag is not authoritative. Local-execution workspaces
+// are not compatible (assessments need remote or agent execution) and keep
+// their own flag. inv is returned unchanged when the organisation does not
+// enforce.
+func applyOrganizationEnforcement(inv inventory.OrgInventory) inventory.OrgInventory {
+	if !inv.Capabilities["assessments-enforced"] {
+		return inv
 	}
+	workspaces := make(map[string]inventory.WorkspaceRecord, len(inv.Workspaces))
+	for id, ws := range inv.Workspaces {
+		if ws.ExecutionMode != "local" {
+			ws.AssessmentsEnabled = true
+		}
+		workspaces[id] = ws
+	}
+	inv.Workspaces = workspaces
+	return inv
 }
 
 func sortedWorkspaceIDs(m map[string]inventory.WorkspaceRecord) []string {

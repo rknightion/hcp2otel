@@ -137,6 +137,23 @@ func (c *Collector) Snapshot(orgName string) (OrgInventory, bool) {
 	return OrgInventory{}, false
 }
 
+// ResolvedOrganizationID returns the immutable organisation ID learned from the
+// upstream organisation metadata, matched by effective name or configured name.
+// It returns "" until the first successful metadata fetch.
+func (c *Collector) ResolvedOrganizationID(orgName string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if st := c.orgState[orgName]; st != nil {
+		return st.resolvedOrgID
+	}
+	if effective, ok := c.aliases[orgName]; ok {
+		if st := c.orgState[effective]; st != nil {
+			return st.resolvedOrgID
+		}
+	}
+	return ""
+}
+
 // Collect performs a complete inventory scan for org using the collector's
 // configured clock and interval.
 func (c *Collector) Collect(ctx context.Context, org config.OrganizationConfig, client *transport.Client, opts ...CollectOption) (OrgInventory, error) {
@@ -193,6 +210,15 @@ func (c *Collector) CollectAt(
 		c.recordFailure(ctx, fallbackKey, interval, collectedAt, co, err)
 		return OrgInventory{}, err
 	}
+
+	// Publish the immutable ID as soon as it is known so request counters for
+	// the remaining inventory requests (and other collectors) can use it.
+	c.mu.Lock()
+	c.ensureOrgStateLocked(effectiveName).resolvedOrgID = orgID
+	if org.Name != effectiveName {
+		c.aliases[org.Name] = effectiveName
+	}
+	c.mu.Unlock()
 
 	partKey := snapshot.PartitionKey{
 		Product:        productName,

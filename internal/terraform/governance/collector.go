@@ -570,6 +570,9 @@ func (c *Collector) fetchWorkspaceGovernance(
 
 	opts := c.listOptions(transport.WithNotFoundAsHidden())
 	out := make(map[string]WorkspaceGovernance)
+	// An organisation that enforces health assessments assesses every
+	// compatible (non-local) workspace regardless of the workspace flag.
+	enforced := hasInv && inv.Capabilities["assessments-enforced"]
 
 	err = c.safeIterate(
 		ctx,
@@ -593,12 +596,18 @@ func (c *Collector) fetchWorkspaceGovernance(
 					}
 				}
 
+				execMode := c.execModeSpec.Normalize(attrs.ExecutionMode)
+				assessmentsSetting := boolSettingString(attrs.AssessmentsEnabled)
+				if enforced && execMode != "local" {
+					assessmentsSetting = "enabled"
+				}
+
 				out[item.ID] = WorkspaceGovernance{
 					ID:                 item.ID,
 					ProjectID:          projectID,
-					ExecutionMode:      c.execModeSpec.Normalize(attrs.ExecutionMode),
+					ExecutionMode:      execMode,
 					AutoApply:          boolSettingString(attrs.AutoApply),
-					AssessmentsSetting: boolSettingString(attrs.AssessmentsEnabled),
+					AssessmentsSetting: assessmentsSetting,
 					RetentionMode:      classifyRetentionMode(item, attrs.ParentDataRetentionPolicyInfo),
 					VCSState:           classifyVCSState(attrs.VCSRepo, attrs.VCSRepoIdentifier),
 				}
