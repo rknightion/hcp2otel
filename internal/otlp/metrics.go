@@ -383,10 +383,16 @@ func BuildResourceMetrics(
 	histogramGroups := make(map[string][]metricdata.HistogramDataPoint[float64])
 	pointCount := 0
 
+	// Gauges carry the export (view generation) time, not the collection time:
+	// each export re-sends the latest snapshot value, and a Prometheus-compatible
+	// backend would otherwise hold one sample per collection and go empty between
+	// collections for slow collectors. Staleness is reported by
+	// hcp2otel_collection_age_seconds. This applies to every family, including
+	// native HCP metrics, whose upstream sample time stays in the snapshot only.
 	for _, g := range view.Gauges {
-		t := g.ObservedAt
+		t := view.GeneratedAt.UTC()
 		if t.IsZero() {
-			t = view.GeneratedAt
+			t = g.ObservedAt
 		}
 		gaugeGroups[g.Instrument] = append(gaugeGroups[g.Instrument], metricdata.DataPoint[float64]{
 			Attributes: toOTELAttributes(g.AllAttributes()),
