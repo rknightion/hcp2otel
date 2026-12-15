@@ -222,7 +222,7 @@ func TestFixtureAssessmentClassificationAndRollups(t *testing.T) {
 	// Verify exact per-workspace classifications in example-org:
 	// ws-ex-01: drifted=true, succeeded=true -> drifted
 	// ws-ex-02: drifted=false, succeeded=true, all-checks-succeeded=true -> clean
-	// ws-ex-03: assessments-enabled=false -> disabled (telemetry: unknown, NEVER clean despite Explorer drifted:0)
+	// ws-ex-03: assessments-enabled=false -> disabled (telemetry: disabled, NEVER clean despite Explorer drifted:0)
 	// ws-ex-04: succeeded=false, all-checks-succeeded=false -> failed_checks
 	// ws-ex-05: assessments-enabled=true, 404 current-assessment-result -> never_assessed (NEVER clean despite Explorer drifted:0)
 	wantResults := map[string]assessments.Result{
@@ -257,7 +257,7 @@ func TestFixtureAssessmentClassificationAndRollups(t *testing.T) {
 		{"drifted", 1},
 		{"failed_checks", 1},
 		{"never_assessed", 1},
-		{"unknown", 1},
+		{"disabled", 1},
 	} {
 		got, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeOrganization, "", "", tc.result)
 		if !ok || got != tc.want {
@@ -267,7 +267,7 @@ func TestFixtureAssessmentClassificationAndRollups(t *testing.T) {
 
 	// Verify project-scoped rollups:
 	// prj-platform-01: ws-ex-01 (drifted), ws-ex-04 (failed_checks), ws-ex-05 (never_assessed)
-	// prj-app-02: ws-ex-02 (clean), ws-ex-03 (unknown/disabled)
+	// prj-app-02: ws-ex-02 (clean), ws-ex-03 (disabled)
 	if v, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", "drifted"); !ok || v != 1 {
 		t.Fatalf("prj-platform-01 drifted = (%v, %v), want 1", v, ok)
 	}
@@ -280,8 +280,12 @@ func TestFixtureAssessmentClassificationAndRollups(t *testing.T) {
 	if v, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", "clean"); !ok || v != 1 {
 		t.Fatalf("prj-app-02 clean = (%v, %v), want 1", v, ok)
 	}
-	if v, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", "unknown"); !ok || v != 1 {
-		t.Fatalf("prj-app-02 unknown = (%v, %v), want 1", v, ok)
+	if v, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", "disabled"); !ok || v != 1 {
+		t.Fatalf("prj-app-02 disabled = (%v, %v), want 1", v, ok)
+	}
+
+	if _, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeOrganization, "", "", "unknown"); ok {
+		t.Fatal("a disabled workspace must not be counted as unknown")
 	}
 
 	// Verify ws-ex-03 (disabled) and ws-ex-05 (never_assessed) NEVER appear as clean at workspace scope.

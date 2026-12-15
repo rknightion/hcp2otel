@@ -75,10 +75,12 @@ const (
 
 // TelemetryValue maps r onto a bounded telemetry.AssessmentResults value so
 // every emitted MetricAssessmentCount observation passes catalogue validation.
-// Disabled, denied, and pending states map to "unknown" and never "clean".
+// Disabled workspaces keep their own "disabled" value so they stay apart from
+// genuinely unknown state. Denied and pending states map to "unknown" and
+// never "clean".
 func (r Result) TelemetryValue() string {
 	switch r {
-	case ResultClean, ResultDrifted, ResultFailedChecks, ResultStale, ResultNeverAssessed:
+	case ResultClean, ResultDrifted, ResultFailedChecks, ResultStale, ResultNeverAssessed, ResultDisabled:
 		return string(r)
 	default:
 		return telemetry.ValueUnknown
