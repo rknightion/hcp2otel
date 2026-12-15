@@ -85,8 +85,14 @@ func (r *lazyAuditRunner) Job() scheduler.Job {
 	if interval <= 0 {
 		interval = config.DefaultAuditInterval
 	}
+	// Key the job by the immutable ID when one is configured; the name is the
+	// fallback only while the ID is still unknown.
+	keyOrg := r.org.ID
+	if keyOrg == "" {
+		keyOrg = r.org.EffectiveName()
+	}
 	return scheduler.Job{
-		ID:           fmt.Sprintf("%s/%s/%s/%s/%s", audit.ProductName, host, r.org.EffectiveName(), audit.CollectorName, telemetry.ScopeOrganization),
+		ID:           fmt.Sprintf("%s/%s/%s/%s/%s", audit.ProductName, host, keyOrg, audit.CollectorName, telemetry.ScopeOrganization),
 		Organization: r.org.EffectiveName(),
 		Principal:    r.org.EffectivePrincipal(),
 		Class:        scheduler.ClassEvent,

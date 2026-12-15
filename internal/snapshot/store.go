@@ -613,8 +613,13 @@ func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[s
 		fallbackStart = s.startedAt
 	}
 
+	dropped := 0
 	nextCounters := make(map[string]*counterRecord, len(state.Counters))
 	for i, cp := range state.Counters {
+		if _, drop := excludeOrgIDs[cp.Observation.OrganizationID]; drop {
+			dropped++
+			continue
+		}
 		fallbackUpdated := cp.UpdatedAt.UTC()
 		if cp.UpdatedAt.IsZero() {
 			fallbackUpdated = now
@@ -643,6 +648,10 @@ func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[s
 
 	nextHistograms := make(map[string]*histogramRecord, len(state.Histograms))
 	for i, hp := range state.Histograms {
+		if _, drop := excludeOrgIDs[hp.Observation.OrganizationID]; drop {
+			dropped++
+			continue
+		}
 		fallbackUpdated := hp.UpdatedAt.UTC()
 		if hp.UpdatedAt.IsZero() {
 			fallbackUpdated = now
@@ -679,7 +688,7 @@ func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[s
 	s.counters = nextCounters
 	s.histograms = nextHistograms
 	s.generation++
-	return 0, nil
+	return dropped, nil
 }
 
 func (s *Store) prepareCounterObservation(raw telemetry.Observation, fallbackTime time.Time) (telemetry.Observation, string, error) {

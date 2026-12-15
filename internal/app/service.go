@@ -190,7 +190,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		return nil, fmt.Errorf("app: create snapshot store: %w", err)
 	}
 
-	if err := restoreSnapshotState(checkpoints, snapStore); err != nil {
+	if err := restoreSnapshotState(checkpoints, snapStore, staleOrganizationLabels(normCfg.Terraform.Organizations), so.logger); err != nil {
 		return nil, fmt.Errorf("app: restore persisted snapshot state: %w", err)
 	}
 
@@ -1336,7 +1336,24 @@ func (s *Service) Status() ServiceStatus {
 	}
 }
 
-func restoreSnapshotState(checkpoints *checkpoint.Store, snapStore *snapshot.Store) error {
+// staleOrganizationLabels returns the configured organisation names and
+// aliases that older builds published as hcp_organization_id. Any configured
+// immutable ID is removed from the set, so a deployment whose ID equals its
+// name keeps its counters.
+func staleOrganizationLabels(orgs []config.OrganizationConfig) map[string]struct{} {
+	stale := make(map[string]struct{}, 2*len(orgs))
+	for _, org := range orgs {
+		stale[org.Name] = struct{}{}
+		stale[org.EffectiveName()] = struct{}{}
+	}
+	for _, org := range orgs {
+		delete(stale, org.ID)
+	}
+	delete(stale, "")
+	return stale
+}
+
+func restoreSnapshotState(checkpoints *checkpoint.Store, snapStore *snapshot.Store, stale map[string]struct{}, logger *slog.Logger) error {
 	entities, err := checkpoints.ActiveEntities(snapshotStateStreamKey)
 	if err != nil {
 		return err
@@ -1352,8 +1369,12 @@ func restoreSnapshotState(checkpoints *checkpoint.Store, snapStore *snapshot.Sto
 		if err := json.Unmarshal(ent.Metadata, &state); err != nil {
 			return fmt.Errorf("decode persisted cumulative state: %w", err)
 		}
-		if err := snapStore.RestoreState(state); err != nil {
+		dropped, err := snapStore.RestoreStateExcluding(state, stale)
+		if err != nil {
 			return fmt.Errorf("apply persisted cumulative state: %w", err)
+		}
+		if dropped > 0 && logger != nil {
+			logger.Warn("dropped persisted series labelled with an organisation name instead of its ID", "series", dropped)
 		}
 		return nil
 	}
