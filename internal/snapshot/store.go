@@ -587,6 +587,7 @@ func (s *Store) ExportState() CumulativeState {
 	})
 
 	return CumulativeState{
+		Version:        StateVersion,
 		StoreStartedAt: s.startedAt,
 		Counters:       counters,
 		Histograms:     histograms,
@@ -603,9 +604,11 @@ func (s *Store) RestoreState(state CumulativeState) error {
 
 // RestoreStateExcluding is RestoreState that first discards every persisted
 // counter and histogram whose organisation ID is in excludeOrgIDs, and returns
-// how many series it discarded. Builds before the organisation name was kept
-// out of hcp_organization_id persisted name-labelled series; callers pass the
-// configured organisation names so those stale series are not re-exported.
+// how many series it discarded. This is a one-off migration: builds before the
+// organisation name was kept out of hcp_organization_id persisted
+// name-labelled series, so only state older than StateVersion is filtered.
+// State written by this build is restored whole, because an id can legitimately
+// equal the organisation name.
 func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[string]struct{}) (int, error) {
 	now := s.now()
 	fallbackStart := state.StoreStartedAt.UTC()
@@ -614,6 +617,9 @@ func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[s
 	}
 
 	dropped := 0
+	if state.Version >= StateVersion {
+		excludeOrgIDs = nil
+	}
 	nextCounters := make(map[string]*counterRecord, len(state.Counters))
 	for i, cp := range state.Counters {
 		if _, drop := excludeOrgIDs[cp.Observation.OrganizationID]; drop {

@@ -190,7 +190,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		return nil, fmt.Errorf("app: create snapshot store: %w", err)
 	}
 
-	if err := restoreSnapshotState(checkpoints, snapStore, staleOrganizationLabels(normCfg.Terraform.Organizations), so.logger); err != nil {
+	if err := restoreSnapshotState(checkpoints, snapStore, normCfg.Terraform.Organizations, so.logger); err != nil {
 		return nil, fmt.Errorf("app: restore persisted snapshot state: %w", err)
 	}
 
@@ -1353,7 +1353,7 @@ func staleOrganizationLabels(orgs []config.OrganizationConfig) map[string]struct
 	return stale
 }
 
-func restoreSnapshotState(checkpoints *checkpoint.Store, snapStore *snapshot.Store, stale map[string]struct{}, logger *slog.Logger) error {
+func restoreSnapshotState(checkpoints *checkpoint.Store, snapStore *snapshot.Store, orgs []config.OrganizationConfig, logger *slog.Logger) error {
 	entities, err := checkpoints.ActiveEntities(snapshotStateStreamKey)
 	if err != nil {
 		return err
@@ -1369,7 +1369,7 @@ func restoreSnapshotState(checkpoints *checkpoint.Store, snapStore *snapshot.Sto
 		if err := json.Unmarshal(ent.Metadata, &state); err != nil {
 			return fmt.Errorf("decode persisted cumulative state: %w", err)
 		}
-		dropped, err := snapStore.RestoreStateExcluding(state, stale)
+		dropped, err := snapStore.RestoreStateExcluding(state, staleOrganizationLabels(orgs))
 		if err != nil {
 			return fmt.Errorf("apply persisted cumulative state: %w", err)
 		}

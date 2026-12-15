@@ -99,3 +99,5 @@ Both `Dockerfile` (`STOPSIGNAL SIGTERM`) and `hcp2otel.service` (`KillSignal=SIG
 2. Pending OTLP batches flush within the shutdown deadline.
 3. Cumulative snapshot counters and watermarks persist to `checkpoint.db` before releasing the file lock and exiting `0`.
 4. On restart against the same `/var/lib/hcp2otel` directory, `hcp2otel` restores its watermarks and cumulative counters so neither Prometheus scrapes nor OTLP exports double-count prior completions.
+
+On the first start after upgrading from a build that labelled series with the organisation name, `hcp2otel` drops those name-labelled persisted counters once and then writes state in the new format.
