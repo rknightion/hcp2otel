@@ -89,6 +89,9 @@ Use `service.name=hcp2otel`, build version in `service.version` and a unique `se
 | --- | --- | --- |
 | hcp.terraform.workspace.count | gauge, {workspace} | execution mode, lock state |
 | hcp.terraform.resource.count | gauge, {resource} | scope |
+| hcp.terraform.workspace.run_failures, policy_check_failures, plan.duration.average, apply.duration.average, kpi.runs | gauge, {run}, {check} or s | none, workspace scope only |
+| hcp.terraform.workspace.idle.count | gauge, {workspace} | idle band |
+| hcp.terraform.workspace.setting.count | gauge, {workspace} | setting, enabled |
 | hcp.terraform.run.active | gauge, {run} | phase |
 | hcp.terraform.run.completed | counter, {run} | outcome, operation |
 | hcp.terraform.run.duration | histogram, s | phase, outcome |

@@ -103,6 +103,292 @@
     }
   },
   {
+    "name": "hcp.terraform.workspace.run_failures",
+    "kind": "gauge",
+    "unit": "{run}",
+    "allowed_scopes": [
+      "workspace"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (workspace read permission; admitted workspaces only).",
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.workspace.policy_check_failures",
+    "kind": "gauge",
+    "unit": "{check}",
+    "allowed_scopes": [
+      "workspace"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (workspace read permission; admitted workspaces only).",
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.workspace.plan.duration.average",
+    "kind": "gauge",
+    "unit": "s",
+    "allowed_scopes": [
+      "workspace"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (workspace read permission; admitted workspaces only).",
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.workspace.apply.duration.average",
+    "kind": "gauge",
+    "unit": "s",
+    "allowed_scopes": [
+      "workspace"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (workspace read permission; admitted workspaces only).",
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.workspace.kpi.runs",
+    "kind": "gauge",
+    "unit": "{run}",
+    "allowed_scopes": [
+      "workspace"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (workspace read permission; admitted workspaces only).",
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.workspace.idle.count",
+    "kind": "gauge",
+    "unit": "{workspace}",
+    "allowed_scopes": [
+      "organization",
+      "project"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (workspace read permission).",
+    "dimensions": [
+      {
+        "key": "idle_band",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "0-7d",
+          "7-30d",
+          "30-90d",
+          "90d+",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "project",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "idle_band",
+          "Value": "0-7d"
+        },
+        {
+          "Key": "scope",
+          "Value": "project"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.workspace.setting.count",
+    "kind": "gauge",
+    "unit": "{workspace}",
+    "allowed_scopes": [
+      "organization",
+      "project"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (workspace read permission).",
+    "dimensions": [
+      {
+        "key": "setting",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "queue_all_runs",
+          "speculative_enabled",
+          "global_remote_state",
+          "project_remote_state",
+          "allow_destroy_plan",
+          "file_triggers_enabled",
+          "auto_apply_run_trigger",
+          "auto_destroy_scheduled",
+          "unknown"
+        ]
+      },
+      {
+        "key": "enabled",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "true",
+          "false",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "project",
+      "attributes": [
+        {
+          "Key": "enabled",
+          "Value": "true"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "project"
+        },
+        {
+          "Key": "setting",
+          "Value": "queue_all_runs"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
     "name": "hcp.terraform.run.active",
     "kind": "gauge",
     "unit": "{run}",

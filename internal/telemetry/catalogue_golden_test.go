@@ -123,6 +123,13 @@ func TestCatalogueGoldenOTLPAndPrometheus(t *testing.T) {
 	requiredNames := []string{
 		telemetry.MetricWorkspaceCount,
 		telemetry.MetricResourceCount,
+		telemetry.MetricWorkspaceRunFailures,
+		telemetry.MetricWorkspacePolicyFails,
+		telemetry.MetricWorkspacePlanAverage,
+		telemetry.MetricWorkspaceApplyAverage,
+		telemetry.MetricWorkspaceKPIRuns,
+		telemetry.MetricWorkspaceIdleCount,
+		telemetry.MetricWorkspaceSettingCount,
 		telemetry.MetricRunActive,
 		telemetry.MetricRunCompleted,
 		telemetry.MetricRunDuration,
