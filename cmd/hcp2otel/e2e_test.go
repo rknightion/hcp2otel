@@ -447,7 +447,7 @@ scheduler:
   requests_per_second: 50
   organization_runs_per_minute: 120
   workers: 4
-  inventory_interval: 200ms
+  inventory_interval: 2s
   runs_interval: 200ms
   runs_initial_lookback: 87600h
   assessments_interval: 500ms
@@ -529,19 +529,34 @@ admin:
 	reqsABefore := fixA.Accounting().Total()
 	outageB.Store(true)
 
-	e2eWait(t, 10*time.Second, "org B degrades while org A continues polling", func() bool {
-		st, raw, err := e2eHTTPGet(adminBase + "/readyz")
+	// Wait for the outage itself, not global readiness: org B's inventory
+	// partition must report a failed attempt while its last success is still
+	// inside the stale window (3 x inventory_interval), and org A must keep
+	// polling. Only then is "retained during the outage" observable.
+	e2eWait(t, 10*time.Second, "org B inventory failing inside its stale window while org A continues polling", func() bool {
+		st, raw, err := e2eHTTPGet(adminBase + "/status")
 		if err != nil || st != http.StatusOK {
 			return false
 		}
-		var body struct {
-			Ready    bool `json:"ready"`
-			Degraded bool `json:"degraded"`
+		var status struct {
+			Partitions []struct {
+				OrganizationID string `json:"organization_id"`
+				Collector      string `json:"collector"`
+				Expired        bool   `json:"expired"`
+				HasSuccess     bool   `json:"has_success"`
+				FailureClass   string `json:"failure_class"`
+			} `json:"partitions"`
 		}
-		if json.Unmarshal(raw, &body) != nil {
+		if json.Unmarshal(raw, &status) != nil {
 			return false
 		}
-		return body.Ready && body.Degraded && fixA.Accounting().Total() > reqsABefore
+		for _, p := range status.Partitions {
+			if p.OrganizationID == "org-sandbox-02" && p.Collector == "inventory" {
+				return p.HasSuccess && !p.Expired && p.FailureClass != "" && p.FailureClass != "none" &&
+					fixA.Accounting().Total() > reqsABefore
+			}
+		}
+		return false
 	})
 
 	// Scrape during outage must succeed and retain org B's last known workspace count.

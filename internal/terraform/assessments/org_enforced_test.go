@@ -24,6 +24,9 @@ import (
 // current-assessment-result route returns the scripted result.
 type enforcedServer struct {
 	enforced bool
+	// failProjects answers the projects route with 503, so an inventory scan
+	// resolves the organisation ID and then fails before publishing a snapshot.
+	failProjects bool
 
 	mu   sync.Mutex
 	hits map[string]int
@@ -69,6 +72,11 @@ func (s *enforcedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"data":{"id":"example-org","type":"organizations","attributes":{"external-id":"org-example-01","assessments-enforced":%t}}}`, s.enforced)
 		return
 	case "/api/v2/organizations/example-org/projects":
+		if s.failProjects {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"errors":[{"status":"503","title":"unavailable"}]}`)
+			return
+		}
 		fmt.Fprint(w, `{"data":[{"id":"prj-1","type":"projects","attributes":{"name":"default"}}]}`)
 		return
 	case "/api/v2/organizations/example-org/workspaces":
@@ -192,6 +200,48 @@ func TestUnresolvedOrganizationNeverLabelledWithName(t *testing.T) {
 		if obs.OrganizationID == org.Name {
 			t.Errorf("series published with the organisation name as hcp_organization_id: %s %+v", obs.Instrument, obs.Attributes)
 		}
+	}
+}
+
+// When the inventory scan has resolved the organisation ID but failed before
+// publishing a snapshot, the assessments failure must be recorded under that
+// resolved ID, so the organisation's failure is visible rather than silent.
+func TestAssessmentsFailureUsesInventoryResolvedID(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	ts := httptest.NewServer(&enforcedServer{failProjects: true})
+	t.Cleanup(ts.Close)
+
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	invColl, err := inventory.NewCollector(inventory.Config{Writer: store, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("inventory.NewCollector: %v", err)
+	}
+	asmtColl, err := assessments.NewCollector(assessments.Config{Writer: store, Inventory: invColl, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("assessments.NewCollector: %v", err)
+	}
+	org := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk, 1)
+	ctx := context.Background()
+
+	if _, err := invColl.Collect(ctx, org, client); err == nil {
+		t.Fatal("inventory.Collect with failing projects: want an error")
+	}
+	if _, err := asmtColl.Collect(ctx, org, client); err == nil {
+		t.Fatal("assessments.Collect without an inventory snapshot: want an error")
+	}
+
+	found := false
+	for _, p := range store.Read().Partitions {
+		if p.Key.Collector == "assessments" && p.Key.OrganizationID == "org-example-01" && p.LastError != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no failed assessments partition under the inventory-resolved id; partitions: %+v", store.Read().Partitions)
 	}
 }
 
