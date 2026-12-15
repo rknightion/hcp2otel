@@ -1351,3 +1351,42 @@ func obsPromLabel(m *dto.Metric, name string) string {
 	}
 	return ""
 }
+
+// TestObservability_ExporterInstancesPanelCountsBothTargetInfoSeries pins the
+// Active Exporter Instances query: the Prometheus path emits hcp2otel_target_info
+// while the OTLP path lands as the standard target_info series, so the panel must
+// read both and dedupe by service_instance_id so a dual deployment counts once.
+func TestObservability_ExporterInstancesPanelCountsBothTargetInfoSeries(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("grafana", "dashboards", "hcp2otel-exporter-health.json"))
+	if err != nil {
+		t.Fatalf("read dashboard: %v", err)
+	}
+	var doc struct {
+		Panels []struct {
+			Title   string `json:"title"`
+			Targets []struct {
+				Expr string `json:"expr"`
+			} `json:"targets"`
+		} `json:"panels"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal dashboard: %v", err)
+	}
+	const title = "Active Exporter Instances (target_info)"
+	var exprs []string
+	for _, p := range doc.Panels {
+		if p.Title == title {
+			for _, tgt := range p.Targets {
+				exprs = append(exprs, tgt.Expr)
+			}
+		}
+	}
+	if len(exprs) != 1 {
+		t.Fatalf("panel %q has %d targets, want 1", title, len(exprs))
+	}
+	want := `count(count by (service_instance_id) (target_info{service_name="${telemetry.DefaultServiceName}"} or ${promexporter.TargetInfoMetricName}{service_name="${telemetry.DefaultServiceName}"}))`
+	want = strings.NewReplacer("${telemetry.DefaultServiceName}", telemetry.DefaultServiceName, "${promexporter.TargetInfoMetricName}", promexporter.TargetInfoMetricName).Replace(want)
+	if exprs[0] != want {
+		t.Fatalf("panel %q expr = %s, want %s", title, exprs[0], want)
+	}
+}
