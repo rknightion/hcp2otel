@@ -31,9 +31,13 @@ func (s *Service) adminRuntimeState() admin.RuntimeState {
 	listeners := s.Listeners()
 	orgs := make([]admin.OrganizationInfo, 0, len(s.cfg.Terraform.Organizations))
 	for _, org := range s.cfg.Terraform.Organizations {
+		id := org.ID
+		if id == "" && s.invCollector != nil {
+			id = s.invCollector.ResolvedOrganizationID(org.EffectiveName())
+		}
 		orgs = append(orgs, admin.OrganizationInfo{
 			Name: org.EffectiveName(),
-			ID:   org.ID,
+			ID:   id,
 		})
 	}
 

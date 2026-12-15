@@ -378,10 +378,7 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 		}
 	}
 
-	orgID := org.ID
-	if orgID == "" {
-		orgID = org.EffectiveName()
-	}
+	orgID := scheduler.OrganizationPartitionID(org.ID, org)
 	origin := org.EffectiveAPIURL()
 	if client != nil {
 		origin = client.Origin()

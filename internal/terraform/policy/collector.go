@@ -523,9 +523,7 @@ func (c *Collector) PolicySetsJob(org config.OrganizationConfig, client *transpo
 			orgID = inv.OrganizationID
 		}
 	}
-	if orgID == "" {
-		orgID = org.EffectiveName()
-	}
+	orgID = scheduler.OrganizationPartitionID(orgID, org)
 	origin := org.EffectiveAPIURL()
 	if client != nil {
 		origin = client.Origin()
@@ -577,9 +575,7 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 			orgID = inv.OrganizationID
 		}
 	}
-	if orgID == "" {
-		orgID = org.EffectiveName()
-	}
+	orgID = scheduler.OrganizationPartitionID(orgID, org)
 	origin := org.EffectiveAPIURL()
 	if client != nil {
 		origin = client.Origin()

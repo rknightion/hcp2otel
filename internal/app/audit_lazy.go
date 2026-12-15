@@ -42,6 +42,7 @@ func (e eagerAuditDeliverer) ActiveStreamKey() (checkpoint.StreamKey, bool) {
 // audit events, coverage partitions, and checkpoint streams.
 type lazyAuditRunner struct {
 	org         config.OrganizationConfig
+	jobKey      string
 	apiClient   *transport.Client
 	auditClient *transport.AuditClient
 	inventory   inventory.Provider
@@ -56,6 +57,7 @@ type lazyAuditRunner struct {
 
 func newLazyAuditRunner(
 	org config.OrganizationConfig,
+	jobKey string,
 	apiClient *transport.Client,
 	auditClient *transport.AuditClient,
 	inv inventory.Provider,
@@ -69,6 +71,7 @@ func newLazyAuditRunner(
 	}
 	return &lazyAuditRunner{
 		org:         org,
+		jobKey:      jobKey,
 		apiClient:   apiClient,
 		auditClient: auditClient,
 		inventory:   inv,
@@ -86,7 +89,12 @@ func (r *lazyAuditRunner) Job() scheduler.Job {
 		interval = config.DefaultAuditInterval
 	}
 	return scheduler.Job{
-		ID:           fmt.Sprintf("%s/%s/%s/%s/%s", audit.ProductName, host, r.org.EffectiveName(), audit.CollectorName, telemetry.ScopeOrganization),
+		ID: scheduler.OrganizationJobID(snapshot.PartitionKey{
+			Product:   audit.ProductName,
+			Host:      host,
+			Collector: audit.CollectorName,
+			Scope:     telemetry.ScopeOrganization,
+		}, r.jobKey),
 		Organization: r.org.EffectiveName(),
 		Principal:    r.org.EffectivePrincipal(),
 		Class:        scheduler.ClassEvent,

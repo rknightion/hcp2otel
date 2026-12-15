@@ -220,14 +220,10 @@ func (r *serviceWebhookReconciler) ReconcileHint(ctx context.Context, hint webho
 		if oc != nil && oc.API != nil {
 			origin = oc.API.Origin()
 		}
-		orgID := org.ID
-		if orgID == "" {
-			orgID = org.EffectiveName()
-		}
 		partKey := snapshot.PartitionKey{
 			Product:        "terraform",
 			Host:           extractWebhookHost(origin, org.EffectiveAPIURL()),
-			OrganizationID: orgID,
+			OrganizationID: scheduler.OrganizationPartitionID(org.ID, org),
 			Collector:      "assessments",
 			Scope:          telemetry.ScopeOrganization,
 		}
