@@ -168,6 +168,25 @@ groups:
           summary: "hcp2otel dropped {{ $labels.signal }} records ({{ $labels.reason }})"
           description: "hcp2otel dropped or parked {{ $value }} {{ $labels.signal }} telemetry records over the last 10m due to {{ $labels.reason }}."
 
+      # Name-only organisations publish no per-organisation series until the first
+      # successful organisation read resolves their ID, so a failing read (revoked
+      # token, wrong name, outage across a restart) has no organisation label to alert
+      # on. The global request counter carries no organisation label. Quiet guard: more
+      # than one failure and no 2xx at all in 15m, held for 10m, so one blip or a read
+      # that still succeeds between failures never pages.
+      - alert: Hcp2OtelOrganizationReadFailing
+        expr: |
+          sum(increase(hcp2otel_request_count_total{scope="global",route_template="organizations",status_class!~"2xx|3xx"}[15m])) > 1
+          unless
+          sum(increase(hcp2otel_request_count_total{scope="global",route_template="organizations",status_class="2xx"}[15m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          component: exporter
+        annotations:
+          summary: "hcp2otel cannot read its organisation metadata"
+          description: "Organisation metadata reads (global route organizations) failed without any success for 15m. Name-only organisations publish no per-organisation series until the read succeeds, so check the token, the configured organisation name and HCP availability; /status shows the failing job."
+
   - name: hcp2otel.alerts.runs
     rules:
       - alert: Hcp2OtelRunFailureRateHigh

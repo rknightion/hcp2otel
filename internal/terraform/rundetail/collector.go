@@ -584,8 +584,8 @@ func (c *Collector) CollectAt(
 	rc, err := c.resolveOrgContext(org, client, st, batch)
 	if err != nil {
 		// No ID yet, so nothing safe to publish or label a failure with. Put
-		// the dequeued runs back and let the job retry.
-		st.enqueue(batch, c.maxQueueSize)
+		// the dequeued runs back, ahead of newer work, and let the job retry.
+		st.requeueFront(batch, c.maxQueueSize)
 		return CollectResult{}, scheduler.AsTransient(err)
 	}
 	ranRecheck := false

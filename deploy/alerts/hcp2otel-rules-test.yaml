@@ -559,7 +559,7 @@ tests:
       - series: 'hcp2otel_request_count_total{scope="global",route_template="organizations",status_class="4xx"}'
         values: '0+1x40'
       - series: 'hcp2otel_request_count_total{scope="global",route_template="organizations",status_class="2xx"}'
-        values: '5+0x40'
+        values: '5+1x40'
     alert_rule_test:
       - eval_time: 30m
         alertname: Hcp2OtelOrganizationReadFailing
