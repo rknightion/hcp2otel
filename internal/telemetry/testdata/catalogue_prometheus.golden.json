@@ -475,11 +475,11 @@
     ]
   },
   {
-    "otlp_name": "hcp.terraform.run.created.count",
-    "family_name": "hcp_terraform_run_created_count_total",
+    "otlp_name": "hcp.terraform.run.created",
+    "family_name": "hcp_terraform_run_created_total",
     "type": "counter",
     "series_names": [
-      "hcp_terraform_run_created_count_total"
+      "hcp_terraform_run_created_total"
     ],
     "series_per_point": 1,
     "label_map": {

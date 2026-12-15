@@ -662,7 +662,7 @@
     }
   },
   {
-    "name": "hcp.terraform.run.created.count",
+    "name": "hcp.terraform.run.created",
     "kind": "counter",
     "unit": "{run}",
     "allowed_scopes": [

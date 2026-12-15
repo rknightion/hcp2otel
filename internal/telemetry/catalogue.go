@@ -22,7 +22,7 @@ const (
 	MetricRunCompleted          = "hcp.terraform.run.completed"
 	MetricRunDuration           = "hcp.terraform.run.duration"
 	MetricRunOldestAge          = "hcp.terraform.run.active.oldest_age"
-	MetricRunCreated            = "hcp.terraform.run.created.count"
+	MetricRunCreated            = "hcp.terraform.run.created"
 	MetricAssessmentCount       = "hcp.terraform.assessment.count"
 	MetricAgentCount            = "hcp.terraform.agent.count"
 	MetricPolicyCount           = "hcp.terraform.policy.count"
