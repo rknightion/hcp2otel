@@ -79,6 +79,7 @@ func BuildStatusReport(cfg Config, now time.Time) StatusReport {
 	var cursors []CursorAgeView
 
 	orgNameByID := make(map[string]string, len(rt.Organizations))
+	orgIDByName := make(map[string]string, len(rt.Organizations))
 	orgNames := make([]string, 0, len(rt.Organizations))
 	for _, org := range rt.Organizations {
 		name := strings.TrimSpace(org.Name)
@@ -87,6 +88,7 @@ func BuildStatusReport(cfg Config, now time.Time) StatusReport {
 		}
 		if org.ID != "" && name != "" {
 			orgNameByID[org.ID] = name
+			orgIDByName[name] = org.ID
 		}
 	}
 	slices.Sort(orgNames)
@@ -166,7 +168,7 @@ func BuildStatusReport(cfg Config, now time.Time) StatusReport {
 		jobClassByPartition[j.Partition] = errClass
 		jobSummaries = append(jobSummaries, JobSummary{
 			ID:                  j.ID,
-			Partition:           redactJobPartition(j),
+			Partition:           redactJobPartition(j, orgIDByName),
 			Organization:        j.Organization,
 			Principal:           j.Principal,
 			Class:               j.Class,
@@ -690,13 +692,14 @@ func safeUint64(v float64) uint64 {
 
 // redactJobPartition returns the job's scheduler partition key for display.
 // A job registered before the immutable organisation ID is known is keyed by
-// the configured organisation name, which is scheduler identity only. The name
-// is not an ID, so it is never shown as OrganizationID; Organization still
+// the configured organisation name, which is scheduler routing only. The name
+// is not an ID, so it is never shown as OrganizationID: the immutable ID from
+// orgIDByName is shown once known, and nothing before; Organization still
 // carries the name for display.
-func redactJobPartition(j scheduler.JobStatus) snapshot.PartitionKey {
+func redactJobPartition(j scheduler.JobStatus, orgIDByName map[string]string) snapshot.PartitionKey {
 	p := j.Partition
 	if p.OrganizationID != "" && p.OrganizationID == j.Organization {
-		p.OrganizationID = ""
+		p.OrganizationID = orgIDByName[j.Organization]
 	}
 	return p
 }

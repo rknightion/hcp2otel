@@ -53,7 +53,8 @@ type BudgetReader interface {
 }
 
 // OrganizationInfo identifies a configured organization by display name/alias
-// and optional immutable organization ID without exposing credentials or URLs.
+// and immutable organization ID (configured, or learned by inventory; empty
+// while unknown) without exposing credentials or URLs.
 type OrganizationInfo struct {
 	Name string
 	ID   string

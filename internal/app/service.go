@@ -517,34 +517,40 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 	}
 
 	var auditDeliverers []auditDeliverer
-	for _, org := range normCfg.Terraform.Organizations {
+	for i, org := range normCfg.Terraform.Organizations {
 		orgKey := org.EffectiveName()
 		oc := orgClients[orgKey]
+		// Job IDs use a key fixed for the life of the process, never the
+		// configured name, so learning the ID later never re-keys a job.
+		jobKey := scheduler.OrganizationJobKey(org, i+1)
+		register := func(job scheduler.Job) error {
+			return sched.Register(withOrganizationJobKey(job, jobKey))
+		}
 
 		if org.Collectors.InventoryEnabled() {
-			if err := sched.Register(invCollector.Job(org, oc.API)); err != nil {
+			if err := register(invCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register inventory job for %q: %w", orgKey, err)
 			}
 		}
 		if org.Collectors.RunsEnabled() {
-			if err := sched.Register(runsCollector.Job(org, oc.API)); err != nil {
+			if err := register(runsCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register runs job for %q: %w", orgKey, err)
 			}
 		}
 		if org.Collectors.AssessmentsEnabled() {
-			if err := sched.Register(assessCollector.Job(org, oc.API)); err != nil {
+			if err := register(assessCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register assessments job for %q: %w", orgKey, err)
 			}
 		}
 		if org.Collectors.AgentsEnabled() {
-			if err := sched.Register(agentsCollector.Job(org, oc.API)); err != nil {
+			if err := register(agentsCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register agents job for %q: %w", orgKey, err)
 			}
 		}
 		if org.Collectors.Policies && policyCollector != nil {
 			job := policyCollector.Job(org, oc.API)
 			policyPartitions[orgKey] = job.Partition
-			if err := sched.Register(job); err != nil {
+			if err := register(job); err != nil {
 				return nil, fmt.Errorf("app: register policy job for %q: %w", orgKey, err)
 			}
 		}
@@ -563,7 +569,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				return nil, fmt.Errorf("app: create cost collector for %q: %w", orgKey, costErr)
 			}
 			job := costCollector.Job(org, oc.API)
-			if err := sched.Register(job); err != nil {
+			if err := register(job); err != nil {
 				return nil, fmt.Errorf("app: register cost job for %q: %w", orgKey, err)
 			}
 			jobPart := job.Partition
@@ -578,7 +584,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		if org.Collectors.RunDetails && rundetailCollector != nil {
 			job := rundetailCollector.Job(org, oc.API)
 			rundetailPartitions[orgKey] = job.Partition
-			if err := sched.Register(job); err != nil {
+			if err := register(job); err != nil {
 				return nil, fmt.Errorf("app: register rundetail job for %q: %w", orgKey, err)
 			}
 		}
@@ -596,7 +602,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			if accErr != nil {
 				return nil, fmt.Errorf("app: create access collector for %q: %w", orgKey, accErr)
 			}
-			if err := sched.Register(accessCollector.Job(org, oc.API)); err != nil {
+			if err := register(accessCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register tokens job for %q: %w", orgKey, err)
 			}
 		}
@@ -609,15 +615,15 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 					return nil, fmt.Errorf("app: create audit collector for %q: %w", orgKey, acErr)
 				}
 				auditDeliverers = append(auditDeliverers, eagerAuditDeliverer{collector: ac})
-				if err := sched.Register(ac.Job()); err != nil {
+				if err := register(ac.Job()); err != nil {
 					return nil, fmt.Errorf("app: register audit job for %q: %w", orgKey, err)
 				}
 			} else {
 				// Defer constructing audit.Collector until the immutable organization
 				// ID is resolved from inventory or /api/v2/organizations/{name}.
-				lazy := newLazyAuditRunner(org, oc.API, oc.Audit, invCollector, checkpoints, otlpPipeline, snapStore, so.clock.Now)
+				lazy := newLazyAuditRunner(org, jobKey, oc.API, oc.Audit, invCollector, checkpoints, otlpPipeline, snapStore, so.clock.Now)
 				auditDeliverers = append(auditDeliverers, lazy)
-				if err := sched.Register(lazy.Job()); err != nil {
+				if err := register(lazy.Job()); err != nil {
 					return nil, fmt.Errorf("app: register lazy audit job for %q: %w", orgKey, err)
 				}
 			}
@@ -638,7 +644,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			if nmErr != nil {
 				return nil, fmt.Errorf("app: create native metrics collector for %q: %w", orgKey, nmErr)
 			}
-			if err := sched.Register(nmc.NewJob()); err != nil {
+			if err := register(nmc.NewJob()); err != nil {
 				return nil, fmt.Errorf("app: register native metrics job for %q: %w", orgKey, err)
 			}
 		}
@@ -654,12 +660,12 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			if stErr != nil {
 				return nil, fmt.Errorf("app: create stacks collector for %q: %w", orgKey, stErr)
 			}
-			if err := sched.Register(stacksCollector.Job(org, oc.API)); err != nil {
+			if err := register(stacksCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register stacks job for %q: %w", orgKey, err)
 			}
 		}
 		if (org.Collectors.Registry || so.optionalCollectors.Registry) && registryCollector != nil {
-			if err := sched.Register(registryCollector.Job(org, oc.API)); err != nil {
+			if err := register(registryCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register registry job for %q: %w", orgKey, err)
 			}
 		}
@@ -678,22 +684,22 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			if govErr != nil {
 				return nil, fmt.Errorf("app: create governance collector for %q: %w", orgKey, govErr)
 			}
-			if err := sched.Register(governanceCollector.Job(org, oc.API)); err != nil {
+			if err := register(governanceCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register governance job for %q: %w", orgKey, err)
 			}
 		}
 		if (org.Collectors.State || so.optionalCollectors.State) && stateCollector != nil {
-			if err := sched.Register(stateCollector.Job(org, oc.API)); err != nil {
+			if err := register(stateCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register state job for %q: %w", orgKey, err)
 			}
 		}
 		if (org.Collectors.Subscriptions || so.optionalCollectors.Subscriptions) && subscriptionCollector != nil {
-			if err := sched.Register(subscriptionCollector.Job(org, oc.API)); err != nil {
+			if err := register(subscriptionCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register subscription job for %q: %w", orgKey, err)
 			}
 		}
 		if (org.Collectors.VCS || so.optionalCollectors.VCS) && vcsCollector != nil {
-			if err := sched.Register(vcsCollector.Job(org, oc.API)); err != nil {
+			if err := register(vcsCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register vcs job for %q: %w", orgKey, err)
 			}
 		}
@@ -1625,4 +1631,15 @@ func generateInstanceID() (string, error) {
 		return "", err
 	}
 	return "hcp2otel-" + hex.EncodeToString(b[:]), nil
+}
+
+// withOrganizationJobKey names an organisation's partition job by orgKey (see
+// scheduler.OrganizationJobKey) instead of its partition's OrganizationID, which
+// falls back to the configured name until the immutable ID is known. A job that
+// already carries an explicit ID keeps it.
+func withOrganizationJobKey(job scheduler.Job, orgKey string) scheduler.Job {
+	if job.ID == "" && job.Partition != (snapshot.PartitionKey{}) {
+		job.ID = scheduler.OrganizationJobID(job.Partition, orgKey)
+	}
+	return job
 }

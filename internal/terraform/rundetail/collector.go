@@ -805,9 +805,7 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 	// configured name. That key is scheduler identity only: it is never
 	// stored as the resolved ID, so nothing is published under it.
 	knownID := orgID != ""
-	if !knownID {
-		orgID = org.EffectiveName()
-	}
+	orgID = scheduler.OrganizationPartitionID(orgID, org)
 	origin := org.EffectiveAPIURL()
 	if client != nil {
 		origin = client.Origin()
