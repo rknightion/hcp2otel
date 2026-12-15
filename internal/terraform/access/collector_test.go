@@ -984,6 +984,12 @@ type syntheticAccessServer struct {
 	orgReads       int
 	tasksStatus    int
 	tasks          []syntheticRunTask
+
+	// projectAccess holds the access level of each team grant by project ID;
+	// projectAccessStatus overrides the response status for one project.
+	projectAccess       map[string][]string
+	projectAccessStatus map[string]int
+	teamProjectQueries  []string
 }
 
 type syntheticRunTask struct {
@@ -1346,6 +1352,50 @@ func (s *syntheticAccessServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 			items = append(items, map[string]any{"id": tk.ID, "type": "tasks", "attributes": tk.Attributes})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
+		return
+	}
+
+	if r.URL.Path == "/api/v2/team-projects" {
+		s.teamProjectQueries = append(s.teamProjectQueries, r.URL.RawQuery)
+		projectID := r.URL.Query().Get("filter[project][id]")
+		if code := s.projectAccessStatus[projectID]; code != 0 {
+			w.WriteHeader(code)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"status": fmt.Sprintf("%d", code), "title": "Error", "detail": s.errorDetail}},
+			})
+			return
+		}
+		levels := s.projectAccess[projectID]
+		size := 100
+		if n := parseInt(r.URL.Query().Get("page[size]")); n > 0 {
+			size = n
+		}
+		page := 1
+		if n := parseInt(r.URL.Query().Get("page[number]")); n > 0 {
+			page = n
+		}
+		totalPages := max(1, (len(levels)+size-1)/size)
+		lo, hi := min((page-1)*size, len(levels)), min(page*size, len(levels))
+		items := make([]map[string]any, 0, hi-lo)
+		for i, lvl := range levels[lo:hi] {
+			items = append(items, map[string]any{
+				"id":   fmt.Sprintf("tprj-%s-%d", projectID, lo+i),
+				"type": "team-projects",
+				"attributes": map[string]any{
+					"access":         lvl,
+					"project-access": map[string]any{"settings": "canary-project-settings", "teams": "none"},
+				},
+				"relationships": map[string]any{
+					"team":    map[string]any{"data": map[string]any{"id": "team-canary-id", "type": "teams"}},
+					"project": map[string]any{"data": map[string]any{"id": projectID, "type": "projects"}},
+				},
+			})
+		}
+		pagination := map[string]any{"current-page": page, "page-size": size, "total-pages": totalPages, "total-count": len(levels), "next-page": nil, "prev-page": nil}
+		if page < totalPages {
+			pagination["next-page"] = page + 1
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": items, "meta": map[string]any{"pagination": pagination}})
 		return
 	}
 
@@ -2014,5 +2064,215 @@ func TestOrganizationMembershipSkippedWithoutCanManageUsers(t *testing.T) {
 			}
 			assertCollectionStatus(t, rv.Gauges, "org-synth-1", "tokens", snapshot.CoveragePartial, 1)
 		})
+	}
+}
+
+type fakeInventory map[string]inventory.OrgInventory
+
+func (f fakeInventory) Snapshot(name string) (inventory.OrgInventory, bool) {
+	s, ok := f[name]
+	return s, ok
+}
+
+func inventoryWithProjects(ids ...string) fakeInventory {
+	projects := make(map[string]inventory.ProjectRecord, len(ids))
+	for _, id := range ids {
+		projects[id] = inventory.ProjectRecord{ID: id, Name: "canary-project-name-" + id}
+	}
+	return fakeInventory{"synth-org": {OrganizationName: "synth-org", OrganizationID: "org-synth-1", Projects: projects}}
+}
+
+func collectProjectTeamAccess(t *testing.T, srv *syntheticAccessServer, inv inventory.Provider, enabled bool, pageSize int) (access.OrgAccessSummary, *snapshot.ReadView, error) {
+	t.Helper()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	_, store := newExtendedStore(t, clk)
+	coll, err := access.NewCollector(access.Config{
+		Writer:                   store,
+		Clock:                    clk.Now,
+		Inventory:                inv,
+		PageSize:                 pageSize,
+		CollectProjectTeamAccess: enabled,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-1", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	summary, err := coll.Collect(context.Background(), org, client)
+	return summary, store.ReadAt(now), err
+}
+
+func projectAccessGauge(t *testing.T, rv *snapshot.ReadView, scope telemetry.Scope, projectID, level string) (float64, bool) {
+	t.Helper()
+	for _, g := range rv.Gauges {
+		if g.Instrument != access.MetricProjectTeamAccessCount || g.Scope != scope || g.ProjectID != projectID {
+			continue
+		}
+		for _, a := range g.Attributes {
+			if a.Key == access.AttrAccess && a.Value == level {
+				return g.Value, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func wantProjectAccess(t *testing.T, rv *snapshot.ReadView, scope telemetry.Scope, projectID string, want map[string]float64) {
+	t.Helper()
+	for _, level := range access.ProjectTeamAccessLevels {
+		got, ok := projectAccessGauge(t, rv, scope, projectID, level)
+		w, wantOK := want[level]
+		if ok != wantOK || got != w {
+			t.Errorf("%s %q access=%s: got (%v, present=%v), want (%v, present=%v)", scope, projectID, level, got, ok, w, wantOK)
+		}
+	}
+}
+
+func TestProjectTeamAccessAggregatesAcrossProjects(t *testing.T) {
+	srv := newSyntheticAccessServer()
+	srv.teams = []syntheticTeam{{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)}}
+	srv.projectAccess = map[string][]string{
+		"prj-a": {"read", "admin", "admin", "custom"},
+		"prj-b": {"read", "write", "write", "surprise-level"},
+	}
+	summary, rv, err := collectProjectTeamAccess(t, srv, inventoryWithProjects("prj-a", "prj-b"), true, 0)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if summary.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("coverage = %v, want healthy: %+v", summary.Coverage, summary)
+	}
+	wantProjectAccess(t, rv, telemetry.ScopeProject, "prj-a", map[string]float64{"read": 1, "write": 0, "maintain": 0, "admin": 2, "custom": 1})
+	wantProjectAccess(t, rv, telemetry.ScopeProject, "prj-b", map[string]float64{"read": 1, "write": 2, "maintain": 0, "admin": 0, "custom": 0, "unknown": 1})
+	wantProjectAccess(t, rv, telemetry.ScopeOrganization, "", map[string]float64{"read": 2, "write": 2, "maintain": 0, "admin": 2, "custom": 1, "unknown": 1})
+
+	if len(srv.teamProjectQueries) != 2 {
+		t.Fatalf("team-projects requests = %v, want one per project", srv.teamProjectQueries)
+	}
+	seen := map[string]bool{}
+	for _, q := range srv.teamProjectQueries {
+		v, _ := url.ParseQuery(q)
+		seen[v.Get("filter[project][id]")] = true
+		if v.Has("include") {
+			t.Fatalf("team-projects query must not include relations: %q", q)
+		}
+	}
+	if !seen["prj-a"] || !seen["prj-b"] {
+		t.Fatalf("filter[project][id] values = %v", seen)
+	}
+	blob := fmt.Sprintf("%+v %+v", summary, rv.Gauges)
+	assertNoCanaries(t, blob, []string{"canary-project-settings", "canary-project-name", "team-canary-id"})
+}
+
+func TestProjectTeamAccessPaginates(t *testing.T) {
+	srv := newSyntheticAccessServer()
+	srv.projectAccess = map[string][]string{"prj-a": {"read", "read", "write", "admin", "maintain"}}
+	summary, rv, err := collectProjectTeamAccess(t, srv, inventoryWithProjects("prj-a"), true, 2)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(srv.teamProjectQueries) != 3 {
+		t.Fatalf("team-projects requests = %v, want 3 pages", srv.teamProjectQueries)
+	}
+	if summary.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("coverage = %v, want healthy", summary.Coverage)
+	}
+	want := map[string]float64{"read": 2, "write": 1, "maintain": 1, "admin": 1, "custom": 0}
+	wantProjectAccess(t, rv, telemetry.ScopeProject, "prj-a", want)
+	wantProjectAccess(t, rv, telemetry.ScopeOrganization, "", want)
+}
+
+func TestProjectTeamAccessDeniedIsPartialWithNoSeries(t *testing.T) {
+	srv := newSyntheticAccessServer()
+	srv.projectAccess = map[string][]string{"prj-a": {"read"}, "prj-b": {"admin"}}
+	srv.projectAccessStatus = map[string]int{"prj-a": http.StatusForbidden, "prj-b": http.StatusForbidden}
+	summary, rv, err := collectProjectTeamAccess(t, srv, inventoryWithProjects("prj-a", "prj-b"), true, 0)
+	if err != nil {
+		t.Fatalf("Collect must not fail on 403: %v", err)
+	}
+	if summary.Coverage != snapshot.CoveragePartial || !summary.ProjectTeamAccessDenied {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	if n := countInstrument(rv, access.MetricProjectTeamAccessCount); n != 0 {
+		t.Fatalf("fabricated %d project team access series for a denied read", n)
+	}
+	if len(srv.teamProjectQueries) != 1 {
+		t.Fatalf("a 403 must stop the fan-out, got %d requests: %v", len(srv.teamProjectQueries), srv.teamProjectQueries)
+	}
+	assertCollectionStatus(t, rv.Gauges, "org-synth-1", "tokens", snapshot.CoveragePartial, 1)
+}
+
+func TestProjectTeamAccessHiddenProjectKeepsOthersButNoOrgTotal(t *testing.T) {
+	srv := newSyntheticAccessServer()
+	srv.projectAccess = map[string][]string{"prj-a": {"read"}, "prj-b": {"admin"}}
+	srv.projectAccessStatus = map[string]int{"prj-a": http.StatusNotFound}
+	summary, rv, err := collectProjectTeamAccess(t, srv, inventoryWithProjects("prj-a", "prj-b"), true, 0)
+	if err != nil {
+		t.Fatalf("Collect must not fail on 404: %v", err)
+	}
+	if summary.Coverage != snapshot.CoveragePartial || !summary.ProjectTeamAccessDenied {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	wantProjectAccess(t, rv, telemetry.ScopeProject, "prj-a", nil)
+	wantProjectAccess(t, rv, telemetry.ScopeProject, "prj-b", map[string]float64{"read": 0, "write": 0, "maintain": 0, "admin": 1, "custom": 0})
+	// An organisation total over a subset of projects would read as complete.
+	wantProjectAccess(t, rv, telemetry.ScopeOrganization, "", nil)
+}
+
+func TestProjectTeamAccessWithoutProjectInventoryIsPartialAndMakesNoRequests(t *testing.T) {
+	srv := newSyntheticAccessServer()
+	srv.projectAccess = map[string][]string{"prj-a": {"read"}}
+	summary, rv, err := collectProjectTeamAccess(t, srv, nil, true, 0)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if summary.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("coverage = %v, want partial without a project list", summary.Coverage)
+	}
+	if len(srv.teamProjectQueries) != 0 || countInstrument(rv, access.MetricProjectTeamAccessCount) != 0 {
+		t.Fatalf("no project list must mean no requests and no series: %v", srv.teamProjectQueries)
+	}
+}
+
+func TestProjectTeamAccessCapsFanOutAtProjectLimit(t *testing.T) {
+	srv := newSyntheticAccessServer()
+	ids := make([]string, 0, access.ProjectTeamAccessProjectLimit+5)
+	srv.projectAccess = map[string][]string{}
+	for i := range access.ProjectTeamAccessProjectLimit + 5 {
+		id := fmt.Sprintf("prj-%03d", i)
+		ids = append(ids, id)
+		srv.projectAccess[id] = []string{"read"}
+	}
+	summary, rv, err := collectProjectTeamAccess(t, srv, inventoryWithProjects(ids...), true, 0)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(srv.teamProjectQueries) != access.ProjectTeamAccessProjectLimit {
+		t.Fatalf("requests = %d, want the limit %d", len(srv.teamProjectQueries), access.ProjectTeamAccessProjectLimit)
+	}
+	if summary.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("coverage = %v, want partial when projects are excluded", summary.Coverage)
+	}
+	wantProjectAccess(t, rv, telemetry.ScopeOrganization, "", nil)
+}
+
+func TestProjectTeamAccessFlagOffMakesNoRequests(t *testing.T) {
+	srv := newSyntheticAccessServer()
+	srv.projectAccess = map[string][]string{"prj-a": {"read"}}
+	summary, rv, err := collectProjectTeamAccess(t, srv, inventoryWithProjects("prj-a"), false, 0)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(srv.teamProjectQueries) != 0 {
+		t.Fatalf("team-projects requested with the flag off: %v", srv.teamProjectQueries)
+	}
+	if countInstrument(rv, access.MetricProjectTeamAccessCount) != 0 {
+		t.Fatal("project team access series published with the flag off")
+	}
+	if summary.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("flag off must not degrade coverage: %v", summary.Coverage)
 	}
 }

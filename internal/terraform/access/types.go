@@ -22,6 +22,7 @@ const (
 
 	MetricOrganizationMembershipCount = "hcp.terraform.organization_membership.count"
 	MetricRunTaskCount                = "hcp.terraform.run_task.count"
+	MetricProjectTeamAccessCount      = "hcp.terraform.project.team_access.count"
 )
 
 // Bounded dimension keys for access collector extra instruments.
@@ -35,7 +36,14 @@ const (
 	AttrRunTaskEnabled     = "enabled"
 	AttrRunTaskGlobal      = "global"
 	AttrRunTaskEnforcement = "enforcement"
+
+	AttrAccess = "access"
 )
+
+// ProjectTeamAccessProjectLimit caps how many projects one scan reads team
+// access for, one request each. Projects beyond it are left out in a stable
+// hash order and the scan reports partial coverage.
+const ProjectTeamAccessProjectLimit = 100
 
 // Bounded enumeration values for access collector extra instruments.
 var (
@@ -54,6 +62,9 @@ var (
 	// RunTaskEnforcements are the global run task enforcement levels; none is
 	// reported for tasks without a global configuration.
 	RunTaskEnforcements = []string{"advisory", "mandatory", "none", telemetry.ValueUnknown}
+	// ProjectTeamAccessLevels are the documented team access levels on a
+	// project; unknown holds any other value.
+	ProjectTeamAccessLevels = []string{"read", "write", "maintain", "admin", "custom", telemetry.ValueUnknown}
 )
 
 // ExtraInstruments returns the validated team, membership, grant, and revoked
@@ -261,6 +272,26 @@ func ExtraInstruments() []telemetry.Instrument {
 			Availability: "Standard edition and above with organization read access (omitted when the run task read is denied or hidden).",
 			Sensitivity:  telemetry.SensitivityLow,
 		},
+		{
+			Name:          MetricProjectTeamAccessCount,
+			Description:   "Number of team access grants on projects by access level, per project and summed across the organization, without team or project names.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{grant}",
+			AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization, telemetry.ScopeProject},
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           AttrAccess,
+					Description:   "Team access level on the project; unknown holds any value outside the documented levels.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: ProjectTeamAccessLevels,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      telemetry.DefaultOptIn,
+			Availability: "Opt-in collectors.project_team_access with collectors.tokens; needs team access read on each project (a denied or hidden read gives partial coverage and no series). The organization series is published only when every project was read.",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
 	}
 
 	out := make([]telemetry.Instrument, len(defs))
@@ -305,6 +336,12 @@ type OrgAccessSummary struct {
 	AgentTokensDenied      bool
 	MembershipsDenied      bool
 	RunTasksDenied         bool
+	// ProjectTeamAccessDenied is true when a project team access read was denied or hidden.
+	ProjectTeamAccessDenied bool
+	// ProjectTeamAccessByLevel sums grants across projects; nil unless every project was read.
+	ProjectTeamAccessByLevel map[string]int
+	// ProjectTeamAccessByProject holds grants per read project and access level.
+	ProjectTeamAccessByProject map[string]map[string]int
 	// OrganizationMembershipsByStatus is nil when the membership read was denied or hidden.
 	OrganizationMembershipsByStatus map[string]int
 	// RunTasksByKey is nil when the run task read was denied or hidden.
@@ -350,6 +387,15 @@ func (s OrgAccessSummary) Clone() OrgAccessSummary {
 	if s.RunTasksByKey != nil {
 		out.RunTasksByKey = maps.Clone(s.RunTasksByKey)
 	}
+	if s.ProjectTeamAccessByLevel != nil {
+		out.ProjectTeamAccessByLevel = maps.Clone(s.ProjectTeamAccessByLevel)
+	}
+	if s.ProjectTeamAccessByProject != nil {
+		out.ProjectTeamAccessByProject = make(map[string]map[string]int, len(s.ProjectTeamAccessByProject))
+		for id, levels := range s.ProjectTeamAccessByProject {
+			out.ProjectTeamAccessByProject[id] = maps.Clone(levels)
+		}
+	}
 	if s.AgentTokensByBand != nil {
 		out.AgentTokensByBand = maps.Clone(s.AgentTokensByBand)
 	}
@@ -382,6 +428,9 @@ type Config struct {
 	CollectOrganizationToken bool
 	// CollectAgentTokens enables enumerating org agent pools and GET /api/v2/agent-pools/{id}/authentication-tokens.
 	CollectAgentTokens bool
+	// CollectProjectTeamAccess enables one GET /api/v2/team-projects?filter[project][id]= read
+	// per inventory project, up to ProjectTeamAccessProjectLimit.
+	CollectProjectTeamAccess bool
 }
 
 // JobOption customizes the scheduler.Job returned by Collector.Job.
