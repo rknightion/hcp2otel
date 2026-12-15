@@ -305,7 +305,7 @@ func TestFixtureAssessmentClassificationAndRollups(t *testing.T) {
 		t.Fatalf("unexpected sanitized drift log event: %+v", sanitized)
 	}
 
-	// Verify sandbox-org (all workspaces assessments-enabled=false) publishes CoverageUnavailable and NO clean assessments.
+	// Verify sandbox-org (all workspaces assessments-enabled=false) publishes healthy coverage (nothing is missing) and NO clean assessments.
 	orgSandbox := config.OrganizationConfig{Name: "sandbox-org", APIURL: ts.URL}
 	clientSandbox := newTestClient(t, ts.URL, orgSandbox.EffectiveName(), clk, 1)
 	if _, err := invColl.Collect(ctx, orgSandbox, clientSandbox); err != nil {
@@ -315,15 +315,15 @@ func TestFixtureAssessmentClassificationAndRollups(t *testing.T) {
 	if err != nil {
 		t.Fatalf("assessments.Collect(sandbox-org): %v", err)
 	}
-	if sbxSnap.Coverage != snapshot.CoverageUnavailable {
-		t.Fatalf("sandbox coverage = %q, want unavailable", sbxSnap.Coverage)
+	if sbxSnap.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("sandbox coverage = %q, want healthy", sbxSnap.Coverage)
 	}
 	if sbxSnap.Workspaces["ws-sbx-01"].Result != assessments.ResultDisabled {
 		t.Fatalf("sandbox-org ws-sbx-01 Result = %q, want disabled", sbxSnap.Workspaces["ws-sbx-01"].Result)
 	}
 	sbxView := store.Read()
 	assertNoCleanAssessments(t, sbxView, "org-sandbox-02")
-	assertCollectionStatus(t, sbxView, "org-sandbox-02", "assessments", snapshot.CoverageUnavailable)
+	assertCollectionStatus(t, sbxView, "org-sandbox-02", "assessments", snapshot.CoverageHealthy)
 }
 
 func TestStaleOverdueAndMissingPermissionNeverClean(t *testing.T) {

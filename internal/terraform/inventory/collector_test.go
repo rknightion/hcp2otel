@@ -1239,3 +1239,45 @@ func TestJobCapabilityRecheckOverrideAppliesToExplorerSuspension(t *testing.T) {
 		t.Fatalf("expected ExplorerAvailable=true at +5m per job recheck override, ok=%v snap=%+v", ok, snap6)
 	}
 }
+
+// The immutable organisation ID is published as soon as the organisation
+// metadata is read, before the scan finishes, so a scan that fails later
+// (here on projects) still leaves the ID available to other collectors.
+func TestResolvedOrganizationIDPublishedBeforeScanCompletes(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+
+	srv, ts, err := fixture.StartTestServer(fixture.Options{
+		Clock:       clk,
+		ValidTokens: []string{"synthetic-inventory-token"},
+	})
+	if err != nil {
+		t.Fatalf("StartTestServer: %v", err)
+	}
+	defer ts.Close()
+	srv.AddFault(fixture.FaultRule{
+		Route: "/api/v2/organizations/example-org/projects",
+		Kind:  fixture.FaultServiceUnavailable,
+	})
+
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	coll, err := inventory.NewCollector(inventory.Config{Writer: store, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	org := config.OrganizationConfig{Name: "example-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk, 1)
+
+	if _, err := coll.Collect(context.Background(), org, client); err == nil {
+		t.Fatal("Collect with failing projects: want an error")
+	}
+	if _, ok := coll.Snapshot("example-org"); ok {
+		t.Fatal("no snapshot should be published by a failed first scan")
+	}
+	if got := coll.ResolvedOrganizationID("example-org"); got != "org-example-01" {
+		t.Errorf("ResolvedOrganizationID = %q, want org-example-01", got)
+	}
+}
