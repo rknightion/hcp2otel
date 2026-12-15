@@ -6,7 +6,7 @@ The [general API limit](https://developer.hashicorp.com/terraform/cloud-docs/api
 
 ## Audit
 
-[Audit trails](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/audit-trails) cover Standard and Premium. Use a separate audit trail token per organisation. The token selects the organisation. An organisation token also works, while team and user tokens cannot read the feed.
+[Audit trails](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/audit-trails) cover Standard and Premium. Use a separate audit trail token per organisation. The token selects the organisation. An organisation token also works, while team and user tokens cannot read the feed. A user token gets no error: live, `GET /organization/audit-trail` answered `200` with an empty `data` array and `total_count: 0` on an organisation entitled to audit logging. With the wrong token the `audit` collector therefore looks healthy and exports no events, so check that `audit_token` is an audit trail or organisation token.
 
 `/organization/audit-trail` keeps 14 days. The [generated client](https://github.com/hashicorp/go-tfe/blob/52de2ac93fd064ab69d9a6a2ef19c73051a254a4/v2/api/organization/audit_trail_request_builder.go) accepts UTC `since`, `page[number]` and `page[size]`. The response has its own `data` array and `pagination.next_page`. At 1,000 events per page, 2,501 events take three calls.
 
