@@ -307,6 +307,15 @@ func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time
 	}
 
 	coverage := classifyScrapeCoverage(parsed, mat)
+	// Always publish the unmatched-family count, including an explicit zero, so
+	// a later non-zero value is a visible change rather than a new series.
+	published := append(slices.Clone(mat.gauges), telemetry.NewGauge(
+		MetricNativeFamiliesUnmatched,
+		telemetry.ScopeOrganization,
+		c.orgID,
+		float64(parsed.Stats.UnmatchedFamilies),
+	).WithObservedAt(now))
+	slices.SortFunc(published, compareObservation)
 	collectedAt := now
 	if mat.hasRetainedGaugeTS && !mat.oldestRetainedGaugeAt.IsZero() {
 		collectedAt = mat.oldestRetainedGaugeAt
@@ -315,7 +324,7 @@ func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time
 	if c.writer != nil {
 		if err := c.writer.Publish(snapshot.PartitionUpdate{
 			Key:          c.partitionKey,
-			Observations: mat.gauges,
+			Observations: published,
 			Coverage:     coverage,
 			CollectedAt:  collectedAt,
 			Interval:     c.interval,
@@ -400,7 +409,7 @@ func (c *Collector) materialize(
 	suppressedSet := make(map[string]struct{})
 	var suppressedCounters []string
 	var emittedWorkspaceCounters []string
-	for _, spec := range allowedFamilySpecs {
+	for _, spec := range everyFamilySpec {
 		if spec.ExpectedType != dto.MetricType_COUNTER {
 			continue
 		}
@@ -409,7 +418,7 @@ func (c *Collector) materialize(
 			suppressedSet[spec.InstrumentName] = struct{}{}
 			continue
 		}
-		if isWorkspaceScopedCounter(spec.SourceName) {
+		if isWorkspaceScopedCounter(spec.canonicalSource()) {
 			emittedWorkspaceCounters = append(emittedWorkspaceCounters, spec.InstrumentName)
 		}
 	}
@@ -537,7 +546,7 @@ func (c *Collector) materializeGaugeFamily(
 	samples []ParsedSample,
 	admission telemetry.AdmissionResult,
 ) ([]telemetry.Observation, error) {
-	switch spec.SourceName {
+	switch spec.canonicalSource() {
 	case "terraform_workspace_current_run_status_count", "terraform_concurrent_remote_run_count":
 		return materializeProjectRollups(samples, c.catalogue)
 	case "terraform_workspace_managed_resources":

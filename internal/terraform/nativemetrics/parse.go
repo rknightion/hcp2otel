@@ -51,18 +51,24 @@ type ParseStats struct {
 	ParsedFamilies         int
 	AcceptedSamples        int
 	UnknownFamiliesDropped int
-	TypeMismatchesDropped  int
-	ExtraLabelsDropped     int
-	ForbiddenLabelsDropped int
-	CrossOrgSamplesDropped int
-	InvalidSamplesDropped  int
-	StaleSamplesDropped    int
-	DuplicateSeriesDropped int
-	HasExplicitTimestamps  bool
-	OldestSampleAge        time.Duration
-	NewestSampleAge        time.Duration
-	OldestSampleAt         time.Time
-	Anomalies              []string
+	// UnmatchedFamilies counts terraform_ families that no mapping recognises
+	// and that are not documented as deliberately unmapped: a rename signal.
+	UnmatchedFamilies int
+	// SupersededFamiliesDropped counts older-name families dropped because the
+	// same payload carried the documented-name family for the same instrument.
+	SupersededFamiliesDropped int
+	TypeMismatchesDropped     int
+	ExtraLabelsDropped        int
+	ForbiddenLabelsDropped    int
+	CrossOrgSamplesDropped    int
+	InvalidSamplesDropped     int
+	StaleSamplesDropped       int
+	DuplicateSeriesDropped    int
+	HasExplicitTimestamps     bool
+	OldestSampleAge           time.Duration
+	NewestSampleAge           time.Duration
+	OldestSampleAt            time.Time
+	Anomalies                 []string
 }
 
 func (s *ParseStats) recordAnomaly(msg string) {
@@ -143,13 +149,32 @@ func ParseExposition(body []byte, opts ParseOptions) (*ParseResult, error) {
 
 	dedup := make(map[string]ParsedSample)
 
+	// When a payload serves both a documented name and an older name for one
+	// instrument, keep the documented family so the series are not counted twice.
+	documentedInstruments := make(map[string]struct{})
+	for _, famName := range familyNames {
+		if spec, ok := LookupFamily(famName); ok && spec.Canonical != "" && families[famName].GetType() == spec.ExpectedType {
+			documentedInstruments[spec.InstrumentName] = struct{}{}
+		}
+	}
+
 	for _, famName := range familyNames {
 		mf := families[famName]
 		if mf == nil {
 			continue
 		}
 		spec, allowed := LookupFamily(famName)
+		if allowed && spec.Canonical == "" {
+			if _, dup := documentedInstruments[spec.InstrumentName]; dup {
+				res.Stats.SupersededFamiliesDropped++
+				res.Stats.recordAnomaly(fmt.Sprintf("dropped metric family %q superseded by its documented name", famName))
+				continue
+			}
+		}
 		if !allowed {
+			if _, known := knownUnmappedFamilies[famName]; !known && strings.HasPrefix(famName, unmatchedFamilyPrefix) {
+				res.Stats.UnmatchedFamilies++
+			}
 			res.Stats.UnknownFamiliesDropped++
 			res.Stats.recordAnomaly(fmt.Sprintf("dropped unallowlisted metric family %q", famName))
 			continue
@@ -281,6 +306,13 @@ func parseSingleMetric(
 			continue
 		}
 		if _, ok := allowedLabels[k]; !ok {
+			if renamed, has := labelRenames[k]; has {
+				if _, ok := allowedLabels[renamed]; ok {
+					k = renamed
+				}
+			}
+		}
+		if _, ok := allowedLabels[k]; !ok {
 			stats.ExtraLabelsDropped++
 			stats.recordAnomaly(fmt.Sprintf("dropped unexpected extra label %q on %q", k, spec.SourceName))
 			continue
@@ -349,7 +381,7 @@ func buildObservationForFamily(
 	sampleTime time.Time,
 	stats *ParseStats,
 ) (telemetry.Observation, bool) {
-	switch spec.SourceName {
+	switch spec.canonicalSource() {
 	case "terraform_tfc_agents":
 		pool := strings.TrimSpace(labels["agent_pool_id"])
 		if pool == "" {
@@ -442,6 +474,14 @@ func buildObservationForFamily(
 		}
 		return obs, true
 
+	case "terraform_projects":
+		return telemetry.NewGauge(
+			spec.InstrumentName,
+			telemetry.ScopeOrganization,
+			orgID,
+			val,
+		).WithObservedAt(sampleTime), true
+
 	case "terraform_stacks_billable_resources":
 		return telemetry.NewGauge(
 			spec.InstrumentName,
@@ -474,7 +514,7 @@ func buildObservationForFamily(
 		return obs, true
 
 	case "terraform_team_token_age_count":
-		bucket := normalizeEnum(TeamTokenAgeBuckets, labels["age_bucket"])
+		bucket := normalizeTeamTokenAgeBucket(labels["age_bucket"])
 		return telemetry.NewGauge(
 			spec.InstrumentName,
 			telemetry.ScopeOrganization,

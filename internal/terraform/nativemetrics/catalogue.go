@@ -26,6 +26,8 @@ const (
 	MetricNativeVCSIngressRequests             = "hcp.terraform.native.vcs.ingress.requests"
 	MetricNativeVCSEgressRequests              = "hcp.terraform.native.vcs.egress.requests"
 	MetricNativeTeamTokenAgeCount              = "hcp.terraform.native.team_token.age.count" //nolint:gosec // metric instrument name, not a credential
+	MetricNativeProjectCount                   = "hcp.terraform.native.project.count"
+	MetricNativeFamiliesUnmatched              = "hcp.terraform.native.families.unmatched"
 )
 
 // Additional bounded attribute keys specific to native metrics instruments.
@@ -94,9 +96,48 @@ type FamilySpec struct {
 	// when Overlapping is true and OverlapPolicy is OverlapPreferAPI.
 	APICollector string
 	// AllowedSourceLabels lists the exact Prometheus label keys retained during
-	// normalization; all other non-forbidden labels are dropped.
+	// normalization; all other non-forbidden labels are dropped. A label that
+	// the instrument has no dimension for (such as workspace_id on run counters)
+	// still keeps its source series apart, so counter deltas are computed per
+	// source series and then summed into the bounded instrument series.
 	AllowedSourceLabels []string
+	// Canonical names the primary spec whose normalization this spec shares. It
+	// is set only on specs for a documented family name that maps onto an
+	// instrument another spec already serves.
+	Canonical string
 }
+
+// canonicalSource is the source name that selects the normalization branch.
+func (s FamilySpec) canonicalSource() string {
+	if s.Canonical != "" {
+		return s.Canonical
+	}
+	return s.SourceName
+}
+
+// labelRenames maps the label keys HashiCorp documents onto the keys the
+// normalizer uses. A rename applies only when the source key is not itself an
+// allowed label for the family.
+var labelRenames = map[string]string{
+	"vcs.provider": "vcs_provider",
+	"project_id":   "project",
+	"workspace_id": "workspace",
+	"run_status":   "status",
+}
+
+// knownUnmappedFamilies are documented terraform_ families that are
+// deliberately not mapped (per-workspace series or histograms with no bounded
+// instrument). They are not a rename signal, so they are not counted as unmatched.
+var knownUnmappedFamilies = map[string]struct{}{
+	"terraform_workspace_current_run_status":              {},
+	"terraform_vcs_egress_request_duration_seconds":       {},
+	"terraform_vcs_webhook_exists_check_duration_seconds": {},
+	"terraform_vcs_webhook_exists_check_total":            {},
+}
+
+// unmatchedFamilyPrefix limits the unmatched count to HCP Terraform families so
+// runtime metrics served on the same endpoint stay out of it.
+const unmatchedFamilyPrefix = "terraform_"
 
 var allowedFamilySpecs = []FamilySpec{
 	{
@@ -173,18 +214,78 @@ var allowedFamilySpecs = []FamilySpec{
 		Overlapping:         false,
 		AllowedSourceLabels: []string{"organization_id", "age_bucket"},
 	},
+	{
+		SourceName:          "terraform_projects",
+		InstrumentName:      MetricNativeProjectCount,
+		ExpectedType:        dto.MetricType_GAUGE,
+		Overlapping:         false,
+		AllowedSourceLabels: []string{"organization_id"},
+	},
 }
 
+// documentedFamilySpecs accept the family names and label sets on HashiCorp's
+// Organization metrics page
+// (https://developer.hashicorp.com/terraform/cloud-docs/users-teams-organizations/organizations/metrics).
+// Each feeds an instrument an allowlisted spec above already serves, so no
+// published metric name changes. The older names stay accepted. Where the page
+// lists a per-workspace label the instrument has no dimension for
+// (workspace_id on run counters), series are summed into the bounded series.
+var documentedFamilySpecs = []FamilySpec{
+	{
+		SourceName:          "terraform_run_phase_transitions_total",
+		Canonical:           "terraform_run_transitions_total",
+		InstrumentName:      MetricNativeRunTransitions,
+		ExpectedType:        dto.MetricType_COUNTER,
+		AllowedSourceLabels: []string{"organization_id", "workspace_id", "phase"},
+	},
+	{
+		SourceName:          "terraform_run_status_total",
+		Canonical:           "terraform_runs_completed_total",
+		InstrumentName:      MetricNativeRunCompleted,
+		ExpectedType:        dto.MetricType_COUNTER,
+		Overlapping:         true,
+		APICollector:        "runs",
+		AllowedSourceLabels: []string{"organization_id", "workspace_id", "status"},
+	},
+	{
+		SourceName:          "terraform_concurrent_remote_runs",
+		Canonical:           "terraform_concurrent_remote_run_count",
+		InstrumentName:      MetricNativeRunConcurrent,
+		ExpectedType:        dto.MetricType_GAUGE,
+		AllowedSourceLabels: []string{"organization_id", "project"},
+	},
+	{
+		SourceName:          "terraform_workspace_resources",
+		Canonical:           "terraform_workspace_managed_resources",
+		InstrumentName:      MetricNativeWorkspaceManagedResources,
+		ExpectedType:        dto.MetricType_GAUGE,
+		Overlapping:         true,
+		APICollector:        "inventory",
+		AllowedSourceLabels: []string{"organization_id", "project", "workspace"},
+	},
+	{
+		SourceName:          "terraform_organization_team_token_age_days",
+		Canonical:           "terraform_team_token_age_count",
+		InstrumentName:      MetricNativeTeamTokenAgeCount,
+		ExpectedType:        dto.MetricType_GAUGE,
+		AllowedSourceLabels: []string{"organization_id", "age_bucket"},
+	},
+}
+
+// everyFamilySpec lists the primary and documented specs.
+var everyFamilySpec = slices.Concat(allowedFamilySpecs, documentedFamilySpecs)
+
 var familySpecBySource = func() map[string]FamilySpec {
-	m := make(map[string]FamilySpec, len(allowedFamilySpecs))
-	for _, spec := range allowedFamilySpecs {
+	m := make(map[string]FamilySpec, len(everyFamilySpec))
+	for _, spec := range everyFamilySpec {
 		m[spec.SourceName] = spec
 	}
 	return m
 }()
 
-// AllowedFamilies returns a copy of the allowlisted HCP Terraform native metric
-// family specifications in canonical order.
+// AllowedFamilies returns a copy of the primary allowlisted HCP Terraform
+// native metric family specifications in canonical order. Documented-name
+// specs that feed the same instruments are reachable through LookupFamily.
 func AllowedFamilies() []FamilySpec {
 	out := make([]FamilySpec, len(allowedFamilySpecs))
 	for i, spec := range allowedFamilySpecs {
@@ -213,6 +314,28 @@ func ExtraInstruments() []telemetry.Instrument {
 	orgProjWS := []telemetry.Scope{telemetry.ScopeOrganization, telemetry.ScopeProject, telemetry.ScopeWorkspace}
 
 	return []telemetry.Instrument{
+		{
+			Name:          MetricNativeProjectCount,
+			Description:   "Native HCP Terraform metric: number of projects in the organisation.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{project}",
+			AllowedScopes: orgOnly,
+			Collector:     CollectorName,
+			Default:       telemetry.DefaultOptIn,
+			Availability:  "Standard or Premium with HCP native metrics bearer token.",
+			Sensitivity:   telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricNativeFamiliesUnmatched,
+			Description:   "Number of terraform_ metric families in the last native metrics scrape that no mapping recognises. A non-zero value after a steady zero means upstream renamed or added a family.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{family}",
+			AllowedScopes: orgOnly,
+			Collector:     CollectorName,
+			Default:       telemetry.DefaultOptIn,
+			Availability:  "Standard or Premium with HCP native metrics bearer token.",
+			Sensitivity:   telemetry.SensitivityLow,
+		},
 		{
 			Name:          MetricNativeAgentCount,
 			Description:   "Native HCP Terraform metric: number of agents by pool and status (used when API agents partition is unavailable or native overlap emission is enabled).",
@@ -433,6 +556,21 @@ func normalizeEnum(allowed []string, raw string) string {
 	return spec.Normalize(raw)
 }
 
+// normalizeTeamTokenAgeBucket folds the documented token age buckets (0-30,
+// 30-60, 60-90, 90-180, 180-365, 365+ days) and the older bucket names onto
+// the bounded TeamTokenAgeBuckets values.
+func normalizeTeamTokenAgeBucket(raw string) string {
+	switch strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), "d") {
+	case "0-30":
+		return "0-30d"
+	case "30-60", "60-90", "30-90":
+		return "30-90d"
+	case "90-180", "180-365", "365+", "90+":
+		return "90d+"
+	}
+	return normalizeEnum(TeamTokenAgeBuckets, raw)
+}
+
 func normalizeStatusClass(raw string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(raw))
 	switch trimmed {
@@ -460,7 +598,7 @@ func validateSupportedCatalogue(cat *telemetry.Catalogue) error {
 	if cat == nil {
 		return fmt.Errorf("%w: catalogue must not be nil", telemetry.ErrInvalidInstrument)
 	}
-	for _, spec := range allowedFamilySpecs {
+	for _, spec := range everyFamilySpec {
 		if _, ok := cat.Lookup(spec.InstrumentName); !ok {
 			return fmt.Errorf("%w: catalogue missing native metrics instrument %q (register ExtraInstruments)", telemetry.ErrUnknownInstrument, spec.InstrumentName)
 		}
