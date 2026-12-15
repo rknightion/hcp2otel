@@ -14,7 +14,8 @@
       "plan-identifier": "standard",
       "cost-estimation-enabled": true,
       "assessments-enforced": false,
-      "default-execution-mode": "remote"
+      "default-execution-mode": "remote",
+      "permissions": { "can-manage-users": true }
     },
     "links": {
       "self": "/api/v2/organizations/example-org"
@@ -35,7 +36,8 @@
       "plan-identifier": "free",
       "cost-estimation-enabled": false,
       "assessments-enforced": false,
-      "default-execution-mode": "remote"
+      "default-execution-mode": "remote",
+      "permissions": { "can-manage-users": true }
     },
     "links": {
       "self": "/api/v2/organizations/sandbox-org"
