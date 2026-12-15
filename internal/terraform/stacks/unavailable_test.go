@@ -113,3 +113,58 @@ func TestStacks404IsStableUnavailableNotTransient(t *testing.T) {
 		t.Fatalf("no stacks partition in status: %+v", report.Partitions)
 	}
 }
+
+// A stable unavailable answer after a healthy scan must not extend how long the
+// previously good gauges are exported: they expire three scan intervals after
+// the last success, whatever the capability recheck interval is.
+func TestStacks404AfterHealthyScanKeepsScanIntervalExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	scan := 5 * time.Minute
+	clk := scheduler.NewFakeClock(now)
+	srv := newSyntheticStacksServer("plan-org", "org-plan-01")
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	coll, err := stacks.NewCollector(stacks.Config{Writer: store, Catalogue: cat, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	org := config.OrganizationConfig{Name: "plan-org", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+
+	if _, err := coll.CollectAt(context.Background(), org, client, now, scan); err != nil {
+		t.Fatalf("healthy CollectAt: %v", err)
+	}
+	if !hasInstrument(store.ReadAt(now).Gauges, stacks.MetricStackCount) {
+		t.Fatalf("healthy scan published no stack gauges")
+	}
+
+	srv.mu.Lock()
+	srv.stacksStatus = http.StatusNotFound
+	srv.stacksBodyErr = "not found"
+	srv.mu.Unlock()
+	failedAt := now.Add(scan)
+	clk.Advance(scan)
+	if _, err := coll.CollectAt(context.Background(), org, client, failedAt, scan); err == nil {
+		t.Fatal("expected error for 404 stacks list")
+	}
+
+	// Three scan intervals after the last success plus a margin; the job is
+	// suspended for an hour but the old gauges must be gone.
+	at := now.Add(3*scan + time.Minute)
+	rv := store.ReadAt(at)
+	if hasInstrument(rv.Gauges, stacks.MetricStackCount) {
+		t.Errorf("stale stack gauges still exported %v after the last success", at.Sub(now))
+	}
+	if len(rv.Partitions) != 1 {
+		t.Fatalf("partitions = %+v, want one", rv.Partitions)
+	}
+	if got := rv.Partitions[0].Interval; got != scan {
+		t.Errorf("partition interval = %v, want the scan interval %v", got, scan)
+	}
+}
