@@ -38,6 +38,8 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | `hcp.terraform.run.active` | `hcp_terraform_run_active` | gauge | `{run}` | `organization`, `project`, `workspace` | `runs` | default | low | All HCP Terraform editions (run read permission). |
 | `hcp.terraform.run.completed` | `hcp_terraform_run_completed_total` | counter | `{run}` | `organization`, `project`, `workspace` | `runs` | default | low | All HCP Terraform editions (run read permission). |
 | `hcp.terraform.run.duration` | `hcp_terraform_run_duration_seconds` | histogram | `s` | `organization` | `runs` | default | low | All HCP Terraform editions (computed only from ordered source timestamps; organization scope). |
+| `hcp.terraform.run.active.oldest_age` | `hcp_terraform_run_active_oldest_age_seconds` | gauge | `s` | `organization`, `project` | `runs` | default | low | All HCP Terraform editions (run read permission; organization and project scope). |
+| `hcp.terraform.run.created` | `hcp_terraform_run_created_total` | counter | `{run}` | `organization`, `project`, `workspace` | `runs` | default | low | All HCP Terraform editions (run read permission). |
 | `hcp.terraform.assessment.count` | `hcp_terraform_assessment_count` | gauge | `{workspace}` | `organization`, `project`, `workspace` | `assessments` | default | low | Standard or Premium with health assessments enabled (workspace read permission). |
 | `hcp.terraform.agent.count` | `hcp_terraform_agent_count` | gauge | `{agent}` | `organization` | `agents` | default | low | Plan-dependent agent allowance (agent pool read permission). |
 | `hcp.terraform.policy.count` | `hcp_terraform_policy_count` | gauge | `{check}` | `organization`, `project`, `workspace` | `policy` | opt-in | low | Free (limited), Standard or Premium (run read permission). |
@@ -207,6 +209,33 @@ Distribution of HCP Terraform run phase durations computed from ordered source t
 - **Extra dimensions**:
   - `phase` (Prometheus: `phase`): Measured run phase. Allowed values: `queue`, `plan`, `apply`, `total`, `unknown`.
   - `outcome` (Prometheus: `outcome`): Terminal run outcome. Allowed values: `applied`, `planned_and_finished`, `planned_and_saved`, `errored`, `canceled`, `discarded`, `unknown`.
+
+### `hcp.terraform.run.active.oldest_age`
+
+Age of the oldest currently active HCP Terraform run in each phase, measured from entering its current status (creation time when the status timestamp is absent). Absent for phases with no active run.
+
+- **Prometheus family**: `hcp_terraform_run_active_oldest_age_seconds` (series: `hcp_terraform_run_active_oldest_age_seconds`)
+- **Type and unit**: `gauge`, unit `s`
+- **Allowed scopes**: `organization`, `project`
+- **Collector**: `runs` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (run read permission; organization and project scope).
+- **Extra dimensions**:
+  - `phase` (Prometheus: `phase`): Current active run phase. Allowed values: `pending`, `queued`, `planning`, `cost_estimating`, `policy_checking`, `awaiting_confirmation`, `applying`, `unknown`.
+
+### `hcp.terraform.run.created`
+
+Cumulative count of HCP Terraform runs first observed by the collector, by creation source and operation.
+
+- **Prometheus family**: `hcp_terraform_run_created_total` (series: `hcp_terraform_run_created_total`)
+- **Type and unit**: `counter`, unit `{run}`
+- **Allowed scopes**: `organization`, `project`, `workspace`
+- **Collector**: `runs` (default)
+- **Sensitivity**: `low`
+- **Availability**: All HCP Terraform editions (run read permission).
+- **Extra dimensions**:
+  - `source` (Prometheus: `source`): How the run was created. Allowed values: `tfe-configuration-version`, `tfe-api`, `tfe-ui`, `unknown`.
+  - `operation` (Prometheus: `operation`): Run operation type. Allowed values: `plan_apply`, `plan_only`, `refresh_only`, `destroy`, `save_plan`, `unknown`.
 
 ### `hcp.terraform.assessment.count`
 
@@ -388,6 +417,8 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp.terraform.run.active` | 1 | 0 | 8 | 80 | 8000 | 8088 |
 | `hcp.terraform.run.completed` | 1 | 0 | 48 | 480 | 48000 | 48528 |
 | `hcp.terraform.run.duration` | 14 | 0 | 490 | 0 | 0 | 490 |
+| `hcp.terraform.run.active.oldest_age` | 1 | 0 | 8 | 80 | 0 | 88 |
+| `hcp.terraform.run.created` | 1 | 0 | 24 | 240 | 24000 | 24264 |
 | `hcp.terraform.assessment.count` | 1 | 0 | 7 | 70 | 7000 | 7077 |
 | `hcp.terraform.agent.count` | 1 | 0 | 25 | 0 | 0 | 25 |
 | `hcp2otel.collection.age` | 1 | 0 | 19 | 0 | 0 | 19 |
@@ -397,4 +428,4 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp2otel.request.count` | 1 | 238 | 238 | 0 | 0 | 476 |
 | `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
 | `hcp2otel.cardinality.excluded` | 1 | 0 | 4 | 0 | 0 | 4 |
-| **Total** | | | | | | **83559** |
+| **Total** | | | | | | **107911** |

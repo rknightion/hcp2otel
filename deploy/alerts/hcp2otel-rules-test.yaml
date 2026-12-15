@@ -726,3 +726,38 @@ tests:
             exp_annotations:
               summary: "hcp2otel collector state reports a capability that is unavailable for org-synth-03"
               description: "Collector state for organization org-synth-03 has a scheduler failure class of unavailable: the plan or API does not offer the capability. This is a stable answer, not an outage, so it does not page; a different failure class or coverage raises Hcp2OtelCollectorUnhealthy."
+  # 10. A run stuck awaiting confirmation or pending past the threshold alerts once
+  # the collector is fresh. Younger runs, other phases and stale collections stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stuck-11",collector="runs",coverage="healthy"}'
+        values: '1+0x30'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stuck-11",collector="runs"}'
+        values: '40+0x30'
+      - series: 'hcp_terraform_run_active_oldest_age_seconds{scope="organization",hcp_organization_id="org-stuck-11",phase="awaiting_confirmation"}'
+        values: '15000+60x30'
+      - series: 'hcp_terraform_run_active_oldest_age_seconds{scope="organization",hcp_organization_id="org-stuck-11",phase="pending"}'
+        values: '600+60x30'
+      - series: 'hcp_terraform_run_active_oldest_age_seconds{scope="organization",hcp_organization_id="org-stuck-11",phase="planning"}'
+        values: '90000+60x30'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-staleage-12",collector="runs",coverage="healthy"}'
+        values: '1+0x30'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-staleage-12",collector="runs"}'
+        values: '3600+0x30'
+      - series: 'hcp_terraform_run_active_oldest_age_seconds{scope="organization",hcp_organization_id="org-staleage-12",phase="pending"}'
+        values: '90000+60x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: Hcp2OtelRunStuck
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: Hcp2OtelRunStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: runs
+              hcp_organization_id: org-stuck-11
+              phase: awaiting_confirmation
+            exp_annotations:
+              summary: "HCP Terraform run stuck in awaiting_confirmation in org-stuck-11"
+              description: "The oldest run in the awaiting_confirmation phase in org-stuck-11 has been there for 4h 30m 0s."

@@ -160,6 +160,7 @@ const (
 	AttrPhase         = "phase"
 	AttrOutcome       = "outcome"
 	AttrOperation     = "operation"
+	AttrSource        = "source"
 	AttrResult        = "result"
 	AttrPool          = "pool"
 	AttrStatus        = "status"

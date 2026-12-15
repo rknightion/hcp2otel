@@ -610,6 +610,128 @@
     }
   },
   {
+    "name": "hcp.terraform.run.active.oldest_age",
+    "kind": "gauge",
+    "unit": "s",
+    "allowed_scopes": [
+      "organization",
+      "project"
+    ],
+    "collector": "runs",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (run read permission; organization and project scope).",
+    "dimensions": [
+      {
+        "key": "phase",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "pending",
+          "queued",
+          "planning",
+          "cost_estimating",
+          "policy_checking",
+          "awaiting_confirmation",
+          "applying",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "project",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "phase",
+          "Value": "pending"
+        },
+        {
+          "Key": "scope",
+          "Value": "project"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.run.created",
+    "kind": "counter",
+    "unit": "{run}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "runs",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "All HCP Terraform editions (run read permission).",
+    "dimensions": [
+      {
+        "key": "source",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "tfe-configuration-version",
+          "tfe-api",
+          "tfe-ui",
+          "unknown"
+        ]
+      },
+      {
+        "key": "operation",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "plan_apply",
+          "plan_only",
+          "refresh_only",
+          "destroy",
+          "save_plan",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "operation",
+          "Value": "plan_apply"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        },
+        {
+          "Key": "source",
+          "Value": "tfe-configuration-version"
+        }
+      ],
+      "value": 7
+    }
+  },
+  {
     "name": "hcp.terraform.assessment.count",
     "kind": "gauge",
     "unit": "{workspace}",
