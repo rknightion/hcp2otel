@@ -37,6 +37,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/agents"
+	"github.com/rknightion/hcp2otel/internal/terraform/audit"
 	"github.com/rknightion/hcp2otel/internal/terraform/cost"
 	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
@@ -59,6 +60,7 @@ func fullPrometheusCatalogue(t *testing.T) (map[string]promCatalogueEntry, map[s
 	extras = append(extras, policy.ExtraInstruments()...)
 	extras = append(extras, rundetail.ExtraInstruments()...)
 	extras = append(extras, cost.ExtraInstruments()...)
+	extras = append(extras, audit.ExtraInstruments()...)
 
 	cat, err := app.BuildCatalogue(extras...)
 	if err != nil {
@@ -1399,5 +1401,67 @@ func TestObservability_ExporterInstancesPanelCountsBothTargetInfoSeries(t *testi
 	want = strings.NewReplacer("${telemetry.DefaultServiceName}", telemetry.DefaultServiceName, "${promexporter.TargetInfoMetricName}", promexporter.TargetInfoMetricName).Replace(want)
 	if exprs[0] != want {
 		t.Fatalf("panel %q expr = %s, want %s", title, exprs[0], want)
+	}
+}
+
+// TestObservability_NewFamilyPanels pins one panel per newer metric family so a
+// dashboard edit cannot silently drop them. Each panel must query its family;
+// the generic dashboard test checks the rest of the conventions.
+func TestObservability_NewFamilyPanels(t *testing.T) {
+	cases := []struct {
+		file, title string
+		want        []string
+	}{
+		{"hcp2otel-overview.json", "Idle Workspaces by Age Band", []string{"hcp_terraform_workspace_idle_count", "idle_band"}},
+		{"hcp2otel-overview.json", "Worst Workspaces by Run Failures", []string{"hcp_terraform_workspace_run_failures", "hcp_terraform_workspace_policy_check_failures", "hcp_terraform_workspace_kpi_runs", "hcp_terraform_workspace_plan_duration_average_seconds", "hcp_terraform_workspace_apply_duration_average_seconds", "topk("}},
+		{"hcp2otel-overview.json", "Unavailable Collectors (stable capability)", []string{"hcp2otel_collection_failure", "failure_class=\"unavailable\""}},
+		{"hcp2otel-runs.json", "Oldest Active Run Age by Phase", []string{"hcp_terraform_run_active_oldest_age_seconds", "phase"}},
+		{"hcp2otel-runs.json", "Run Creations by Source", []string{"hcp_terraform_run_created_total", "source"}},
+		{"hcp2otel-governance.json", "Workspace Setting Posture", []string{"hcp_terraform_workspace_setting_count", "setting"}},
+		{"hcp2otel-governance.json", "Run Task Posture", []string{"hcp_terraform_run_task_count", "enforcement"}},
+		{"hcp2otel-governance.json", "Audit Events by Resource Type", []string{"hcp_terraform_audit_event_count_total", "resource_type"}},
+		{"hcp2otel-governance.json", "Audit Events by Action", []string{"hcp_terraform_audit_event_count_total", "action"}},
+		{"hcp2otel-expiry.json", "Organization Memberships by Status", []string{"hcp_terraform_organization_membership_count", "status"}},
+		{"hcp2otel-exporter-health.json", "Collector Failure Class", []string{"hcp2otel_collection_failure", "failure_class"}},
+	}
+	for _, tc := range cases {
+		raw, err := os.ReadFile(filepath.Join("grafana", "dashboards", tc.file))
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.file, err)
+		}
+		var doc struct {
+			Panels []struct {
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				Targets     []struct {
+					Expr string `json:"expr"`
+				} `json:"targets"`
+			} `json:"panels"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.file, err)
+		}
+		found := false
+		for _, p := range doc.Panels {
+			if p.Title != tc.title {
+				continue
+			}
+			found = true
+			if strings.TrimSpace(p.Description) == "" {
+				t.Errorf("%s panel %q needs a description", tc.file, tc.title)
+			}
+			var all strings.Builder
+			for _, tgt := range p.Targets {
+				all.WriteString(tgt.Expr + "\n")
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(all.String(), w) {
+					t.Errorf("%s panel %q missing %q in queries: %s", tc.file, tc.title, w, all.String())
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s has no panel titled %q", tc.file, tc.title)
+		}
 	}
 }
