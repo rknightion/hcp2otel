@@ -254,7 +254,7 @@ groups:
 
       - alert: Hcp2OtelRunsQueuedHigh
         expr: |
-          sum by (hcp_organization_id) (hcp_terraform_run_active{scope="organization",phase="queued"})
+          sum by (hcp_organization_id) (hcp_terraform_run_active{scope="organization",phase=~"pending|queued"})
           >= on() group_left() (hcp2otel:threshold:runs_queued_high or on() vector(10))
           and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="runs",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
@@ -267,7 +267,7 @@ groups:
           component: runs
         annotations:
           summary: "Sustained queued HCP Terraform runs in {{ $labels.hcp_organization_id }}"
-          description: "Organization {{ $labels.hcp_organization_id }} has {{ $value | printf \"%.0f\" }} runs in queued phase for 10m."
+          description: "Organization {{ $labels.hcp_organization_id }} has {{ $value | printf \"%.0f\" }} runs in the pending or queued phase for 10m."
 
   - name: hcp2otel.alerts.drift
     rules:

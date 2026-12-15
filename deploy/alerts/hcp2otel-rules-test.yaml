@@ -177,7 +177,7 @@ tests:
               hcp_organization_id: org-synth-01
             exp_annotations:
               summary: "Sustained queued HCP Terraform runs in org-synth-01"
-              description: "Organization org-synth-01 has 12 runs in queued phase for 10m."
+              description: "Organization org-synth-01 has 12 runs in the pending or queued phase for 10m."
 
   # 5. Stale assessments and drift alerts with freshness guards.
   - interval: 1m
@@ -504,3 +504,48 @@ tests:
       - eval_time: 12m
         alertname: Hcp2OtelRunsQueuedHigh
         exp_alerts: []
+
+  # 9. Live HCP Terraform reports waiting runs in the pending phase, so queue
+  # depth must count pending as well as queued runs.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-pending-08",collector="runs",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-pending-08",collector="runs"}'
+        values: '40+0x20'
+      - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-pending-08",phase="pending"}'
+        values: '12+0x20'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-mixed-09",collector="runs",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-mixed-09",collector="runs"}'
+        values: '40+0x20'
+      - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-mixed-09",phase="pending"}'
+        values: '6+0x20'
+      - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-mixed-09",phase="queued"}'
+        values: '6+0x20'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-low-10",collector="runs",coverage="healthy"}'
+        values: '1+0x20'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-low-10",collector="runs"}'
+        values: '40+0x20'
+      - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-low-10",phase="pending"}'
+        values: '4+0x20'
+      - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-low-10",phase="planning"}'
+        values: '30+0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: Hcp2OtelRunsQueuedHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: runs
+              hcp_organization_id: org-pending-08
+            exp_annotations:
+              summary: "Sustained queued HCP Terraform runs in org-pending-08"
+              description: "Organization org-pending-08 has 12 runs in the pending or queued phase for 10m."
+          - exp_labels:
+              severity: warning
+              component: runs
+              hcp_organization_id: org-mixed-09
+            exp_annotations:
+              summary: "Sustained queued HCP Terraform runs in org-mixed-09"
+              description: "Organization org-mixed-09 has 12 runs in the pending or queued phase for 10m."
