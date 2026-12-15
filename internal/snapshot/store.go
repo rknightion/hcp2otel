@@ -109,8 +109,12 @@ type Store struct {
 	// failureClass holds the scheduler's last job result class per partition. It is
 	// in-memory only and absent (none) until a job has reported after a restart.
 	failureClass map[PartitionKey]string
-	counters     map[string]*counterRecord
-	histograms   map[string]*histogramRecord
+	// orgIDResolver maps a configured organisation name to its immutable ID (empty
+	// while unknown). Scheduler jobs of name-only organisations are keyed by name
+	// until the ID is learned, but partitions are published under the ID.
+	orgIDResolver func(name string) string
+	counters      map[string]*counterRecord
+	histograms    map[string]*histogramRecord
 }
 
 // NewStore creates a new Store with the given options.
@@ -321,6 +325,16 @@ func (s *Store) RecordFailureClass(key PartitionKey, class string) {
 		return
 	}
 	s.failureClass[key] = class
+}
+
+// SetOrganizationIDResolver sets the lookup used to re-key failure classes that
+// the scheduler reported under a configured organisation name onto the immutable
+// organisation ID. While the resolver returns "" the class is simply not
+// attributed: a name is never published as an organisation ID.
+func (s *Store) SetOrganizationIDResolver(resolve func(name string) string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.orgIDResolver = resolve
 }
 
 const failureClassNone = "none"
@@ -857,7 +871,8 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 	for _, p := range s.partitions {
 		partitions = append(partitions, p)
 	}
-	failureClasses := maps.Clone(s.failureClass)
+	rawFailureClasses := maps.Clone(s.failureClass)
+	resolveOrgID := s.orgIDResolver
 	counters := make([]CounterPoint, 0, len(s.counters))
 	for _, rec := range s.counters {
 		obs := rec.obs.Clone()
@@ -880,6 +895,18 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 		})
 	}
 	s.mu.RUnlock()
+
+	failureClasses := make(map[PartitionKey]string, len(rawFailureClasses))
+	for k, class := range rawFailureClasses {
+		if resolveOrgID != nil {
+			if id := resolveOrgID(k.OrganizationID); id != "" {
+				k.OrganizationID = id
+			}
+		}
+		if failureClassSeverity(class) >= failureClassSeverity(failureClasses[k]) {
+			failureClasses[k] = class
+		}
+	}
 
 	slices.SortFunc(partitions, func(a, b *partitionRecord) int {
 		return comparePartitionKey(a.key, b.key)

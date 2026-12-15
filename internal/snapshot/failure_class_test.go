@@ -76,3 +76,37 @@ func TestCollectionFailureGaugeFollowsSchedulerClass(t *testing.T) {
 	store.RemovePartition(b)
 	assertCollectionFailure(t, store.Read(), "org-alpha", "inventory", "unavailable")
 }
+
+func TestCollectionFailureClassReportedUnderNameResolvesToImmutableID(t *testing.T) {
+	t0 := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	store, err := snapshot.NewStore(snapshot.WithClock(newFakeClock(t0).Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	byID := snapshot.PartitionKey{Product: "terraform", Host: "app.terraform.io", OrganizationID: "org-alpha", Collector: "stacks", Scope: telemetry.ScopeOrganization}
+	byName := byID
+	byName.OrganizationID = "alpha-name"
+	if err := store.RecordFailure(byID, snapshot.CoverageUnavailable, time.Minute, t0, "404"); err != nil {
+		t.Fatalf("RecordFailure: %v", err)
+	}
+	known := ""
+	store.SetOrganizationIDResolver(func(name string) string {
+		if name == "alpha-name" {
+			return known
+		}
+		return ""
+	})
+
+	// ID not yet known: the class is not attributed and the name is never published.
+	store.RecordFailureClass(byName, "unavailable")
+	view := store.Read()
+	assertCollectionFailure(t, view, "org-alpha", "stacks", "none")
+	for _, g := range view.Gauges {
+		if g.OrganizationID == "alpha-name" {
+			t.Fatalf("name published as organisation ID: %+v", g)
+		}
+	}
+
+	known = "org-alpha"
+	assertCollectionFailure(t, store.Read(), "org-alpha", "stacks", "unavailable")
+}
