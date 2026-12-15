@@ -538,6 +538,34 @@ func (s *Server) buildRoutes() []routeDef {
 			},
 		},
 		{
+			template: "/api/v2/organizations/{organization_name}/organization-memberships",
+			methods:  readMethods,
+			handle: func(w http.ResponseWriter, r *http.Request, p map[string]string, shaping []FaultRule) int {
+				if !s.orgExists(p["organization_name"]) {
+					return notFoundResource(w, "organization", p["organization_name"])
+				}
+				items := s.dataset.filterByRel(s.dataset.organizationMemberships, "organization", p["organization_name"])
+				counts := map[string]int{"total": len(items), "active": 0, "invited": 0}
+				for _, it := range items {
+					if st, _ := it.Attributes["status"].(string); st == "active" || st == "invited" {
+						counts[st]++
+					}
+				}
+				return s.serveListWithMeta(w, r, items, true, shaping, map[string]any{"status-counts": counts})
+			},
+		},
+		{
+			template: "/api/v2/organizations/{organization_name}/tasks",
+			methods:  readMethods,
+			handle: func(w http.ResponseWriter, r *http.Request, p map[string]string, shaping []FaultRule) int {
+				if !s.orgExists(p["organization_name"]) {
+					return notFoundResource(w, "organization", p["organization_name"])
+				}
+				items := s.dataset.filterByRel(s.dataset.runTasks, "organization", p["organization_name"])
+				return s.serveList(w, r, items, true, shaping)
+			},
+		},
+		{
 			template: "/api/v2/organizations/{organization_name}/metrics-tokens",
 			methods:  readMethods,
 			handle: func(w http.ResponseWriter, r *http.Request, p map[string]string, shaping []FaultRule) int {
@@ -867,6 +895,12 @@ func (s *Server) serveSingleResource(w http.ResponseWriter, r *http.Request, ite
 }
 
 func (s *Server) serveList(w http.ResponseWriter, r *http.Request, items []Resource, includeTotals bool, shaping []FaultRule) int {
+	return s.serveListWithMeta(w, r, items, includeTotals, shaping, nil)
+}
+
+// serveListWithMeta is serveList plus extra top-level meta members (for
+// example status-counts) merged beside meta.pagination.
+func (s *Server) serveListWithMeta(w http.ResponseWriter, r *http.Request, items []Resource, includeTotals bool, shaping []FaultRule, extraMeta map[string]any) int {
 	page, size, ok := s.parsePageParams(w, r, maxJSONAPIPageSize)
 	if !ok {
 		return http.StatusBadRequest
@@ -894,9 +928,13 @@ func (s *Server) serveList(w http.ResponseWriter, r *http.Request, items []Resou
 	}
 
 	links := buildJSONAPILinks(r, page, size, totalPages, prevPage, nextPage, includeTotals)
+	meta := map[string]any{"pagination": pagination}
+	for k, v := range extraMeta {
+		meta[k] = v
+	}
 	payload := map[string]any{
 		"data":  outItems,
-		"meta":  map[string]any{"pagination": pagination},
+		"meta":  meta,
 		"links": links,
 	}
 	if inc := s.dataset.resolveIncluded(pageItems, r.URL.Query().Get("include")); len(inc) > 0 {

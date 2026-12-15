@@ -132,6 +132,8 @@ var approvedRoutes = compileApprovedRoutes([]approvedRouteDef{
 	{AuthScopeAPI, "/api/v2/projects/{project_id}/notification-configurations", "notification_configurations", nil},
 	{AuthScopeAPI, "/api/v2/workspaces/{workspace_id}/run-triggers", "run_triggers", nil},
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/varsets", "variable_sets", nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/organization-memberships", "organization_memberships", nil},
+	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/tasks", "run_tasks", nil},
 
 	// Follow-up read-only metadata routes (#44, #45, #46, #47; AuthScopeAPI).
 	{AuthScopeAPI, "/api/v2/organizations/{organization_name}/feature-sets", "subscriptions", nil},

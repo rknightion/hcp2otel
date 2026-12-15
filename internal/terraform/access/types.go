@@ -19,6 +19,9 @@ const (
 	MetricTypedTokenCount     = "hcp.terraform.typed_token.count"      //nolint:gosec // metric instrument name, not a credential
 	MetricTokenTTLPolicyCount = "hcp.terraform.token_ttl_policy.count" //nolint:gosec // metric instrument name, not a credential
 	MetricTokenTTLMaxSeconds  = "hcp.terraform.token_ttl.max"          //nolint:gosec // metric instrument name, not a credential
+
+	MetricOrganizationMembershipCount = "hcp.terraform.organization_membership.count"
+	MetricRunTaskCount                = "hcp.terraform.run_task.count"
 )
 
 // Bounded dimension keys for access collector extra instruments.
@@ -28,6 +31,10 @@ const (
 	AttrMemberType  = "member_type"
 	AttrGrantType   = "grant_type"
 	AttrTokenType   = "token_type" //nolint:gosec // metric attribute key, not a credential
+
+	AttrRunTaskEnabled     = "enabled"
+	AttrRunTaskGlobal      = "global"
+	AttrRunTaskEnforcement = "enforcement"
 )
 
 // Bounded enumeration values for access collector extra instruments.
@@ -37,6 +44,16 @@ var (
 	MemberTypes       = []string{"user", "service_account", telemetry.ValueUnknown}
 	GrantTypes        = []string{"organization_access", "token_management", telemetry.ValueUnknown}
 	TokenTypes        = []string{"organization", "team", "user", "agent", "audit", telemetry.ValueUnknown}
+
+	// OrganizationMembershipStatuses are the organization membership states
+	// reported by meta.status-counts; unknown holds any remainder of total.
+	OrganizationMembershipStatuses = []string{"active", "invited", telemetry.ValueUnknown}
+	// RunTaskBools are the true/false values of the run task enabled and global
+	// dimensions; unknown covers an enabled attribute the API omitted.
+	RunTaskBools = []string{"true", "false", telemetry.ValueUnknown}
+	// RunTaskEnforcements are the global run task enforcement levels; none is
+	// reported for tasks without a global configuration.
+	RunTaskEnforcements = []string{"advisory", "mandatory", "none", telemetry.ValueUnknown}
 )
 
 // ExtraInstruments returns the validated team, membership, grant, and revoked
@@ -190,6 +207,60 @@ func ExtraInstruments() []telemetry.Instrument {
 			Availability: "Plus or Enterprise (organization read permission).",
 			Sensitivity:  telemetry.SensitivityLow,
 		},
+		{
+			Name:          MetricOrganizationMembershipCount,
+			Description:   "Number of organization memberships (seats) by membership status, read from meta.status-counts without listing members.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{membership}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           telemetry.AttrStatus,
+					Description:   "Organization membership status; unknown holds any remainder of the reported total.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: OrganizationMembershipStatuses,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      telemetry.DefaultOptIn,
+			Availability: "Organization read access (omitted when the membership read is denied or hidden).",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
+		{
+			Name:          MetricRunTaskCount,
+			Description:   "Number of organization run tasks by enabled state, global configuration and global enforcement level, without task names, URLs or HMAC keys.",
+			Kind:          telemetry.KindGauge,
+			Unit:          "{task}",
+			AllowedScopes: orgOnly,
+			Dimensions: []telemetry.DimensionSpec{
+				{
+					Key:           AttrRunTaskEnabled,
+					Description:   "Whether the run task is enabled.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: RunTaskBools,
+					Required:      true,
+				},
+				{
+					Key:           AttrRunTaskGlobal,
+					Description:   "Whether the run task applies to all workspaces through a global configuration.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: RunTaskBools,
+					Required:      true,
+				},
+				{
+					Key:           AttrRunTaskEnforcement,
+					Description:   "Global configuration enforcement level; none for tasks without a global configuration.",
+					Kind:          telemetry.DimensionEnum,
+					AllowedValues: RunTaskEnforcements,
+					Required:      true,
+				},
+			},
+			Collector:    "tokens",
+			Default:      telemetry.DefaultOptIn,
+			Availability: "Standard edition and above with organization read access (omitted when the run task read is denied or hidden).",
+			Sensitivity:  telemetry.SensitivityLow,
+		},
 	}
 
 	out := make([]telemetry.Instrument, len(defs))
@@ -199,32 +270,45 @@ func ExtraInstruments() []telemetry.Instrument {
 	return out
 }
 
+// RunTaskKey is the bounded grouping of one run task posture series.
+type RunTaskKey struct {
+	Enabled     string
+	Global      string
+	Enforcement string
+}
+
 // OrgAccessSummary is an immutable, privacy-safe summary of one organization's
 // access, membership, grant, and team token collection scan. It never contains
 // token values, token IDs, descriptions, team names, user IDs, usernames, or
 // email addresses.
 type OrgAccessSummary struct {
-	OrganizationName            string
-	OrganizationID              string
-	Host                        string
-	CollectedAt                 time.Time
-	Coverage                    snapshot.Coverage
-	TeamsDenied                 bool
-	TokensDenied                bool
-	VisibleTeams                int
-	AccessibleTokenTeams        int
-	InaccessibleTokenTeams      int
-	TeamsByVisibility           map[string]int
-	KnownMemberships            int
-	UnknownMembershipTeams      int
-	MembershipsByType           map[string]int
-	GrantsByType                map[string]int
-	UnknownGrantTeams           int
-	ActiveTokensByBand          map[string]int
-	RevokedTokens               int
-	TokenTTLPoliciesDenied      bool
-	OrgTokenDenied              bool
-	AgentTokensDenied           bool
+	OrganizationName       string
+	OrganizationID         string
+	Host                   string
+	CollectedAt            time.Time
+	Coverage               snapshot.Coverage
+	TeamsDenied            bool
+	TokensDenied           bool
+	VisibleTeams           int
+	AccessibleTokenTeams   int
+	InaccessibleTokenTeams int
+	TeamsByVisibility      map[string]int
+	KnownMemberships       int
+	UnknownMembershipTeams int
+	MembershipsByType      map[string]int
+	GrantsByType           map[string]int
+	UnknownGrantTeams      int
+	ActiveTokensByBand     map[string]int
+	RevokedTokens          int
+	TokenTTLPoliciesDenied bool
+	OrgTokenDenied         bool
+	AgentTokensDenied      bool
+	MembershipsDenied      bool
+	RunTasksDenied         bool
+	// OrganizationMembershipsByStatus is nil when the membership read was denied or hidden.
+	OrganizationMembershipsByStatus map[string]int
+	// RunTasksByKey is nil when the run task read was denied or hidden.
+	RunTasksByKey               map[RunTaskKey]int
 	TokenTTLPoliciesByType      map[string]int
 	TokenTTLMaxSecondsByType    map[string]float64
 	OrgTokensByBand             map[string]int
@@ -259,6 +343,12 @@ func (s OrgAccessSummary) Clone() OrgAccessSummary {
 	}
 	if s.OrgTokensByBand != nil {
 		out.OrgTokensByBand = maps.Clone(s.OrgTokensByBand)
+	}
+	if s.OrganizationMembershipsByStatus != nil {
+		out.OrganizationMembershipsByStatus = maps.Clone(s.OrganizationMembershipsByStatus)
+	}
+	if s.RunTasksByKey != nil {
+		out.RunTasksByKey = maps.Clone(s.RunTasksByKey)
 	}
 	if s.AgentTokensByBand != nil {
 		out.AgentTokensByBand = maps.Clone(s.AgentTokensByBand)

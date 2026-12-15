@@ -1,0 +1,20 @@
+[
+  {
+    "id": "ou-ex-01",
+    "type": "organization-memberships",
+    "attributes": { "status": "active", "email": "member-one@example.invalid", "created-at": "2026-01-05T09:00:00Z" },
+    "relationships": { "organization": { "data": { "id": "example-org", "type": "organizations" } } }
+  },
+  {
+    "id": "ou-ex-02",
+    "type": "organization-memberships",
+    "attributes": { "status": "active", "email": "member-two@example.invalid", "created-at": "2026-02-10T09:00:00Z" },
+    "relationships": { "organization": { "data": { "id": "example-org", "type": "organizations" } } }
+  },
+  {
+    "id": "ou-ex-03",
+    "type": "organization-memberships",
+    "attributes": { "status": "invited", "email": "member-three@example.invalid", "created-at": "2026-12-01T09:00:00Z" },
+    "relationships": { "organization": { "data": { "id": "example-org", "type": "organizations" } } }
+  }
+]

@@ -25,6 +25,16 @@
 //   - Non-team credentials: user personal tokens, agent pool tokens, and
 //     organization tokens are outside this collector's scope.
 //
+// # Organization membership and run task posture
+//
+// Every scan also reads two cheap organization-level surfaces without extra
+// opt-in. GET /organizations/{organization_name}/organization-memberships is
+// requested once with page[size]=1 and only meta.status-counts is used; the
+// returned member is never decoded and include=user is never sent. GET
+// /organizations/{organization_name}/tasks is parsed for enabled and the
+// global configuration (enabled, enforcement-level) only. A 403 or 404 on
+// either read gives CoveragePartial and omits that read's metric, never zero.
+//
 // # Privacy and expiry rules
 //
 // Token expiry bands (expired, 0-7d, 7-30d, later, none, unknown) are

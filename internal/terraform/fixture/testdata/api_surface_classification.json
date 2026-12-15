@@ -3040,9 +3040,9 @@
       "privilege": "organization_read",
       "edition": "free",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred organization seat & 2FA posture signal (status, is-org-two-factor-required, rel:scim-identity); must strictly exclude email addresses.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "access_tokens",
+      "exclusion_reason": "",
+      "notes": "Active opt-in access collector (collectors.tokens): only meta.status-counts (total, active, invited) from a one-item page[size]=1 read; never include=user, and the returned membership resource is not decoded, so email is never retained."
     },
     {
       "tag": "organizations",
@@ -4622,9 +4622,9 @@
       "privilege": "organization_read",
       "edition": "standard",
       "cost": "low_org_page",
-      "collector": "deferred_candidate",
-      "exclusion_reason": "Deferred org-wide run-task integration inventory (enabled, global-configuration, category) excluding hmac-key, url and params.",
-      "notes": "Useful uncovered signal; candidate for follow-up collector issue."
+      "collector": "access_tokens",
+      "exclusion_reason": "",
+      "notes": "Active opt-in access collector (collectors.tokens): run task counts by enabled, global-configuration enabled and enforcement-level only; name, description, url, hmac-key and params are dropped at parse time."
     },
     {
       "tag": "run-tasks",

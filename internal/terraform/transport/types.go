@@ -131,10 +131,13 @@ type Links struct {
 
 // JSONAPIPage represents a decoded paginated JSON:API or Explorer response.
 type JSONAPIPage struct {
-	Data         []Resource
-	Included     []Resource
-	Pagination   Pagination
-	Links        Links
+	Data       []Resource
+	Included   []Resource
+	Pagination Pagination
+	Links      Links
+	// StatusCounts holds meta.status-counts (for example the organization
+	// membership totals); nil when the response carries none.
+	StatusCounts map[string]int
 	ResponseMeta ResponseMeta
 }
 
@@ -210,7 +213,8 @@ type rawJSONAPIPage struct {
 	Data     json.RawMessage `json:"data"`
 	Included []Resource      `json:"included"`
 	Meta     *struct {
-		Pagination *Pagination `json:"pagination"`
+		Pagination   *Pagination    `json:"pagination"`
+		StatusCounts map[string]int `json:"status-counts"`
 	} `json:"meta"`
 	Links Links `json:"links"`
 }
@@ -259,6 +263,9 @@ func decodeJSONAPIPage(body []byte) (*JSONAPIPage, error) {
 	}
 	if raw.Meta != nil && raw.Meta.Pagination != nil {
 		page.Pagination = *raw.Meta.Pagination
+	}
+	if raw.Meta != nil && len(raw.Meta.StatusCounts) > 0 {
+		page.StatusCounts = raw.Meta.StatusCounts
 	}
 	return page, nil
 }

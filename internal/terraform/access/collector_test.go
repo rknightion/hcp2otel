@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -69,8 +70,8 @@ func TestExtraInstrumentsCompatibleWithCatalogueAndPrometheus(t *testing.T) {
 	cat, store := newExtendedStore(t, clk)
 
 	extra := access.ExtraInstruments()
-	if len(extra) != 7 {
-		t.Fatalf("len(ExtraInstruments()) = %d, want 7", len(extra))
+	if len(extra) != 9 {
+		t.Fatalf("len(ExtraInstruments()) = %d, want 9", len(extra))
 	}
 	// Mutate returned slice to confirm defensive copy.
 	extra[0].Dimensions[0].AllowedValues[0] = "mutated"
@@ -972,10 +973,24 @@ type syntheticAccessServer struct {
 	agentPoolPages        [][]syntheticAgentPool
 	agentTokenPagesByPool map[string][][]syntheticToken
 	errorDetail           string
+
+	membershipsStatus int
+	membershipCounts  map[string]any
+	membershipQueries []string
+	tasksStatus       int
+	tasks             []syntheticRunTask
+}
+
+type syntheticRunTask struct {
+	ID         string
+	Attributes map[string]any
 }
 
 func newSyntheticAccessServer() *syntheticAccessServer {
 	return &syntheticAccessServer{
+		membershipsStatus:     http.StatusOK,
+		membershipCounts:      map[string]any{"total": 0, "active": 0, "invited": 0},
+		tasksStatus:           http.StatusOK,
 		teamsListStatus:       http.StatusOK,
 		teamTokensStatus:      http.StatusOK,
 		ttlPoliciesStatus:     http.StatusOK,
@@ -1275,6 +1290,42 @@ func (s *syntheticAccessServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 			}
 		}
 		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+
+	if r.URL.Path == "/api/v2/organizations/synth-org/organization-memberships" {
+		s.membershipQueries = append(s.membershipQueries, r.URL.RawQuery)
+		if s.membershipsStatus != http.StatusOK {
+			w.WriteHeader(s.membershipsStatus)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"status": fmt.Sprintf("%d", s.membershipsStatus), "title": "Error", "detail": s.errorDetail}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{
+				"id":         "ou-synth-1",
+				"type":       "organization-memberships",
+				"attributes": map[string]any{"status": "active", "email": "canary-member@example.invalid"},
+			}},
+			"meta": map[string]any{"status-counts": s.membershipCounts},
+		})
+		return
+	}
+
+	if r.URL.Path == "/api/v2/organizations/synth-org/tasks" {
+		if s.tasksStatus != http.StatusOK {
+			w.WriteHeader(s.tasksStatus)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"status": fmt.Sprintf("%d", s.tasksStatus), "title": "Error", "detail": s.errorDetail}},
+			})
+			return
+		}
+		items := make([]map[string]any, 0, len(s.tasks))
+		for _, tk := range s.tasks {
+			items = append(items, map[string]any{"id": tk.ID, "type": "tasks", "attributes": tk.Attributes})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
 		return
 	}
 
@@ -1687,5 +1738,178 @@ func TestExtendedTokenCanaryPrivacyExclusions(t *testing.T) {
 	assertNoCanaries(t, err.Error(), canaries)
 	for _, ps := range store.ReadAt(t2).Partitions {
 		assertNoCanaries(t, ps.LastError, canaries)
+	}
+}
+
+func runTaskAttrs(enabled bool, global *bool, enforcement string) map[string]any {
+	attrs := map[string]any{
+		"enabled":     enabled,
+		"name":        "canary-task-name",
+		"description": "canary-task-description",
+		"url":         "https://canary-task.example.invalid/hook",
+		"hmac-key":    "canary-hmac-key",
+	}
+	if global != nil {
+		attrs["global-configuration"] = map[string]any{
+			"enabled":           *global,
+			"stages":            []string{"pre-plan", "post-plan"},
+			"enforcement-level": enforcement,
+		}
+	}
+	return attrs
+}
+
+func collectPosture(t *testing.T, srv *syntheticAccessServer) (access.OrgAccessSummary, *snapshot.Store, time.Time, error) {
+	t.Helper()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	_, store := newExtendedStore(t, clk)
+	coll, err := access.NewCollector(access.Config{Writer: store, Clock: clk.Now})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	org := config.OrganizationConfig{Name: "synth-org", ID: "org-synth-1", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+	summary, err := coll.Collect(context.Background(), org, client)
+	return summary, store, now, err
+}
+
+func countInstrument(rv *snapshot.ReadView, instrument string) int {
+	n := 0
+	for _, g := range rv.Gauges {
+		if g.Instrument == instrument {
+			n++
+		}
+	}
+	return n
+}
+
+func TestOrganizationMembershipAndRunTaskPosture(t *testing.T) {
+	srv := newSyntheticAccessServer()
+	srv.teams = []syntheticTeam{{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)}}
+	srv.membershipCounts = map[string]any{"total": 14, "active": 11, "invited": 2}
+	yes, no := boolPtr(true), boolPtr(false)
+	srv.tasks = []syntheticRunTask{
+		{ID: "task-1", Attributes: runTaskAttrs(true, nil, "")},
+		{ID: "task-2", Attributes: runTaskAttrs(true, nil, "")},
+		{ID: "task-3", Attributes: runTaskAttrs(false, no, "mandatory")},
+		{ID: "task-4", Attributes: runTaskAttrs(true, yes, "mandatory")},
+		{ID: "task-5", Attributes: runTaskAttrs(true, yes, "advisory")},
+		{ID: "task-6", Attributes: runTaskAttrs(false, yes, "advisory")},
+		{ID: "task-7", Attributes: runTaskAttrs(true, yes, "surprise-level")},
+	}
+
+	summary, store, now, err := collectPosture(t, srv)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if summary.Coverage != snapshot.CoverageHealthy {
+		t.Fatalf("coverage = %v, want healthy: %+v", summary.Coverage, summary)
+	}
+	rv := store.ReadAt(now)
+
+	status := func(v string) telemetry.Attribute { return telemetry.Attribute{Key: telemetry.AttrStatus, Value: v} }
+	assertGauge(t, rv.Gauges, access.MetricOrganizationMembershipCount, "org-synth-1", 11, status("active"))
+	assertGauge(t, rv.Gauges, access.MetricOrganizationMembershipCount, "org-synth-1", 2, status("invited"))
+	assertGauge(t, rv.Gauges, access.MetricOrganizationMembershipCount, "org-synth-1", 1, status("unknown"))
+	if n := countInstrument(rv, access.MetricOrganizationMembershipCount); n != 3 {
+		t.Fatalf("membership series = %d, want 3 (active, invited, unknown remainder; total is derived, never emitted)", n)
+	}
+
+	task := func(enabled, global, enf string, want float64) {
+		t.Helper()
+		assertGauge(t, rv.Gauges, access.MetricRunTaskCount, "org-synth-1", want,
+			telemetry.Attribute{Key: access.AttrRunTaskEnabled, Value: enabled},
+			telemetry.Attribute{Key: access.AttrRunTaskGlobal, Value: global},
+			telemetry.Attribute{Key: access.AttrRunTaskEnforcement, Value: enf})
+	}
+	task("true", "false", "none", 2)
+	task("false", "false", "none", 1)
+	task("true", "true", "mandatory", 1)
+	task("false", "true", "mandatory", 0)
+	task("true", "true", "advisory", 1)
+	task("false", "true", "advisory", 1)
+	task("true", "true", "unknown", 1)
+	// 6 zero-filled valid combinations plus the one unexpected enforcement level.
+	if n := countInstrument(rv, access.MetricRunTaskCount); n != 7 {
+		t.Fatalf("run task series = %d, want 7", n)
+	}
+
+	if q := srv.membershipQueries; len(q) != 1 {
+		t.Fatalf("membership queries = %v, want exactly one request", q)
+	} else if v, _ := url.ParseQuery(q[0]); v.Get("page[size]") != "1" || v.Has("include") {
+		t.Fatalf("membership query = %q, want page[size]=1 and no include", q[0])
+	}
+	for _, q := range srv.membershipQueries {
+		if strings.Contains(q, "include") {
+			t.Fatalf("membership read must never include=user: %q", q)
+		}
+	}
+
+	// Task names, descriptions, URLs, HMAC keys and member emails never surface.
+	blob := fmt.Sprintf("%+v %+v", summary, rv.Gauges)
+	assertNoCanaries(t, blob, []string{"canary-task-name", "canary-task-description", "canary-task.example", "canary-hmac-key", "canary-member"})
+}
+
+func TestOrganizationMembershipAndRunTaskDenialIsPartialPerRead(t *testing.T) {
+	for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(fmt.Sprintf("memberships_%d", code), func(t *testing.T) {
+			srv := newSyntheticAccessServer()
+			srv.teams = []syntheticTeam{{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)}}
+			srv.membershipsStatus = code
+			srv.tasks = []syntheticRunTask{{ID: "task-1", Attributes: runTaskAttrs(true, nil, "")}}
+			summary, store, now, err := collectPosture(t, srv)
+			if err != nil {
+				t.Fatalf("Collect must not fail on %d: %v", code, err)
+			}
+			if summary.Coverage != snapshot.CoveragePartial || !summary.MembershipsDenied || summary.RunTasksDenied {
+				t.Fatalf("unexpected summary: %+v", summary)
+			}
+			rv := store.ReadAt(now)
+			if n := countInstrument(rv, access.MetricOrganizationMembershipCount); n != 0 {
+				t.Fatalf("fabricated %d membership series for a %d read", n, code)
+			}
+			assertGauge(t, rv.Gauges, access.MetricRunTaskCount, "org-synth-1", 1,
+				telemetry.Attribute{Key: access.AttrRunTaskEnabled, Value: "true"},
+				telemetry.Attribute{Key: access.AttrRunTaskGlobal, Value: "false"})
+			assertCollectionStatus(t, rv.Gauges, "org-synth-1", "tokens", snapshot.CoveragePartial, 1)
+		})
+		t.Run(fmt.Sprintf("tasks_%d", code), func(t *testing.T) {
+			srv := newSyntheticAccessServer()
+			srv.teams = []syntheticTeam{{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)}}
+			srv.membershipCounts = map[string]any{"total": 3, "active": 3, "invited": 0}
+			srv.tasksStatus = code
+			summary, store, now, err := collectPosture(t, srv)
+			if err != nil {
+				t.Fatalf("Collect must not fail on %d: %v", code, err)
+			}
+			if summary.Coverage != snapshot.CoveragePartial || !summary.RunTasksDenied || summary.MembershipsDenied {
+				t.Fatalf("unexpected summary: %+v", summary)
+			}
+			rv := store.ReadAt(now)
+			if n := countInstrument(rv, access.MetricRunTaskCount); n != 0 {
+				t.Fatalf("fabricated %d run task series for a %d read", n, code)
+			}
+			assertGauge(t, rv.Gauges, access.MetricOrganizationMembershipCount, "org-synth-1", 3,
+				telemetry.Attribute{Key: telemetry.AttrStatus, Value: "active"})
+		})
+	}
+}
+
+func TestMembershipStatusCountsMissingIsPartialNotZero(t *testing.T) {
+	srv := newSyntheticAccessServer()
+	srv.teams = []syntheticTeam{{ID: "team-a", Visibility: "organization", UsersCount: intPtr(2), AllowMemberTokenManagement: boolPtr(true)}}
+	srv.membershipCounts = nil
+	summary, store, now, err := collectPosture(t, srv)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if summary.Coverage != snapshot.CoveragePartial {
+		t.Fatalf("coverage = %v, want partial", summary.Coverage)
+	}
+	if n := countInstrument(store.ReadAt(now), access.MetricOrganizationMembershipCount); n != 0 {
+		t.Fatalf("fabricated %d membership series without status-counts", n)
 	}
 }
