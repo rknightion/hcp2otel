@@ -90,10 +90,31 @@ func TestBudgetRollingPrincipalLimitSharedAcrossTwoOrgs(t *testing.T) {
 		}(org)
 	}
 
+	// waitRecorded blocks until n granted goroutines have stamped their grant
+	// time, so the fake clock never moves while a grant is still unrecorded
+	// (otherwise a t=1s grant can be stamped at t=2.5s and fake a burst).
+	waitRecorded := func(n int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			mu.Lock()
+			got := len(timestamps)
+			mu.Unlock()
+			if got >= n {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("only %d of %d grants recorded", got, n)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+
 	// 10 should succeed at t=0, leaving 15 waiters.
 	if err := clk.WaitForWaiters(ctx, 15); err != nil {
 		t.Fatalf("WaitForWaiters(15): %v", err)
 	}
+	waitRecorded(10)
 
 	// Step through 100ms increments to verify strict sliding window enforcement
 	// (no premature refill before a full 1s elapses).
@@ -104,6 +125,7 @@ func TestBudgetRollingPrincipalLimitSharedAcrossTwoOrgs(t *testing.T) {
 			if err := clk.WaitForWaiters(ctx, 5); err != nil {
 				t.Fatalf("WaitForWaiters(5) at t=1s: %v", err)
 			}
+			waitRecorded(20)
 		}
 	}
 
