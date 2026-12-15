@@ -48,6 +48,9 @@ type Collector struct {
 
 	mu       sync.RWMutex
 	orgState map[string]*orgRuntimeState
+	// published holds partitions that have retained good gauges from a
+	// successful scan; their expiry must keep following the scan interval.
+	published map[snapshot.PartitionKey]struct{}
 }
 
 // NewCollector constructs a validated Stacks Collector.
@@ -106,6 +109,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		includeDeployments:        cfg.IncludeDeployments,
 		clock:                     clk,
 		orgState:                  make(map[string]*orgRuntimeState),
+		published:                 make(map[snapshot.PartitionKey]struct{}),
 	}, nil
 }
 
@@ -137,6 +141,19 @@ func (c *Collector) CollectAt(
 	collectedAt time.Time,
 	interval time.Duration,
 ) (OrgStacksSummary, error) {
+	return c.collectAt(ctx, org, client, collectedAt, interval, c.capabilityRecheckInterval)
+}
+
+// collectAt is CollectAt with the capability recheck interval used to size the
+// staleness window of a stable "not available" answer.
+func (c *Collector) collectAt(
+	ctx context.Context,
+	org config.OrganizationConfig,
+	client *transport.Client,
+	collectedAt time.Time,
+	interval time.Duration,
+	recheck time.Duration,
+) (OrgStacksSummary, error) {
 	if client == nil {
 		return OrgStacksSummary{}, fmt.Errorf("stacks: transport client must not be nil")
 	}
@@ -158,7 +175,7 @@ func (c *Collector) CollectAt(
 	orgID, stacksEnabled, err := c.resolveOrganization(ctx, org, client)
 	if err != nil {
 		fallbackKey := c.failurePartitionKey(effectiveName, host, org)
-		c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
+		c.recordFailure(ctx, fallbackKey, interval, recheck, collectedAt, err)
 		return OrgStacksSummary{}, err
 	}
 
@@ -176,19 +193,19 @@ func (c *Collector) CollectAt(
 			AuthScope: transport.AuthScopeAPI,
 			Message:   fmt.Sprintf("stacks not enabled for organization %q", effectiveName),
 		}
-		c.recordFailure(ctx, partKey, interval, collectedAt, unavailErr)
+		c.recordFailure(ctx, partKey, interval, recheck, collectedAt, unavailErr)
 		return OrgStacksSummary{}, unavailErr
 	}
 
 	stacksList, err := c.fetchStacks(ctx, org.Name, client)
 	if err != nil {
-		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		c.recordFailure(ctx, partKey, interval, recheck, collectedAt, err)
 		return OrgStacksSummary{}, err
 	}
 
 	agg, err := c.collectDeploymentHealth(ctx, client, stacksList)
 	if err != nil {
-		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		c.recordFailure(ctx, partKey, interval, recheck, collectedAt, err)
 		return OrgStacksSummary{}, err
 	}
 
@@ -199,7 +216,7 @@ func (c *Collector) CollectAt(
 
 	observations, err := c.buildObservations(orgID, stacksList, agg, collectedAt)
 	if err != nil {
-		c.recordFailure(ctx, partKey, interval, collectedAt, err)
+		c.recordFailure(ctx, partKey, interval, recheck, collectedAt, err)
 		return OrgStacksSummary{}, err
 	}
 
@@ -213,6 +230,9 @@ func (c *Collector) CollectAt(
 	}); err != nil {
 		return OrgStacksSummary{}, fmt.Errorf("stacks: publish snapshot for %q: %w", effectiveName, err)
 	}
+	c.mu.Lock()
+	c.published[partKey] = struct{}{}
+	c.mu.Unlock()
 
 	// If an earlier attempt failed before the immutable OrganizationID was known,
 	// retire the temporary fallback partition once the canonical partition publishes.
@@ -319,7 +339,13 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 			if rc.Clock != nil {
 				now = rc.Clock.Now().UTC()
 			}
-			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
+			_, err := c.collectAt(ctx, org, client, now, jo.interval, jo.capabilityRecheckInterval)
+			if transport.IsAbsent(err) {
+				// A plain 404 on the whole-feature stacks list (or stacks not
+				// enabled) is a stable capability answer: re-check on the
+				// capability interval instead of retrying every scan.
+				return scheduler.AsUnavailable(err)
+			}
 			return err
 		},
 	}
@@ -1569,6 +1595,7 @@ func (c *Collector) recordFailure(
 	ctx context.Context,
 	key snapshot.PartitionKey,
 	interval time.Duration,
+	recheck time.Duration,
 	collectedAt time.Time,
 	err error,
 ) {
@@ -1578,6 +1605,17 @@ func (c *Collector) recordFailure(
 	cov := snapshot.CoverageUnavailable
 	if transport.IsDeniedOrHidden(err) {
 		cov = snapshot.CoverageDenied
+	} else if transport.IsAbsent(err) {
+		// The job is suspended until the next capability recheck, so with no
+		// retained gauges the unavailable answer stays valid for that long
+		// instead of ageing into stale. After a good scan the scan interval
+		// keeps governing expiry, so old gauges still go after three intervals.
+		c.mu.RLock()
+		_, retained := c.published[key]
+		c.mu.RUnlock()
+		if !retained {
+			interval = max(interval, recheck)
+		}
 	}
 	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
 }

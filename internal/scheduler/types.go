@@ -112,6 +112,11 @@ const (
 	ErrorDenied      ErrorKind = "denied"
 	ErrorCanceled    ErrorKind = "canceled"
 	ErrorPermanent   ErrorKind = "permanent"
+	// ErrorUnavailable is a stable "this capability is not offered" answer
+	// (for example an HTTP 404 on a whole-feature list endpoint). The job
+	// suspends until its capability recheck interval and is not retried with
+	// backoff.
+	ErrorUnavailable ErrorKind = "unavailable"
 )
 
 // ErrorClassification describes the scheduling action for a failed job execution.
@@ -158,6 +163,15 @@ func AsDenied(err error) error {
 		return nil
 	}
 	return &ClassifiedError{Kind: ErrorDenied, Err: err}
+}
+
+// AsUnavailable wraps err as a stable capability-unavailable answer (suspends
+// until capability recheck, like a denial, but reported as unavailable).
+func AsUnavailable(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &ClassifiedError{Kind: ErrorUnavailable, Err: err}
 }
 
 // AsRateLimited wraps err as a rate-limit error carrying an optional Retry-After delay.

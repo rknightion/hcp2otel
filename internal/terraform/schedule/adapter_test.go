@@ -29,6 +29,7 @@ func TestClassifyErrorMapsAllTransportClasses(t *testing.T) {
 		{"canceled", &transport.Error{Class: transport.ClassCanceled}, scheduler.ErrorCanceled, 0},
 		{"malformed", &transport.Error{Class: transport.ClassMalformed, StatusCode: 400}, scheduler.ErrorPermanent, 0},
 		{"absent", &transport.Error{Class: transport.ClassAbsent, StatusCode: 404}, scheduler.ErrorPermanent, 0},
+		{"absent_marked_unavailable", scheduler.AsUnavailable(&transport.Error{Class: transport.ClassAbsent, StatusCode: 404}), scheduler.ErrorUnavailable, 0},
 		{"non_transport", errors.New("other"), scheduler.ErrorNone, 0},
 	}
 

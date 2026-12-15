@@ -833,7 +833,7 @@ func (s *Scheduler) finishItem(item dispatchItem, completedAt time.Time, duratio
 		entry.pendingHintAt = time.Time{}
 
 		switch cls.Kind {
-		case ErrorDenied:
+		case ErrorDenied, ErrorUnavailable:
 			entry.consecutiveFailures++
 			entry.state = JobStateSuspended
 			entry.suspendedUntil = completedAt.Add(entry.recheckInterval)
