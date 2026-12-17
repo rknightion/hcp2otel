@@ -1,6 +1,6 @@
 # HCP Terraform API evidence
 
-Checked on 12 December 2026 against the published documentation and [HashiCorp's go-tfe OpenAPI snapshot](https://github.com/hashicorp/go-tfe/blob/52de2ac93fd064ab69d9a6a2ef19c73051a254a4/v2/openapi/spec.json) (spec version `124db3db`). No tenant calls. Paths below are GETs relative to `/api/v2`. Replace `{org}` with the organisation name.
+Checked on 12 December 2026 against the published documentation and [HashiCorp's go-tfe OpenAPI snapshot](https://github.com/hashicorp/go-tfe/blob/52de2ac93fd064ab69d9a6a2ef19c73051a254a4/v2/openapi/spec.json) (spec version `124db3db`). The initial check made no tenant calls. Paths below are GETs relative to `/api/v2`. Replace `{org}` with the organisation name.
 
 The snapshot lists all the reads below except Explorer. It also lists `/organization/audit-trail`, `/organizations/{org}/metrics-tokens`, agent pools, agents and notification configuration. The last of these describes managing subscriptions. Use the webhook documentation for the actual delivery body. Keep the version alongside synthetic test cases. A schema alone cannot establish availability, permissions or rate limits.
 
@@ -21,6 +21,14 @@ The [API guide](https://developer.hashicorp.com/terraform/cloud-docs/api-docs) g
 | [Teams](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/teams) `/organizations/{org}/teams` | Paged team inventory. No ownership inference from membership. | Essentials, Standard or Premium for team management. Members see visible teams and their own secret teams. Full visibility requires owner rights. HCP Europe uses groups. |
 
 Where a row says “test”, the permission is a candidate for live verification. No separate edition requirement was established for the basic workspace, run or project reads. Record actual coverage with the operator. The history windows above describe filters. No minimum retention guarantee was established for these reads.
+
+## Resource counts and module usage
+
+The [workspace total](https://developer.hashicorp.com/terraform/cloud-docs/workspaces#workspace-contents) includes managed resources and data sources in state. Use the workspace list's `resource-count` for this total. [Resources under management](https://developer.hashicorp.com/terraform/cloud-docs/overview#what-does-not-count-as-a-managed-resource) follow separate billing rules. Use Explorer's `current-rum-count` for that figure and leave it unknown when absent.
+
+On 17 December 2026, read-only checks confirmed the project and workspace name fields, workspace totals, current assessment success, check and drift counts, and the [registry module list](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/private-registry/modules) with version statuses. Both [Explorer](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/explorer) views returned `404` with the available token. This does not establish whether a particular edition or permission caused the response.
+
+The module fixtures follow the documented `type=modules`, numbered pages and comma-separated `workspaces` field. The reference gives a workspace example only. The module envelope, hyphenated response keys and source format are inferred. Check a successful response before relying on coverage, especially for private coordinates, submodules and workspaces that could not be joined.
 
 ## Request estimates
 

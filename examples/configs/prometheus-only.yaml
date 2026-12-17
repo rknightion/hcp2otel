@@ -6,6 +6,10 @@ terraform:
     - name: example-org
       principal: shared-reader
       token_file: /run/secrets/terraform_example_token
+      # Omitted log switches are inactive because OTLP is off.
+      signals:
+        names: {metrics: false}
+        module_usage: {metrics: true, limit: 100}
 
 otlp:
   enabled: false

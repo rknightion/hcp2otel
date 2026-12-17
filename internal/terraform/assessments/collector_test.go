@@ -223,13 +223,13 @@ func TestFixtureAssessmentClassificationAndRollups(t *testing.T) {
 	// ws-ex-01: drifted=true, succeeded=true -> drifted
 	// ws-ex-02: drifted=false, succeeded=true, all-checks-succeeded=true -> clean
 	// ws-ex-03: assessments-enabled=false -> disabled (telemetry: disabled, NEVER clean despite Explorer drifted:0)
-	// ws-ex-04: succeeded=false, all-checks-succeeded=false -> failed_checks
+	// ws-ex-04: succeeded=false, all-checks-succeeded=false -> assessment_failed
 	// ws-ex-05: assessments-enabled=true, 404 current-assessment-result -> never_assessed (NEVER clean despite Explorer drifted:0)
 	wantResults := map[string]assessments.Result{
 		"ws-ex-01": assessments.ResultDrifted,
 		"ws-ex-02": assessments.ResultClean,
 		"ws-ex-03": assessments.ResultDisabled,
-		"ws-ex-04": assessments.ResultFailedChecks,
+		"ws-ex-04": "assessment_failed",
 		"ws-ex-05": assessments.ResultNeverAssessed,
 	}
 	for id, want := range wantResults {
@@ -255,7 +255,7 @@ func TestFixtureAssessmentClassificationAndRollups(t *testing.T) {
 	}{
 		{"clean", 1},
 		{"drifted", 1},
-		{"failed_checks", 1},
+		{"assessment_failed", 1},
 		{"never_assessed", 1},
 		{"disabled", 1},
 	} {
@@ -266,13 +266,13 @@ func TestFixtureAssessmentClassificationAndRollups(t *testing.T) {
 	}
 
 	// Verify project-scoped rollups:
-	// prj-platform-01: ws-ex-01 (drifted), ws-ex-04 (failed_checks), ws-ex-05 (never_assessed)
+	// prj-platform-01: ws-ex-01 (drifted), ws-ex-04 (assessment_failed), ws-ex-05 (never_assessed)
 	// prj-app-02: ws-ex-02 (clean), ws-ex-03 (disabled)
 	if v, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", "drifted"); !ok || v != 1 {
 		t.Fatalf("prj-platform-01 drifted = (%v, %v), want 1", v, ok)
 	}
-	if v, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", "failed_checks"); !ok || v != 1 {
-		t.Fatalf("prj-platform-01 failed_checks = (%v, %v), want 1", v, ok)
+	if v, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", "assessment_failed"); !ok || v != 1 {
+		t.Fatalf("prj-platform-01 assessment_failed = (%v, %v), want 1", v, ok)
 	}
 	if v, ok := assessmentCountFor(view, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", "never_assessed"); !ok || v != 1 {
 		t.Fatalf("prj-platform-01 never_assessed = (%v, %v), want 1", v, ok)
@@ -476,6 +476,15 @@ func TestBoundedPerTickBackfillResumesCleanlyAndAdmissionRollups(t *testing.T) {
 		mu.Unlock()
 
 		writeRes := func(id, wsID string, succeeded, drifted, allChecks bool, failed, errored int, createdAt time.Time) {
+			var drift, undrift any
+			switch wsID {
+			case "ws-01":
+				drift, undrift = 0, 2
+			case "ws-02":
+				drift, undrift = 3, 7
+			case "ws-03":
+				drift = 0
+			}
 			payload := map[string]any{
 				"data": map[string]any{
 					"id":   id,
@@ -487,6 +496,8 @@ func TestBoundedPerTickBackfillResumesCleanlyAndAdmissionRollups(t *testing.T) {
 						"checks-failed":        failed,
 						"checks-errored":       errored,
 						"checks-passed":        3,
+						"resources-drifted":    drift,
+						"resources-undrifted":  undrift,
 						"created-at":           createdAt.UTC().Format(time.RFC3339),
 					},
 					"relationships": map[string]any{
@@ -629,6 +640,44 @@ func TestBoundedPerTickBackfillResumesCleanlyAndAdmissionRollups(t *testing.T) {
 		}
 	}
 
+	// One of the two projects has no known undrifted count. It must not
+	// appear as a zero, unlike an explicit zero for drifted resources.
+	wantResources := map[string]float64{
+		"organization///drifted":   3,
+		"organization///undrifted": 9,
+		"project/prj-1//drifted":   3,
+		"project/prj-1//undrifted": 9,
+		"project/prj-2//drifted":   0,
+	}
+	for _, tc := range []struct {
+		id, project, state string
+		count              float64
+	}{
+		{"ws-01", "prj-1", "drifted", 0}, {"ws-01", "prj-1", "undrifted", 2},
+		{"ws-02", "prj-1", "drifted", 3}, {"ws-02", "prj-1", "undrifted", 7},
+		{"ws-03", "prj-2", "drifted", 0},
+	} {
+		if admission.IsAdmitted(tc.id) {
+			wantResources["workspace/"+tc.project+"/"+tc.id+"/"+tc.state] = tc.count
+		}
+	}
+	for _, obs := range view.Gauges {
+		if obs.Instrument != "hcp.terraform.assessment.resource.count" {
+			continue
+		}
+		if len(obs.Attributes) != 1 || obs.Attributes[0].Key != "drift_state" {
+			t.Fatalf("unexpected resource dimensions: %+v", obs)
+		}
+		key := obs.Scope.String() + "/" + obs.ProjectID + "/" + obs.WorkspaceID + "/" + obs.Attributes[0].Value
+		if want, ok := wantResources[key]; !ok || obs.Value != want {
+			t.Fatalf("unexpected resource observation %s = %g, want %g (expected %t)", key, obs.Value, want, ok)
+		}
+		delete(wantResources, key)
+	}
+	if len(wantResources) != 0 {
+		t.Fatalf("missing assessment resource counts: %v", wantResources)
+	}
+
 	// Verify HintAssessment uses /api/v2/assessment-results/{id} within budget.
 	coll.HintAssessment("backfill-org", "ws-01", "asmt-hint-01")
 	clk.Advance(15 * time.Minute)
@@ -741,7 +790,7 @@ func TestDriftTransitionEventsAndLastSuccessPreservedOnFailure(t *testing.T) {
 		t.Fatalf("LastSuccessAt = %v, want %v", snap1.LastSuccessAt, expectedSuccessAt)
 	}
 
-	// Phase 2: drifted -> failed_checks; LastSuccessAt must stay at p1's timestamp.
+	// Phase 2: drifted -> assessment_failed; LastSuccessAt must stay at p1's timestamp.
 	phase.Store(2)
 	clk.Advance(15 * time.Minute)
 	snap2, err := coll.Collect(ctx, org, client)
@@ -751,8 +800,8 @@ func TestDriftTransitionEventsAndLastSuccessPreservedOnFailure(t *testing.T) {
 	if !snap2.Workspaces["ws-d1"].LastSuccessAt.Equal(expectedSuccessAt) {
 		t.Fatalf("LastSuccessAt overwritten on failed assessment: got %v, want %v", snap2.Workspaces["ws-d1"].LastSuccessAt, expectedSuccessAt)
 	}
-	if snap2.Workspaces["ws-d1"].Result != assessments.ResultFailedChecks {
-		t.Fatalf("phase 2 result = %q, want failed_checks", snap2.Workspaces["ws-d1"].Result)
+	if snap2.Workspaces["ws-d1"].Result != "assessment_failed" {
+		t.Fatalf("phase 2 result = %q, want assessment_failed", snap2.Workspaces["ws-d1"].Result)
 	}
 
 	// Phase 3: remediated -> clean.
@@ -769,19 +818,23 @@ func TestDriftTransitionEventsAndLastSuccessPreservedOnFailure(t *testing.T) {
 	if events[0].PreviousState != assessments.ResultClean || events[0].CurrentState != assessments.ResultDrifted || !events[0].Drifted {
 		t.Fatalf("unexpected first transition: %+v", events[0])
 	}
-	if events[1].PreviousState != assessments.ResultDrifted || events[1].CurrentState != assessments.ResultFailedChecks || events[1].Drifted {
+	if events[1].PreviousState != assessments.ResultDrifted || events[1].CurrentState != "assessment_failed" || events[1].Drifted {
 		t.Fatalf("unexpected second transition: %+v", events[1])
 	}
 }
 
 type mockLogSink struct {
-	mu     sync.Mutex
-	events []otlp.LogEvent
+	mu      sync.Mutex
+	events  []otlp.LogEvent
+	failErr error
 }
 
 func (m *mockLogSink) ExportLogs(_ context.Context, events []otlp.LogEvent) (otlp.LogExportResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failErr != nil {
+		return otlp.LogExportResult{}, m.failErr
+	}
 	m.events = append(m.events, events...)
 	return otlp.LogExportResult{
 		Status:    otlp.LogDeliveryAccepted,
@@ -792,6 +845,136 @@ func (m *mockLogSink) ExportLogs(_ context.Context, events []otlp.LogEvent) (otl
 
 func (m *mockLogSink) Flush(context.Context) error    { return nil }
 func (m *mockLogSink) Shutdown(context.Context) error { return nil }
+
+func TestHealthTransitionsRequireConsecutiveReadableResults(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	var phase atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		p := phase.Load()
+		if p == 3 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errors":[{"status":"403","title":"Forbidden"}]}`))
+			return
+		}
+		attrs := map[string]any{
+			"created-at": clk.Now(), "succeeded": p != 1, "drifted": false,
+			"all-checks-succeeded": p != 2, "resources-drifted": 0, "resources-undrifted": 17,
+		}
+		if p == 1 || p == 4 {
+			attrs["resources-drifted"], attrs["resources-undrifted"] = nil, nil
+		}
+		if p == 4 {
+			attrs["succeeded"], attrs["drifted"] = nil, nil
+		}
+		if p == 5 {
+			delete(attrs, "drifted")
+		}
+		if p == 6 {
+			delete(attrs, "all-checks-succeeded")
+		}
+		id := []string{"asmt-clean", "asmt-failed", "asmt-checks", "", "asmt-pending", "asmt-no-drift-flag", "asmt-no-check-flag"}[p]
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{"type": "assessment-results", "id": id, "attributes": attrs},
+		})
+	}))
+	defer ts.Close()
+	org := config.OrganizationConfig{Name: "health-org", APIURL: ts.URL}
+	inv := &staticInventoryProvider{}
+	inv.set(org.Name, inventory.OrgInventory{
+		OrganizationID: "org-health",
+		Workspaces: map[string]inventory.WorkspaceRecord{
+			"ws-health": {ID: "ws-health", ProjectID: "prj-health", AssessmentsEnabled: true},
+		},
+	})
+	client := newTestClient(t, ts.URL, org.Name, clk, 1)
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &mockLogSink{}
+	limit := 0
+	restart := func() *assessments.Collector {
+		c, err := assessments.NewCollector(assessments.Config{
+			Writer: store, Clock: clk.Now, LogSink: logs, Inventory: inv, WorkspaceLimit: &limit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	coll := restart()
+	scan := func(p int32, want string) {
+		t.Helper()
+		phase.Store(p)
+		clk.Advance(15 * time.Minute)
+		snap, err := coll.Collect(t.Context(), org, client)
+		if want == "denied" {
+			if !transport.IsDeniedOrHidden(err) {
+				t.Fatalf("expected denied read, got %v", err)
+			}
+			return
+		}
+		if err != nil || string(snap.Workspaces["ws-health"].Result) != want {
+			t.Fatalf("phase %d: want %s, got %+v, err %v", p, want, snap.Workspaces, err)
+		}
+	}
+	scan(0, "clean")
+	scan(1, "assessment_failed")
+	scan(1, "assessment_failed")
+	coll = restart()
+	scan(1, "assessment_failed")
+	// Explorer is eventually consistent. Neither a stale failed check nor
+	// a stale drift flag should hide a confirmed recovery.
+	lagging, _ := inv.Snapshot(org.Name)
+	ws := lagging.Workspaces["ws-health"]
+	ws.Drifted, ws.AllChecksSucceeded = new(true), new(false)
+	lagging.Workspaces[ws.ID] = ws
+	inv.set(org.Name, lagging)
+	scan(0, "clean")
+	scan(4, "unknown")
+	scan(1, "assessment_failed")
+	scan(3, "denied")
+	scan(2, "failed_checks")
+	if len(logs.events) != 2 {
+		t.Fatalf("want two confirmed changes across restart and denied reads, got %+v", logs.events)
+	}
+	for i, want := range []struct{ previous, current, id string }{
+		{"clean", "assessment_failed", "asmt-failed"},
+		{"assessment_failed", "clean", "asmt-clean"},
+	} {
+		ev, err := otlp.SanitizeLogEvent(logs.events[i], clk.Now())
+		if err != nil || ev.EventName != "hcp.terraform.assessment.health_transition" || ev.Action != "health_transition" ||
+			ev.ProjectID != "prj-health" || ev.WorkspaceID != "ws-health" || ev.OrganizationID != "org-health" ||
+			ev.Attributes["previous_result"] != want.previous || ev.Attributes["current_result"] != want.current ||
+			ev.Attributes["assessment_id"] != want.id {
+			t.Fatalf("transition %d: got %+v, err %v", i, ev, err)
+		}
+		if i == 0 && (ev.Attributes["resources_drifted"] != "" || ev.Attributes["resources_undrifted"] != "") ||
+			i == 1 && (ev.Attributes["resources_drifted"] != "0" || ev.Attributes["resources_undrifted"] != "17") {
+			t.Fatalf("transition %d: unexpected resource counts: %+v", i, ev.Attributes)
+		}
+	}
+	off := false
+	org.Signals.AssessmentDetail.Metrics = &off
+	scan(1, "assessment_failed")
+	if len(logs.events) != 3 || logs.events[2].Attributes["previous_result"] != "failed_checks" {
+		t.Fatalf("expected a change from failed checks to failed assessment with metrics off: %+v", logs.events)
+	}
+	org.Signals.AssessmentDetail.Logs = &off
+	scan(0, "clean")
+	if len(logs.events) != 3 {
+		t.Fatalf("health change emitted with logs disabled: %+v", logs.events[3:])
+	}
+	for _, obs := range store.Read().Gauges {
+		if obs.Instrument == "hcp.terraform.assessment.resource.count" {
+			t.Fatalf("resource gauge present with metrics off: %+v", obs)
+		}
+	}
+	// Each absent field can still use its own Explorer hint.
+	scan(5, "drifted")
+	scan(6, "failed_checks")
+}
 
 func TestCheckCountsNilFieldsPruningAndLogSink(t *testing.T) {
 	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
@@ -890,6 +1073,16 @@ func TestCheckCountsNilFieldsPruningAndLogSink(t *testing.T) {
 	}
 	if snap1.Workspaces["ws-err-count"].Result != assessments.ResultFailedChecks {
 		t.Fatalf("ws-err-count = %q, want failed_checks", snap1.Workspaces["ws-err-count"].Result)
+	}
+	counts := snap1.Workspaces["ws-err-count"]
+	if counts.ChecksFailed == nil || *counts.ChecksFailed != 0 || counts.ChecksPassed != nil ||
+		counts.ChecksErrored == nil || *counts.ChecksErrored != 1 || counts.ChecksUnknown != nil {
+		t.Fatalf("absent check counts must remain distinct from zero: %+v", counts)
+	}
+	*counts.ChecksFailed = 10
+	saved, _ := coll.Snapshot(org.Name)
+	if *saved.Workspaces["ws-err-count"].ChecksFailed != 0 {
+		t.Fatal("changing a returned count mutated the published snapshot")
 	}
 	if snap1.Workspaces["ws-missing-bools"].Result != assessments.ResultUnknown {
 		t.Fatalf("ws-missing-bools = %q, want unknown", snap1.Workspaces["ws-missing-bools"].Result)
@@ -1246,10 +1439,12 @@ func TestDriftTransitionRetainedOnPublishOrSinkFailure(t *testing.T) {
 	})
 
 	sink := &failingDriftSink{}
+	logs := &mockLogSink{}
 	coll, err := assessments.NewCollector(assessments.Config{
 		Writer:    writer,
 		Inventory: invProv,
 		DriftSink: sink,
+		LogSink:   logs,
 		Clock:     clk.Now,
 	})
 	if err != nil {
@@ -1279,7 +1474,9 @@ func TestDriftTransitionRetainedOnPublishOrSinkFailure(t *testing.T) {
 	// Tick 2: Publish succeeds, but DriftSink returns error (e.g. OTLP partial rejection) -> event must be retained.
 	writer.setPublishErr(nil)
 	sink.setErr(errors.New("simulated otlp partial rejection"))
+	logs.failErr = errors.New("logs temporarily unavailable")
 	clk.Advance(15 * time.Minute)
+	changeTime := clk.Now()
 	if _, err := coll.Collect(ctx, org, client); err == nil {
 		t.Fatal("expected sink error on tick 2")
 	}
@@ -1290,6 +1487,7 @@ func TestDriftTransitionRetainedOnPublishOrSinkFailure(t *testing.T) {
 	// Tick 3: state remains drifted, sink recovers -> retained clean->drifted transition is delivered now.
 	phase.Store(2)
 	sink.setErr(nil)
+	logs.failErr = nil
 	clk.Advance(15 * time.Minute)
 	if _, err := coll.Collect(ctx, org, client); err != nil {
 		t.Fatalf("tick 3 Collect: %v", err)
@@ -1309,6 +1507,10 @@ func TestDriftTransitionRetainedOnPublishOrSinkFailure(t *testing.T) {
 	}
 	if len(sink.Events()) != 1 {
 		t.Fatalf("expected no duplicate event on steady tick 4, got %d", len(sink.Events()))
+	}
+	if len(logs.events) != 1 || logs.events[0].ObservedTime != changeTime ||
+		logs.events[0].Attributes["previous_result"] != "clean" || logs.events[0].Attributes["current_result"] != "drifted" {
+		t.Fatalf("want the original health change once after recovery, got %+v", logs.events)
 	}
 
 	// Tick 5: drifted -> clean while sink fails, followed by Tick 6 recovery -> transition retained across state change.

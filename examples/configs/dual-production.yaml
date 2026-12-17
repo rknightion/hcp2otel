@@ -8,6 +8,17 @@ terraform:
       id: org-example-01
       principal: shared-reader
       token_file: /run/secrets/terraform_example_token
+      signals:
+        snapshot_interval: 1h
+        names: {metrics: true, logs: true}
+        workspace_detail: {metrics: true, logs: true}
+        assessment_detail: {metrics: true, logs: true}
+        module_usage:
+          metrics: true
+          logs: true
+          limit: 500
+          include: []
+          exclude: []
       collectors:
         inventory: true
         runs: true
@@ -47,6 +58,12 @@ terraform:
       id: org-sandbox-02
       principal: shared-reader
       token_file: /run/secrets/terraform_sandbox_token
+      # Opt out of names and restrict module usage to selected coordinates.
+      signals:
+        names: {metrics: false, logs: false}
+        module_usage:
+          include: ['^example/']
+          exclude: ['/retired/']
       collectors:
         inventory: true
         runs: true

@@ -1324,6 +1324,22 @@ func TestAmbiguous404HiddenStateCoverage(t *testing.T) {
 		t.Fatal("did not expect serial gauge for ambiguous-404 ws-2")
 	}
 
+	// A workspace containing only data sources can have zero RUM while
+	// its state is still non-empty. A hidden state must remain unknown.
+	clk.Advance(time.Minute)
+	invProvider.Set("amb-org", inventory.OrgInventory{
+		OrganizationName: "amb-org", OrganizationID: "org-amb-01",
+		Host: strings.TrimPrefix(apiSrv.URL, "http://"), CollectedAt: clk.Now(),
+		Workspaces: map[string]inventory.WorkspaceRecord{
+			"ws-1": {ID: "ws-1", ProjectID: "prj-1", ResourceCount: intPtr(10)},
+			"ws-2": {ID: "ws-2", ProjectID: "prj-1", ResourceCount: intPtr(0), ResourceAllCount: intPtr(25)},
+		},
+		Admission: admission,
+	})
+	if mixed, err := coll.Collect(ctx, orgCfg, client); err != nil || !mixed.Workspaces["ws-2"].AccessUnknown {
+		t.Fatalf("zero RUM incorrectly confirmed empty state: %+v, err=%v", mixed.Workspaces["ws-2"], err)
+	}
+
 	// 2. All workspaces return ambiguous 404 (ws-1 previously had state serial=5, count=10).
 	//    Even if inventory temporarily reports ResourceCount=0, prior state makes 404 ambiguous:
 	//    must record CoverageDenied (never CoverageHealthy), classify ErrorDenied, and preserve

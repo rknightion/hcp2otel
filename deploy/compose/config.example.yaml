@@ -6,6 +6,12 @@ terraform:
     - name: example
       principal: shared-reader
       token_file: /run/secrets/terraform_example_token
+      signals:
+        snapshot_interval: 1h
+        names: {metrics: true, logs: true}
+        workspace_detail: {metrics: true, logs: true}
+        assessment_detail: {metrics: true, logs: true}
+        module_usage: {metrics: true, logs: true, limit: 500}
       collectors:
         inventory: true
         runs: true

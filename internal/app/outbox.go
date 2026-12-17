@@ -87,6 +87,13 @@ func (s *Service) DrainOutbox(ctx context.Context) (DrainOutboxResult, error) {
 		}
 	}
 
+	// Replaceable snapshots go last. No outage can consume the space
+	// reserved for run, policy or audit records with a snapshot.
+	if s.details != nil && ctx.Err() == nil {
+		if err := s.details.drain(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return total, errors.Join(errs...)
 }
 
@@ -129,6 +136,9 @@ func (s *Service) drainRunTransitionStream(ctx context.Context, streamKey checkp
 		seqs := make([]uint64, len(batch))
 		for i, rec := range batch {
 			events[i] = outboxRecordToLogEvent(rec)
+			if s.details != nil {
+				events[i] = s.details.withNames(events[i])
+			}
 			seqs[i] = rec.Seq
 		}
 

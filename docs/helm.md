@@ -50,6 +50,25 @@ Install a profile against a pre-created Secret:
 helm install hcp2otel ./charts/hcp2otel -f ./charts/hcp2otel/examples/values-dual.yaml
 ```
 
+## Dataset outputs
+
+Set `signals` on each entry in `terraform.organizations`. Metrics and logs include workspace and project names and module coordinates by default. If your destination cannot receive these values, set both `metrics` and `logs` to `false` under `names` and `module_usage` before installation. Helm replaces the whole organisations list when you supply one, so keep each entry's `name` and `token_file`.
+
+This example omits workspace and project names, keeps module details in logs only and refreshes unchanged snapshots on the first scan after two hours. A Prometheus-only installation ignores the log switches.
+
+```yaml
+terraform:
+  organizations:
+    - name: example
+      token_file: /run/secrets/hcp2otel/terraform_example_token
+      signals:
+        names: {metrics: false, logs: false}
+        module_usage: {metrics: false, logs: true}
+        snapshot_interval: 2h
+```
+
+The [dual profile](https://github.com/rknightion/hcp2otel/blob/main/charts/hcp2otel/examples/values-dual.yaml) shows how to filter module coordinates and cap module and version pairs independently for each organisation. Set `scheduler.registry_interval` to change the scan interval for registry data. Changing `snapshot_interval` alone does not increase polling frequency.
+
 ## Probes and partial-outage readiness
 
 Inside the container namespace, `admin.listen` binds `0.0.0.0:8080` so kubelet probes can reach the pod IP on the private `ClusterIP` service port `admin` (`8080`):

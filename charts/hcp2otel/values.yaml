@@ -146,6 +146,18 @@ terraform:
         runs: true
         assessments: true
         agents: true
+      # Both outputs default to enabled. OTLP logs need a log sink.
+      signals:
+        snapshot_interval: 1h
+        names: {metrics: true, logs: true}
+        workspace_detail: {metrics: true, logs: true}
+        assessment_detail: {metrics: true, logs: true}
+        module_usage:
+          metrics: true
+          logs: true
+          limit: 500
+          include: []
+          exclude: []
 
 otlp:
   enabled: true
@@ -181,6 +193,7 @@ scheduler:
   requests_per_second: 10
   organization_runs_per_minute: 20
   workers: 4
+  registry_interval: 30m
 
 checkpoint:
   directory: /var/lib/hcp2otel

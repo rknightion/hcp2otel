@@ -40,10 +40,11 @@ type RouteFault struct {
 
 // RequestLog records a single observed HTTP request on Upstream.
 type RequestLog struct {
-	Method     string
-	Path       string
-	StatusCode int
-	Timestamp  time.Time
+	Method       string
+	Path         string
+	ExplorerType string
+	StatusCode   int
+	Timestamp    time.Time
 }
 
 type synthResource struct {
@@ -60,7 +61,8 @@ type Upstream struct {
 	opts   UpstreamOptions
 	server *httptest.Server
 
-	// Immutable scale dataset generated once at startup.
+	// Scale dataset generated at startup. Tests can replace a workspace page
+	// or assessment under mu. The records themselves stay immutable.
 	orgResource   synthResource
 	projects      []synthResource
 	workspaces    []synthResource
@@ -403,7 +405,7 @@ func (u *Upstream) buildDataset() {
 			ID:   pid,
 			Type: "projects",
 			Attributes: map[string]any{
-				"name":                   fmt.Sprintf("project-%02d", p),
+				"name":                   fmt.Sprintf("Projet été\t %02d", p),
 				"description":            can.VariableValue,
 				"created-at":             base.Add(-500 * time.Hour).Format(time.RFC3339),
 				"default-execution-mode": "remote",
@@ -420,6 +422,7 @@ func (u *Upstream) buildDataset() {
 
 	for i := range u.opts.WorkspaceCount {
 		wsID := fmt.Sprintf("ws-proof-%05d", i)
+		wsName := fmt.Sprintf("island-%05d", i)
 		projID := fmt.Sprintf("prj-proof-%02d", i%u.opts.ProjectCount)
 		mode := execModes[i%len(execModes)]
 		locked := i%5 == 0
@@ -446,7 +449,7 @@ func (u *Upstream) buildDataset() {
 			ID:   wsID,
 			Type: "workspaces",
 			Attributes: map[string]any{
-				"name":                wsID,
+				"name":                wsName,
 				"description":         fmt.Sprintf("desc-%s-%s", can.VariableValue, can.OutputValue),
 				"created-at":          base.Add(-400 * time.Hour).Format(time.RFC3339),
 				"updated-at":          base.Add(-1 * time.Minute).Format(time.RFC3339),
@@ -454,7 +457,7 @@ func (u *Upstream) buildDataset() {
 				"locked-reason":       can.RunMessage,
 				"execution-mode":      mode,
 				"terraform-version":   "1.9.8",
-				"resource-count":      resCount,
+				"resource-count":      resCount + 2,
 				"assessments-enabled": assessEnabled,
 				"auto-apply":          false,
 				"environment":         "production",
@@ -474,7 +477,7 @@ func (u *Upstream) buildDataset() {
 			ID:   wsID,
 			Type: "visibility-workspace",
 			Attributes: map[string]any{
-				"workspace-name":                  wsID,
+				"workspace-name":                  wsName,
 				"workspace-created-at":            base.Add(-400 * time.Hour).Format(time.RFC3339),
 				"workspace-updated-at":            base.Add(-1 * time.Minute).Format(time.RFC3339),
 				"workspace-terraform-version":     "1.9.8",
@@ -887,10 +890,11 @@ func (u *Upstream) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	record := func(status int) {
 		u.mu.Lock()
 		u.requests = append(u.requests, RequestLog{
-			Method:     r.Method,
-			Path:       path,
-			StatusCode: status,
-			Timestamp:  now,
+			Method:       r.Method,
+			Path:         path,
+			ExplorerType: r.URL.Query().Get("type"),
+			StatusCode:   status,
+			Timestamp:    now,
 		})
 		u.statusCounts[status]++
 		u.routeCounts[path]++
@@ -950,12 +954,42 @@ func (u *Upstream) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		record(status)
 
 	case path == orgPrefix+"/workspaces":
-		status := writePagedJSONAPI(w, r, u.workspaces, 100, true)
+		u.mu.Lock()
+		workspaces := u.workspaces
+		u.mu.Unlock()
+		status := writePagedJSONAPI(w, r, workspaces, 100, true)
 		record(status)
 
+	case path == orgPrefix+"/registry-modules":
+		modules := []synthResource{{
+			ID: "mod-proof-01", Type: "registry-modules",
+			Attributes: map[string]any{
+				"name": "network", "namespace": "example", "provider": "aws",
+				"registry-name": "private", "status": "setup_complete",
+				"version-statuses": []map[string]string{{"version": "1.2.3", "status": "ok"}},
+			},
+		}}
+		record(writePagedJSONAPI(w, r, modules, 100, true))
+
 	case path == orgPrefix+"/explorer":
-		status := writePagedJSONAPI(w, r, u.explorerRows, 100, true)
-		record(status)
+		rows := u.explorerRows
+		switch r.URL.Query().Get("type") {
+		case "modules":
+			rows = []synthResource{
+				{ID: "dep-01", Type: "explorer-results", Attributes: map[string]any{
+					"name": "network", "source": "app.terraform.io/example/network/aws", "version": "1.2.1",
+					"workspace-count": 1, "workspaces": "island-00000",
+				}},
+				{ID: "dep-02", Type: "explorer-results", Attributes: map[string]any{
+					"name": "external", "source": "git::" + u.opts.Canaries.StateDownloadURL,
+					"workspace-count": 1, "workspaces": "island-00000",
+				}},
+			}
+		case "workspaces":
+		default:
+			rows = nil
+		}
+		record(writePagedJSONAPI(w, r, rows, 100, true))
 
 	case path == orgPrefix+"/runs":
 		u.mu.Lock()
@@ -1016,7 +1050,9 @@ func (u *Upstream) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		asmtID := extractRelID(ws, "current-assessment-result")
+		u.mu.Lock()
 		asmt, hasAsmt := u.assessments[asmtID]
+		u.mu.Unlock()
 		if !hasAsmt {
 			writeUpstreamError(w, http.StatusNotFound, "Not Found", "assessment not found")
 			record(http.StatusNotFound)

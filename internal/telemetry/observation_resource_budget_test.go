@@ -317,6 +317,87 @@ func TestDimensionNormalizeAndHistogramCumulative(t *testing.T) {
 	}
 }
 
+func TestDisplayNamesOnlyOnInfoGauges(t *testing.T) {
+	cat := telemetry.DefaultCatalogue()
+	obs := telemetry.NewGauge(telemetry.MetricProjectInfo, telemetry.ScopeProject, "org-synth", 1,
+		telemetry.Attribute{Key: telemetry.AttrProjectName}).WithProject("prj-synth")
+	for raw, expected := range map[string]string{
+		"Default Project":                             "Default Project",
+		"Dé\nv\t\x00 東京":                              "Dév 東京",
+		strings.Repeat("a", 127) + "é":                strings.Repeat("a", 127),
+		strings.Repeat("é", 65):                       strings.Repeat("é", 64),
+		"\t\x00":                                      "",
+		"https://example.invalid/project":             "",
+		"person" + "@example.invalid":                 "",
+		"edge-192.0." + "2.1":                         "",
+		"edge-2001:db8::1":                            "",
+		"Bearer synthetic":                            "",
+		"Bearer\tsynthetic":                           "",
+		"//example.invalid/project":                   "",
+		"tfe" + "v1.synthetic":                        "",
+		"example.atl\x00asv1.synthetic":               "",
+		strings.Repeat("a", 128) + "@example.invalid": "",
+	} {
+		got := telemetry.SafeName(raw)
+		if got != expected {
+			t.Errorf("SafeName(%q) = %q, want %q", raw, got, expected)
+		}
+		obs.Attributes[0].Value = raw
+		err := cat.ValidateObservation(obs)
+		if raw != expected && !errors.Is(err, telemetry.ErrInvalidDimensionValue) {
+			t.Errorf("accepted unsanitised name %q: %v", raw, err)
+		}
+		if expected != "" {
+			obs.Attributes[0].Value = expected
+			if err := cat.ValidateObservation(obs); err != nil {
+				t.Errorf("valid display name %q: %v", expected, err)
+			}
+		}
+	}
+	obs.Attributes[0].Value = "Default Project"
+	obs.Instrument = telemetry.MetricResourceAllCount
+	if err := cat.ValidateObservation(obs); !errors.Is(err, telemetry.ErrUnknownAttribute) {
+		t.Errorf("accepted project_name on resource count: %v", err)
+	}
+	if err := telemetry.ValidateSafeValue("Default Project"); !errors.Is(err, telemetry.ErrInvalidDimensionValue) {
+		t.Errorf("accepted spaces in a generic ID: %v", err)
+	}
+}
+
+func TestSeriesBudgetCountsJointLabelsOnce(t *testing.T) {
+	cat, err := telemetry.DefaultCatalogue().WithExtra(telemetry.Instrument{
+		Name: "hcp.test.module.count", Description: "Synthetic module counts.",
+		Kind: telemetry.KindGauge, Unit: "{workspace}", AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization, telemetry.ScopeProject},
+		Dimensions: []telemetry.DimensionSpec{
+			{Key: "module", Kind: telemetry.DimensionBoundedEntity, CardinalityClass: telemetry.CardinalityModulePair, Required: true},
+			{Key: "module_version", Kind: telemetry.DimensionBoundedEntity, CardinalityClass: telemetry.CardinalityModulePair, Required: true},
+		},
+		Collector: "test", Default: telemetry.DefaultEnabled, Availability: "Synthetic.", Sensitivity: telemetry.SensitivityLow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := cat.EstimateSeries(telemetry.BudgetProfile{
+		Organizations: 2, ProjectsPerOrg: 3, WorkspaceLimit: 7, ModulePairLimit: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals := make(map[string]int)
+	for _, instrument := range report.Instruments {
+		totals[instrument.Instrument] = instrument.TotalSeries
+	}
+	for name, want := range map[string]int{
+		telemetry.MetricProjectInfo:   6,
+		telemetry.MetricWorkspaceInfo: 14,
+		"hcp.test.module.count":       48, // Six pairs including overflow, two organisations and six projects.
+	} {
+		if got := totals[name]; got != want {
+			t.Errorf("series for %s = %d, want %d", name, got, want)
+		}
+	}
+}
+
 func TestSeriesBudgetAccounting(t *testing.T) {
 	cat := telemetry.DefaultCatalogue()
 

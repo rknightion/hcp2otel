@@ -40,7 +40,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Health assessment classification counts (clean, drifted, failed_checks, stale, never_assessed, disabled, unknown), assessment age, collector coverage, and drift transition logs.",
+  "description": "Health assessment classification counts (clean, drifted, assessment_failed, failed_checks, stale, never_assessed, disabled, unknown), assessment age, collector coverage, and drift transition logs.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -270,9 +270,9 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=\"failed_checks\"})",
+          "expr": "sum by (result) (hcp_terraform_assessment_count{scope=\"$scope\",hcp_organization_id=~\"$organization\",result=~\"assessment_failed|failed_checks\"})",
           "refId": "A",
-          "legendFormat": "failed_checks",
+          "legendFormat": "{{result}}",
           "range": true
         }
       ],

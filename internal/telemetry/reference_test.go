@@ -7,10 +7,28 @@ import (
 	"testing"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/registry"
 )
 
+// The module gauges live with their collector. Include the same definitions
+// in the reference and both wire-format fixtures as in the running service.
+func referenceCatalogue(t *testing.T) *telemetry.Catalogue {
+	t.Helper()
+	var modules []telemetry.Instrument
+	for _, inst := range registry.ExtraInstruments() {
+		if inst.Default == telemetry.DefaultEnabled {
+			modules = append(modules, inst)
+		}
+	}
+	cat, err := telemetry.DefaultCatalogue().WithExtra(modules...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cat
+}
+
 func TestMetricReferenceUpToDate(t *testing.T) {
-	cat := telemetry.DefaultCatalogue()
+	cat := referenceCatalogue(t)
 	got, err := cat.RenderMarkdownReference()
 	if err != nil {
 		t.Fatalf("RenderMarkdownReference: %v", err)

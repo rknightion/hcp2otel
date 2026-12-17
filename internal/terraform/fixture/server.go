@@ -765,6 +765,17 @@ func (s *Server) buildRoutes() []routeDef {
 			},
 		},
 		{
+			template: "/api/v2/organizations/{organization_name}/registry-modules",
+			methods:  readMethods,
+			handle: func(w http.ResponseWriter, r *http.Request, p map[string]string, shaping []FaultRule) int {
+				if !s.orgExists(p["organization_name"]) {
+					return notFoundResource(w, "organization", p["organization_name"])
+				}
+				items := s.dataset.filterByRel(s.dataset.registryModules, "organization", p["organization_name"])
+				return s.serveList(w, r, items, true, shaping)
+			},
+		},
+		{
 			template: "/api/v2/organizations/{organization_name}/explorer",
 			methods:  readMethods,
 			handle: func(w http.ResponseWriter, r *http.Request, p map[string]string, shaping []FaultRule) int {
@@ -778,11 +789,17 @@ func (s *Server) buildRoutes() []routeDef {
 				if !s.orgExists(p["organization_name"]) {
 					return notFoundResource(w, "organization", p["organization_name"])
 				}
-				if r.URL.Query().Get("type") != "workspaces" {
-					writeJSONAPIError(w, http.StatusBadRequest, "Bad Request", "Explorer query requires type=workspaces")
+				var rows []Resource
+				switch r.URL.Query().Get("type") {
+				case "workspaces":
+					rows = s.dataset.explorerWorkspaces
+				case "modules":
+					rows = s.dataset.explorerModules
+				default:
+					writeJSONAPIError(w, http.StatusBadRequest, "Bad Request", "Explorer query requires type=workspaces or type=modules")
 					return http.StatusBadRequest
 				}
-				items := s.dataset.filterByRel(s.dataset.explorerWorkspaces, "organization", p["organization_name"])
+				items := s.dataset.filterByRel(rows, "organization", p["organization_name"])
 				if fields := r.URL.Query().Get("fields"); fields != "" {
 					items = projectExplorerFields(items, fields)
 				}

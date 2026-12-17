@@ -130,6 +130,21 @@ func TestHelmChartMetadataAndSchema(t *testing.T) {
 	if err := schema.Validate(badTokenEnv); err == nil {
 		t.Errorf("values.schema.json must reject token_env")
 	}
+
+	for key, override := range map[string]any{
+		"names":            map[string]any{"log": false},
+		"workspace_detail": map[string]any{"metrics": "true"},
+		"module_usage":     map[string]any{"limit": -1},
+	} {
+		invalid := cloneMap(baseValues)
+		invalid["terraform"] = map[string]any{"organizations": []any{map[string]any{
+			"name": "example", "token_file": "/run/secrets/example",
+			"signals": map[string]any{key: override},
+		}}}
+		if err := schema.Validate(invalid); err == nil {
+			t.Errorf("values.schema.json must reject invalid signals.%s", key)
+		}
+	}
 }
 
 func TestHelmLintProfiles(t *testing.T) {
@@ -213,6 +228,7 @@ func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 		{
 			name:               "values-dual",
 			valuesFile:         filepath.Join(cdir, "examples", "values-dual.yaml"),
+			extraArgs:          []string{"--set", "scheduler.registry_interval=50m"},
 			wantOTLP:           true,
 			wantPrometheus:     true,
 			wantServiceMonitor: true,
@@ -388,7 +404,18 @@ func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 				t.Errorf("config checkpoint.directory = %q, want /var/lib/hcp2otel", cfg.Checkpoint.Directory)
 			}
 			if len(cfg.Terraform.Organizations) != tc.wantOrgCount {
-				t.Errorf("config organizations = %d, want %d", len(cfg.Terraform.Organizations), tc.wantOrgCount)
+				t.Fatalf("config organizations = %d, want %d", len(cfg.Terraform.Organizations), tc.wantOrgCount)
+			}
+			if tc.name == "values-dual" {
+				s := cfg.Terraform.Organizations[1].Signals
+				if !cfg.Terraform.Organizations[0].Signals.Names.MetricsEnabled() ||
+					s.Names.MetricsEnabled() || !s.Names.LogsEnabled() || s.WorkspaceDetail.LogsEnabled() ||
+					s.AssessmentDetail.MetricsEnabled() || s.SnapshotEvery() != 2*time.Hour ||
+					s.ModuleUsage.PairLimit() != 25 || !s.ModuleUsage.Matches("example/network/cloud") ||
+					s.ModuleUsage.Matches("example/retired/cloud") || s.ModuleUsage.Matches("other/network/cloud") ||
+					cfg.Scheduler.RegistryInterval.Std() != 50*time.Minute {
+					t.Error("rendered dual profile lost per-organisation dataset filters or scan intervals")
+				}
 			}
 
 			// Primary admin/metrics Service checks.

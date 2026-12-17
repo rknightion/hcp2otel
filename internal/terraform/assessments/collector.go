@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/otlp"
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
@@ -40,28 +41,31 @@ type workspaceCache struct {
 	hasState    bool
 	lastState   Result
 	lastDrifted bool
+	lastHealth  Result
 }
 
 type orgRuntimeState struct {
-	collectMu          sync.Mutex
-	resolvedOrgID      string
-	tickSeq            uint64
-	workspaces         map[string]*workspaceCache
-	hints              map[string]string
-	pendingDriftEvents []DriftEvent
+	collectMu           sync.Mutex
+	resolvedOrgID       string
+	tickSeq             uint64
+	workspaces          map[string]*workspaceCache
+	hints               map[string]string
+	pendingDriftEvents  []DriftEvent
+	pendingHealthEvents []otlp.LogEvent
 }
 
 // Collector reads current health and drift assessment results for eligible
 // workspaces within a configurable per-tick backfill budget, classifies every
 // workspace without collapsing disabled, denied, failed, overdue, or
 // never-assessed states into clean, publishes MetricAssessmentCount rollups to
-// a snapshot.Writer, and optionally emits drift transition events.
+// a snapshot.Writer, and optionally emits drift and health transitions.
 type Collector struct {
 	writer                    snapshot.Writer
 	inventory                 inventory.Provider
 	catalogue                 *telemetry.Catalogue
 	admitter                  *telemetry.EntityAdmitter
 	driftSink                 DriftEventSink
+	logSink                   otlp.LogSink
 	hasSuccessAgeMetric       bool
 	interval                  time.Duration
 	overdueThreshold          time.Duration
@@ -143,6 +147,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		catalogue:                 cat,
 		admitter:                  admitter,
 		driftSink:                 driftSink,
+		logSink:                   cfg.LogSink,
 		hasSuccessAgeMetric:       hasAgeMetric,
 		interval:                  interval,
 		overdueThreshold:          overdue,
@@ -308,7 +313,7 @@ func (c *Collector) CollectAt(
 		return OrgAssessments{}, firstDeniedErr
 	}
 
-	obs, err := c.buildObservations(orgID, wsIDs, snap, admission, collectedAt)
+	obs, err := c.buildObservations(orgID, wsIDs, snap, admission, collectedAt, org.Signals.AssessmentDetail.MetricsEnabled())
 	if err != nil {
 		c.recordFailure(ctx, partKey, interval, collectedAt, err)
 		return OrgAssessments{}, err
@@ -354,20 +359,51 @@ func (c *Collector) CollectAt(
 	}
 	c.mu.Unlock()
 
+	var driftErr error
 	if c.driftSink != nil && len(toEmit) > 0 {
 		if err := c.driftSink.EmitDriftEvents(ctx, toEmit); err != nil {
-			return snap, fmt.Errorf("assessments: emit drift events for %q: %w", effectiveName, err)
-		}
-		c.mu.Lock()
-		if len(st.pendingDriftEvents) <= len(toEmit) {
-			st.pendingDriftEvents = nil
+			driftErr = fmt.Errorf("assessments: emit drift events for %q: %w", effectiveName, err)
 		} else {
-			st.pendingDriftEvents = slices.Clone(st.pendingDriftEvents[len(toEmit):])
+			st.pendingDriftEvents = nil
 		}
-		c.mu.Unlock()
 	}
 
-	return snap, nil
+	if c.logSink == nil || !org.Signals.AssessmentDetail.LogsEnabled() {
+		return snap, driftErr
+	}
+
+	// The per-organisation collectMu serialises transitions. Retain at most
+	// one scan of unacknowledged health changes. Keep publishing gauges
+	// during outages and compare the last retained results on recovery.
+	if err := c.flushHealth(ctx, st); err != nil {
+		return snap, errors.Join(driftErr, err)
+	}
+	for _, id := range wsIDs {
+		wc := st.workspaces[id]
+		wa := snap.Workspaces[id]
+		current := wa.healthResult()
+		if wc.lastHealth != "" && current != "" && wc.lastHealth != current {
+			st.pendingHealthEvents = append(st.pendingHealthEvents, wa.healthEvent(orgID, wc.lastHealth, collectedAt))
+		}
+		wc.lastHealth = current
+	}
+	return snap, errors.Join(driftErr, c.flushHealth(ctx, st))
+}
+
+func (c *Collector) flushHealth(ctx context.Context, st *orgRuntimeState) error {
+	for len(st.pendingHealthEvents) > 0 {
+		n := min(len(st.pendingHealthEvents), 128)
+		result, err := c.logSink.ExportLogs(ctx, st.pendingHealthEvents[:n])
+		if err != nil {
+			return fmt.Errorf("assessments: emit health transitions: %w", err)
+		}
+		if !result.Acknowledged() {
+			return fmt.Errorf("assessments: health log delivery %s (%d rejected)", result.Status, result.RejectedCount)
+		}
+		st.pendingHealthEvents = st.pendingHealthEvents[n:]
+	}
+	st.pendingHealthEvents = nil
+	return nil
 }
 
 // Job returns a ClassStandard scheduler.Job ready to register on scheduler.Scheduler.
@@ -417,10 +453,10 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 type assessmentResultAttributes struct {
 	Succeeded          *bool      `json:"succeeded"`
 	AllChecksSucceeded *bool      `json:"all-checks-succeeded"`
-	ChecksPassed       int        `json:"checks-passed"`
-	ChecksFailed       int        `json:"checks-failed"`
-	ChecksErrored      int        `json:"checks-errored"`
-	ChecksUnknown      int        `json:"checks-unknown"`
+	ChecksPassed       *int       `json:"checks-passed"`
+	ChecksFailed       *int       `json:"checks-failed"`
+	ChecksErrored      *int       `json:"checks-errored"`
+	ChecksUnknown      *int       `json:"checks-unknown"`
 	CreatedAt          *time.Time `json:"created-at"`
 	Drifted            *bool      `json:"drifted"`
 	ResourcesDrifted   *int       `json:"resources-drifted"`
@@ -705,6 +741,11 @@ func (c *Collector) applyFetchResultLocked(st *orgRuntimeState, res fetchOutcome
 	wc.lastAttemptAt = res.fetchedAt
 	wc.fetchedAt = res.fetchedAt
 	wc.denied = res.denied
+	if res.denied {
+		// An entirely denied scan cannot publish. A later successful
+		// read must still establish a new health baseline.
+		wc.lastHealth = ""
+	}
 	wc.neverAssessed = res.neverAssessed
 	wc.detail = res.detail
 	if res.detail != nil && res.detail.Succeeded != nil && *res.detail.Succeeded && !res.detail.CreatedAt.IsZero() {
@@ -902,10 +943,19 @@ func classifyWorkspace(
 	wa.Succeeded = cloneBoolPtr(d.Succeeded)
 	wa.Drifted = cloneBoolPtr(d.Drifted)
 	wa.AllChecksSucceeded = cloneBoolPtr(d.AllChecksSucceeded)
-	wa.ChecksPassed = d.ChecksPassed
-	wa.ChecksFailed = d.ChecksFailed
-	wa.ChecksErrored = d.ChecksErrored
-	wa.ChecksUnknown = d.ChecksUnknown
+	// Explorer can lag the current result. Use its positive evidence of
+	// trouble only for absent fields, never to overrule a direct reading
+	// or to infer a clean result.
+	if wa.AllChecksSucceeded == nil && ws.AllChecksSucceeded != nil && !*ws.AllChecksSucceeded {
+		wa.AllChecksSucceeded = cloneBoolPtr(ws.AllChecksSucceeded)
+	}
+	if wa.Drifted == nil && ws.Drifted != nil && *ws.Drifted {
+		wa.Drifted = cloneBoolPtr(ws.Drifted)
+	}
+	wa.ChecksPassed = cloneIntPtr(d.ChecksPassed)
+	wa.ChecksFailed = cloneIntPtr(d.ChecksFailed)
+	wa.ChecksErrored = cloneIntPtr(d.ChecksErrored)
+	wa.ChecksUnknown = cloneIntPtr(d.ChecksUnknown)
 	wa.ResourcesDrifted = cloneIntPtr(d.ResourcesDrifted)
 	wa.ResourcesUndrifted = cloneIntPtr(d.ResourcesUndrifted)
 	wa.AssessmentCreatedAt = d.CreatedAt
@@ -914,20 +964,20 @@ func classifyWorkspace(
 	wa.Overdue = overdue
 
 	assessmentFailed := d.Succeeded != nil && !*d.Succeeded
-	checksFailed := (d.AllChecksSucceeded != nil && !*d.AllChecksSucceeded) ||
-		d.ChecksFailed > 0 ||
-		d.ChecksErrored > 0 ||
-		(ws.AllChecksSucceeded != nil && !*ws.AllChecksSucceeded)
-	drifted := (d.Drifted != nil && *d.Drifted) || (ws.Drifted != nil && *ws.Drifted)
+	checksFailed := (wa.AllChecksSucceeded != nil && !*wa.AllChecksSucceeded) ||
+		(d.ChecksFailed != nil && *d.ChecksFailed > 0) ||
+		(d.ChecksErrored != nil && *d.ChecksErrored > 0)
 
 	switch {
-	case assessmentFailed || checksFailed:
+	case assessmentFailed:
+		wa.Result = ResultAssessmentFailed
+	case checksFailed:
 		wa.Result = ResultFailedChecks
 	case overdue:
 		wa.Result = ResultStale
-	case d.Succeeded == nil || d.Drifted == nil:
+	case d.Succeeded == nil || wa.Drifted == nil:
 		wa.Result = ResultUnknown
-	case drifted:
+	case *wa.Drifted:
 		wa.Result = ResultDrifted
 	default:
 		wa.Result = ResultClean
@@ -1002,7 +1052,7 @@ func evaluateDriftTransition(
 			SourceTime:       wa.AssessmentCreatedAt,
 			ObservedTime:     observedAt,
 		}
-		ev.EventID = computeDriftEventID(orgID, ws.ID, wa.AssessmentID, string(ResultUnknown), string(wa.Result), wa.AssessmentCreatedAt, observedAt)
+		ev.EventID = transitionID("drift", orgID, ws.ID, wa.AssessmentID, string(ResultUnknown), string(wa.Result), wa.AssessmentCreatedAt, observedAt)
 		return ev, true, commit
 	}
 
@@ -1033,7 +1083,7 @@ func evaluateDriftTransition(
 		SourceTime:       wa.AssessmentCreatedAt,
 		ObservedTime:     observedAt,
 	}
-	ev.EventID = computeDriftEventID(orgID, ws.ID, wa.AssessmentID, string(wc.lastState), string(wa.Result), wa.AssessmentCreatedAt, observedAt)
+	ev.EventID = transitionID("drift", orgID, ws.ID, wa.AssessmentID, string(wc.lastState), string(wa.Result), wa.AssessmentCreatedAt, observedAt)
 	return ev, true, commit
 }
 
@@ -1043,6 +1093,7 @@ func (c *Collector) buildObservations(
 	snap OrgAssessments,
 	admission telemetry.AdmissionResult,
 	collectedAt time.Time,
+	includeResources bool,
 ) ([]telemetry.Observation, error) {
 	points := make([]telemetry.EntityPoint, 0, len(wsIDs))
 	for _, id := range wsIDs {
@@ -1073,6 +1124,31 @@ func (c *Collector) buildObservations(
 	)
 	if err != nil {
 		return nil, fmt.Errorf("assessments: build assessment rollups: %w", err)
+	}
+
+	if includeResources {
+		resources := make([]telemetry.EntityPoint, 0, len(wsIDs))
+		for _, id := range wsIDs {
+			wa := snap.Workspaces[id]
+			for _, item := range []struct {
+				state string
+				count *int
+			}{{"drifted", wa.ResourcesDrifted}, {"undrifted", wa.ResourcesUndrifted}} {
+				if item.count == nil || *item.count < 0 {
+					continue
+				}
+				resources = append(resources, telemetry.EntityPoint{
+					OrganizationID: orgID, ProjectID: wa.ProjectID, EntityID: id,
+					Attributes: []telemetry.Attribute{{Key: telemetry.AttrDriftState, Value: item.state}},
+					Value:      float64(*item.count),
+				})
+			}
+		}
+		resourceObs, err := telemetry.BuildWorkspaceRollupsWithAdmission(c.catalogue, telemetry.MetricAssessmentResourceCount, admission, resources, collectedAt)
+		if err != nil {
+			return nil, fmt.Errorf("assessments: build resource rollups: %w", err)
+		}
+		obs = append(obs, resourceObs...)
 	}
 
 	if c.hasSuccessAgeMetric {

@@ -35,6 +35,16 @@ terraform:
     - name: sandbox
       principal: shared-reader
       token_file: /run/secrets/hcp2otel/terraform_sandbox_token
+      # Keep names in logs only. Filter both module outputs before capping metrics.
+      signals:
+        snapshot_interval: 2h
+        names: {metrics: false, logs: true}
+        workspace_detail: {metrics: true, logs: false}
+        assessment_detail: {metrics: false, logs: true}
+        module_usage:
+          limit: 25
+          include: ['^example/']
+          exclude: ['/retired/']
       collectors:
         inventory: true
         runs: true

@@ -9,35 +9,39 @@ import (
 
 // Canonical OTLP metric names in the built-in hcp2otel catalogue.
 const (
-	MetricWorkspaceCount        = "hcp.terraform.workspace.count"
-	MetricResourceCount         = "hcp.terraform.resource.count"
-	MetricWorkspaceRunFailures  = "hcp.terraform.workspace.run_failures"
-	MetricWorkspacePolicyFails  = "hcp.terraform.workspace.policy_check_failures"
-	MetricWorkspacePlanAverage  = "hcp.terraform.workspace.plan.duration.average"
-	MetricWorkspaceApplyAverage = "hcp.terraform.workspace.apply.duration.average"
-	MetricWorkspaceKPIRuns      = "hcp.terraform.workspace.kpi.runs"
-	MetricWorkspaceIdleCount    = "hcp.terraform.workspace.idle.count"
-	MetricWorkspaceSettingCount = "hcp.terraform.workspace.setting.count"
-	MetricWorkspaceVersionCount = "hcp.terraform.workspace.terraform_version.count"
-	MetricWorkspaceWorkflow     = "hcp.terraform.workspace.workflow.count"
-	MetricRunActive             = "hcp.terraform.run.active"
-	MetricRunCompleted          = "hcp.terraform.run.completed"
-	MetricRunDuration           = "hcp.terraform.run.duration"
-	MetricRunOldestAge          = "hcp.terraform.run.active.oldest_age"
-	MetricRunCreated            = "hcp.terraform.run.created"
-	MetricAssessmentCount       = "hcp.terraform.assessment.count"
-	MetricAgentCount            = "hcp.terraform.agent.count"
-	MetricPolicyCount           = "hcp.terraform.policy.count"
-	MetricTokenCount            = "hcp.terraform.token.count" //nolint:gosec // metric instrument name, not a credential
-	MetricCostDelta             = "hcp.terraform.cost.delta"
-	MetricCollectionAge         = "hcp2otel.collection.age"
-	MetricCollectionLastSuccess = "hcp2otel.collection.last_success"
-	MetricCollectionStatus      = "hcp2otel.collection.status"
-	MetricCollectionFailure     = "hcp2otel.collection.failure"
-	MetricRequestCount          = "hcp2otel.request.count"
-	MetricExportDropped         = "hcp2otel.export.dropped"
-	MetricExportFailed          = "hcp2otel.export.failed"
-	MetricCardinalityExcluded   = "hcp2otel.cardinality.excluded"
+	MetricWorkspaceCount          = "hcp.terraform.workspace.count"
+	MetricWorkspaceInfo           = "hcp.terraform.workspace.info"
+	MetricProjectInfo             = "hcp.terraform.project.info"
+	MetricResourceCount           = "hcp.terraform.resource.count"
+	MetricResourceAllCount        = "hcp.terraform.resource.all.count"
+	MetricWorkspaceRunFailures    = "hcp.terraform.workspace.run_failures"
+	MetricWorkspacePolicyFails    = "hcp.terraform.workspace.policy_check_failures"
+	MetricWorkspacePlanAverage    = "hcp.terraform.workspace.plan.duration.average"
+	MetricWorkspaceApplyAverage   = "hcp.terraform.workspace.apply.duration.average"
+	MetricWorkspaceKPIRuns        = "hcp.terraform.workspace.kpi.runs"
+	MetricWorkspaceIdleCount      = "hcp.terraform.workspace.idle.count"
+	MetricWorkspaceSettingCount   = "hcp.terraform.workspace.setting.count"
+	MetricWorkspaceVersionCount   = "hcp.terraform.workspace.terraform_version.count"
+	MetricWorkspaceWorkflow       = "hcp.terraform.workspace.workflow.count"
+	MetricRunActive               = "hcp.terraform.run.active"
+	MetricRunCompleted            = "hcp.terraform.run.completed"
+	MetricRunDuration             = "hcp.terraform.run.duration"
+	MetricRunOldestAge            = "hcp.terraform.run.active.oldest_age"
+	MetricRunCreated              = "hcp.terraform.run.created"
+	MetricAssessmentCount         = "hcp.terraform.assessment.count"
+	MetricAssessmentResourceCount = "hcp.terraform.assessment.resource.count"
+	MetricAgentCount              = "hcp.terraform.agent.count"
+	MetricPolicyCount             = "hcp.terraform.policy.count"
+	MetricTokenCount              = "hcp.terraform.token.count" //nolint:gosec // metric instrument name, not a credential
+	MetricCostDelta               = "hcp.terraform.cost.delta"
+	MetricCollectionAge           = "hcp2otel.collection.age"
+	MetricCollectionLastSuccess   = "hcp2otel.collection.last_success"
+	MetricCollectionStatus        = "hcp2otel.collection.status"
+	MetricCollectionFailure       = "hcp2otel.collection.failure"
+	MetricRequestCount            = "hcp2otel.request.count"
+	MetricExportDropped           = "hcp2otel.export.dropped"
+	MetricExportFailed            = "hcp2otel.export.failed"
+	MetricCardinalityExcluded     = "hcp2otel.cardinality.excluded"
 )
 
 // Bounded enumeration values for built-in dimensions. Every enum includes
@@ -101,6 +105,7 @@ var (
 	AssessmentResults = []string{
 		"clean",
 		"drifted",
+		"assessment_failed",
 		"failed_checks",
 		"stale",
 		"never_assessed",
@@ -194,6 +199,7 @@ var (
 		"state",
 		"stacks",
 		"registry",
+		"module_usage",
 		"governance",
 		"rundetail",
 		"run_details",
@@ -268,7 +274,7 @@ var (
 	// configuration changes; the others may clear on their own.
 	ExportFailureReasons = []string{"timeout", "unavailable", "rejected", ValueUnknown}
 
-	EntityTypes = []string{"workspace", "project", "agent_pool", ValueUnknown}
+	EntityTypes = []string{"workspace", "project", "agent_pool", "module_version", ValueUnknown}
 
 	// DefaultRunDurationBuckets defines explicit histogram bucket boundaries in
 	// seconds covering fast queues (1s) through long Terraform applies (1h).
@@ -541,7 +547,11 @@ func validateObservationAttributes(inst Instrument, dimByKey map[string]Dimensio
 				return fmt.Errorf("%w: attribute %q=%q not in allowed values %v", ErrInvalidDimensionValue, a.Key, a.Value, spec.AllowedValues)
 			}
 		case DimensionBoundedEntity:
-			if err := ValidateSafeValue(a.Value); err != nil {
+			if isInfoName(inst.Name, a.Key) {
+				if a.Value == "" || SafeName(a.Value) != a.Value {
+					return fmt.Errorf("%w: unsafe name in attribute %q", ErrInvalidDimensionValue, a.Key)
+				}
+			} else if err := ValidateSafeValue(a.Value); err != nil {
 				return fmt.Errorf("%w: attribute %q: %w", ErrInvalidDimensionValue, a.Key, err)
 			}
 		default:
@@ -557,6 +567,11 @@ func validateObservationAttributes(inst Instrument, dimByKey map[string]Dimensio
 		}
 	}
 	return nil
+}
+
+func isInfoName(instrument, key string) bool {
+	return (instrument == MetricWorkspaceInfo && key == AttrWorkspaceName) ||
+		(instrument == MetricProjectInfo && key == AttrProjectName)
 }
 
 func validateInstrument(inst Instrument) error {
@@ -662,6 +677,9 @@ func validateDimensionSpec(instName string, dim DimensionSpec) error {
 	}
 	if IsForbiddenAttributeKey(dim.Key) {
 		return fmt.Errorf("%w: instrument %q declares forbidden attribute %q", ErrForbiddenAttribute, instName, dim.Key)
+	}
+	if key := normalizeKey(dim.Key); (key == AttrWorkspaceName || key == AttrProjectName) && !isInfoName(instName, dim.Key) {
+		return fmt.Errorf("%w: instrument %q cannot carry display name %q", ErrForbiddenAttribute, instName, dim.Key)
 	}
 	if isReservedStructuralKey(dim.Key) {
 		return fmt.Errorf("%w: instrument %q must not redeclare structural key %q in Dimensions", ErrInvalidInstrument, instName, dim.Key)
@@ -782,14 +800,61 @@ func defaultInstruments() []Instrument {
 			Sensitivity:  SensitivityLow,
 		},
 		{
+			Name:          MetricWorkspaceInfo,
+			Description:   "One per admitted workspace with its current name. Join by organisation and workspace ID.",
+			Kind:          KindGauge,
+			Unit:          "{workspace}",
+			AllowedScopes: []Scope{ScopeWorkspace},
+			Dimensions: []DimensionSpec{{
+				Key:              AttrWorkspaceName,
+				Description:      "Current workspace name.",
+				Kind:             DimensionBoundedEntity,
+				CardinalityClass: CardinalityWorkspace,
+				Required:         true,
+			}},
+			Collector:    "inventory",
+			Default:      DefaultEnabled,
+			Availability: "Visible workspaces with a safe name when signals.names.metrics is enabled.",
+			Sensitivity:  SensitivityMedium,
+		},
+		{
+			Name:          MetricProjectInfo,
+			Description:   "One per visible project with its current name. Join by organisation and project ID.",
+			Kind:          KindGauge,
+			Unit:          "{project}",
+			AllowedScopes: []Scope{ScopeProject},
+			Dimensions: []DimensionSpec{{
+				Key:              AttrProjectName,
+				Description:      "Current project name.",
+				Kind:             DimensionBoundedEntity,
+				CardinalityClass: CardinalityProject,
+				Required:         true,
+			}},
+			Collector:    "inventory",
+			Default:      DefaultEnabled,
+			Availability: "Visible projects with a safe name when signals.names.metrics is enabled.",
+			Sensitivity:  SensitivityMedium,
+		},
+		{
 			Name:          MetricResourceCount,
-			Description:   "Number of resources under management across visible HCP Terraform workspaces.",
+			Description:   "Billable resources under management (RUM) from Explorer current-rum-count. This count excludes data sources. Rollups sum known values only.",
 			Kind:          KindGauge,
 			Unit:          "{resource}",
 			AllowedScopes: orgProjWS,
 			Collector:     "inventory",
 			Default:       DefaultEnabled,
-			Availability:  "All HCP Terraform editions (null Explorer resource counts omitted as unknown).",
+			Availability:  "Requires Explorer access. Missing and null RUM counts are omitted.",
+			Sensitivity:   SensitivityLow,
+		},
+		{
+			Name:          MetricResourceAllCount,
+			Description:   "Total resources in workspace state from the workspaces API resource-count field, including managed resources and data sources. Rollups sum known values only.",
+			Kind:          KindGauge,
+			Unit:          "{resource}",
+			AllowedScopes: orgProjWS,
+			Collector:     "inventory",
+			Default:       DefaultEnabled,
+			Availability:  "Workspace read permission with signals.workspace_detail.metrics enabled. No Explorer access required.",
 			Sensitivity:   SensitivityLow,
 		},
 		workspaceKPI(MetricWorkspaceRunFailures, "Run failures in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.", "{run}"),
@@ -1029,7 +1094,7 @@ func defaultInstruments() []Instrument {
 			Dimensions: []DimensionSpec{
 				{
 					Key:           AttrResult,
-					Description:   "Health assessment classification. disabled counts workspaces that are not assessed: assessments off and not enforced by the organisation, or local execution.",
+					Description:   "assessment_failed means the assessment could not run successfully. failed_checks means the assessment ran and checks failed. disabled covers local execution or assessments switched off and not enforced by the organisation.",
 					Kind:          DimensionEnum,
 					AllowedValues: AssessmentResults,
 					Required:      true,
@@ -1038,6 +1103,24 @@ func defaultInstruments() []Instrument {
 			Collector:    "assessments",
 			Default:      DefaultEnabled,
 			Availability: "Standard or Premium with health assessments enabled (workspace read permission).",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricAssessmentResourceCount,
+			Description:   "Resources grouped by drift state from the latest assessment. Missing counts are omitted. Rollups sum known counts across all visible workspaces.",
+			Kind:          KindGauge,
+			Unit:          "{resource}",
+			AllowedScopes: orgProjWS,
+			Dimensions: []DimensionSpec{{
+				Key:           AttrDriftState,
+				Description:   "Assessment resource classification. Unknown counts produce no point.",
+				Kind:          DimensionEnum,
+				AllowedValues: []string{"drifted", "undrifted", ValueUnknown},
+				Required:      true,
+			}},
+			Collector:    "assessments",
+			Default:      DefaultEnabled,
+			Availability: "Readable health assessment results with signals.assessment_detail.metrics enabled.",
 			Sensitivity:  SensitivityLow,
 		},
 		{

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
-	"strconv"
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/otlp"
@@ -63,14 +62,15 @@ type Provider interface {
 type Result string
 
 const (
-	ResultClean         Result = "clean"
-	ResultDrifted       Result = "drifted"
-	ResultFailedChecks  Result = "failed_checks"
-	ResultStale         Result = "stale"
-	ResultNeverAssessed Result = "never_assessed"
-	ResultDisabled      Result = "disabled"
-	ResultDenied        Result = "denied"
-	ResultUnknown       Result = "unknown"
+	ResultClean            Result = "clean"
+	ResultDrifted          Result = "drifted"
+	ResultAssessmentFailed Result = "assessment_failed"
+	ResultFailedChecks     Result = "failed_checks"
+	ResultStale            Result = "stale"
+	ResultNeverAssessed    Result = "never_assessed"
+	ResultDisabled         Result = "disabled"
+	ResultDenied           Result = "denied"
+	ResultUnknown          Result = "unknown"
 )
 
 // TelemetryValue maps r onto a bounded telemetry.AssessmentResults value so
@@ -80,7 +80,7 @@ const (
 // never "clean".
 func (r Result) TelemetryValue() string {
 	switch r {
-	case ResultClean, ResultDrifted, ResultFailedChecks, ResultStale, ResultNeverAssessed, ResultDisabled:
+	case ResultClean, ResultDrifted, ResultAssessmentFailed, ResultFailedChecks, ResultStale, ResultNeverAssessed, ResultDisabled:
 		return string(r)
 	default:
 		return telemetry.ValueUnknown
@@ -99,10 +99,10 @@ type WorkspaceAssessment struct {
 	Succeeded           *bool
 	Drifted             *bool
 	AllChecksSucceeded  *bool
-	ChecksPassed        int
-	ChecksFailed        int
-	ChecksErrored       int
-	ChecksUnknown       int
+	ChecksPassed        *int
+	ChecksFailed        *int
+	ChecksErrored       *int
+	ChecksUnknown       *int
 	ResourcesDrifted    *int
 	ResourcesUndrifted  *int
 	AssessmentCreatedAt time.Time
@@ -130,14 +130,12 @@ func (w WorkspaceAssessment) Clone() WorkspaceAssessment {
 		v := *w.AllChecksSucceeded
 		out.AllChecksSucceeded = &v
 	}
-	if w.ResourcesDrifted != nil {
-		v := *w.ResourcesDrifted
-		out.ResourcesDrifted = &v
-	}
-	if w.ResourcesUndrifted != nil {
-		v := *w.ResourcesUndrifted
-		out.ResourcesUndrifted = &v
-	}
+	out.ChecksPassed = cloneIntPtr(w.ChecksPassed)
+	out.ChecksFailed = cloneIntPtr(w.ChecksFailed)
+	out.ChecksErrored = cloneIntPtr(w.ChecksErrored)
+	out.ChecksUnknown = cloneIntPtr(w.ChecksUnknown)
+	out.ResourcesDrifted = cloneIntPtr(w.ResourcesDrifted)
+	out.ResourcesUndrifted = cloneIntPtr(w.ResourcesUndrifted)
 	if w.LastSuccessAge != nil {
 		v := *w.LastSuccessAge
 		out.LastSuccessAge = &v
@@ -152,10 +150,10 @@ type AssessmentDetail struct {
 	WorkspaceID        string
 	Succeeded          *bool
 	AllChecksSucceeded *bool
-	ChecksPassed       int
-	ChecksFailed       int
-	ChecksErrored      int
-	ChecksUnknown      int
+	ChecksPassed       *int
+	ChecksFailed       *int
+	ChecksErrored      *int
+	ChecksUnknown      *int
 	Drifted            *bool
 	ResourcesDrifted   *int
 	ResourcesUndrifted *int
@@ -241,15 +239,13 @@ func (e DriftEvent) LogEvent() otlp.LogEvent {
 		"previous_state": prev,
 		"current_state":  string(e.CurrentState),
 	}
-	if e.AssessmentID != "" {
+	if telemetry.ValidateSafeValue(e.AssessmentID) == nil {
 		attrs["assessment_id"] = e.AssessmentID
 	}
-	if e.ResourcesDrifted != nil {
-		attrs["resources_drifted"] = strconv.Itoa(*e.ResourcesDrifted)
-	}
+	putCount(attrs, "resources_drifted", e.ResourcesDrifted)
 	eventID := e.EventID
 	if eventID == "" {
-		eventID = computeDriftEventID(e.OrganizationID, e.WorkspaceID, e.AssessmentID, prev, string(e.CurrentState), e.SourceTime, e.ObservedTime)
+		eventID = transitionID("drift", e.OrganizationID, e.WorkspaceID, e.AssessmentID, prev, string(e.CurrentState), e.SourceTime, e.ObservedTime)
 	}
 	return otlp.LogEvent{
 		EventID:        eventID,
@@ -267,14 +263,60 @@ func (e DriftEvent) LogEvent() otlp.LogEvent {
 	}
 }
 
-func computeDriftEventID(orgID, wsID, asmtID, prev, curr string, sourceTime, observedTime time.Time) string {
+// An Explorer hint can change during backfill. Only compare published,
+// confirmed results across consecutive readable scans.
+func (w WorkspaceAssessment) healthResult() Result {
+	if w.Result == ResultDenied || w.Result == ResultUnknown {
+		return ""
+	}
+	if w.AssessmentsEnabled && (!w.Fetched || (!w.NeverAssessed && w.Succeeded == nil)) {
+		return ""
+	}
+	return w.Result
+}
+
+func (w WorkspaceAssessment) healthEvent(orgID string, previous Result, observedAt time.Time) otlp.LogEvent {
+	attrs := map[string]string{
+		"previous_result": string(previous),
+		"current_result":  string(w.Result),
+	}
+	if telemetry.ValidateSafeValue(w.AssessmentID) == nil {
+		attrs["assessment_id"] = w.AssessmentID
+	}
+	putCount(attrs, "resources_drifted", w.ResourcesDrifted)
+	putCount(attrs, "resources_undrifted", w.ResourcesUndrifted)
+	severity := otlp.SeverityWarn
+	if w.Result == ResultClean {
+		severity = otlp.SeverityInfo
+	}
+	// Staleness occurs when time passes, not when the assessment ran.
+	sourceTime := w.AssessmentCreatedAt
+	if sourceTime.IsZero() || w.Result == ResultStale {
+		sourceTime = observedAt
+	}
+	return otlp.LogEvent{
+		EventID:        transitionID("health", orgID, w.WorkspaceID, w.AssessmentID, string(previous), string(w.Result), sourceTime, observedAt),
+		EventName:      "hcp.terraform.assessment.health_transition",
+		SourceTime:     sourceTime,
+		ObservedTime:   observedAt,
+		OrganizationID: orgID,
+		ProjectID:      w.ProjectID,
+		WorkspaceID:    w.WorkspaceID,
+		Outcome:        string(w.Result),
+		Action:         "health_transition",
+		Severity:       severity,
+		Attributes:     attrs,
+	}
+}
+
+func transitionID(kind, orgID, wsID, asmtID, prev, curr string, sourceTime, observedTime time.Time) string {
 	h := sha256.New()
 	ts := sourceTime
 	if ts.IsZero() {
 		ts = observedTime
 	}
 	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00%d", orgID, wsID, asmtID, prev, curr, ts.UTC().UnixNano())
-	return "drift-" + hex.EncodeToString(h.Sum(nil)[:16])
+	return kind + "-" + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // DriftEventSink receives workspace drift transition events emitted when
@@ -332,7 +374,7 @@ type Config struct {
 	WorkspaceLimit *int
 	// DriftSink optionally receives structured drift transition events.
 	DriftSink DriftEventSink
-	// LogSink optionally delivers drift transition events over OTLP logs when DriftSink is nil.
+	// LogSink delivers health transitions, plus drift transitions when DriftSink is nil.
 	LogSink otlp.LogSink
 	// Interval is the target polling interval recorded on snapshot partitions (defaults to 15m).
 	Interval time.Duration

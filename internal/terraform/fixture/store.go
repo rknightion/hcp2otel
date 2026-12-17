@@ -53,6 +53,8 @@ type fixtureDataset struct {
 	stacks                     []Resource
 	notificationConfigurations []Resource
 	explorerWorkspaces         []Resource
+	explorerModules            []Resource
+	registryModules            []Resource
 	auditEvents                []AuditEvent
 	nativeMetricsText          string
 	byTypeAndID                map[string]map[string]Resource
@@ -91,6 +93,8 @@ func loadDataset() (*fixtureDataset, error) {
 		{"testdata/jsonapi/stacks.json", &ds.stacks},
 		{"testdata/jsonapi/notification_configurations.json", &ds.notificationConfigurations},
 		{"testdata/explorer/workspaces.json", &ds.explorerWorkspaces},
+		{"testdata/explorer/modules.json", &ds.explorerModules},
+		{"testdata/jsonapi/registry_modules.json", &ds.registryModules},
 	}
 
 	for _, l := range loaders {

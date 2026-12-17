@@ -19,7 +19,9 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 - Every scoped observation carries `hcp.organization.id` and a mandatory `scope` label (`organization`, `project`, `workspace`, or `global`). Filter to one `scope` before summing to avoid double-counting rollups.
 - Workspace-scoped series admit the first 1000 visible workspace IDs per organization by default (configurable down to 0) in deterministic `SHA-256(org_id || 0x00 || workspace_id)` order. Organization and project rollups always stay complete, and overflow is reported via `hcp2otel.cardinality.excluded`.
 - Histograms stay at `organization` scope and declare explicit bucket boundaries.
-- Dimension values are bounded to known enumerations plus `unknown` or bounded entity IDs. Run IDs, actor IDs, free text, URLs, arbitrary tags, token identifiers, emails, IPs and raw payloads are rejected on metrics.
+- Only the two inventory info gauges carry display names. They expose one current name per ID by default. Names retain spaces and Unicode, drop control characters and stop at 128 UTF-8 bytes. Disable `signals.names.metrics` if your naming scheme includes sensitive information.
+- Module metrics use registry coordinates and versions. `signals.module_usage.limit` bounds their distinct pairs per organisation. Usage beyond that limit counts towards `other`.
+- Keep run IDs, actor IDs, free text, URLs, arbitrary tags, token identifiers, emails, IPs and raw payloads off metrics.
 - Prometheus names translate dots to underscores and append conventional unit (`_seconds`, etc.) and `_total` counter suffixes at most once. Histograms emit `_bucket`, `_sum` and `_count` series.
 
 ## Catalogue summary
@@ -27,7 +29,10 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | OTLP name | Prometheus family | Type | Unit | Scopes | Collector | Default | Sensitivity | Availability |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `hcp.terraform.workspace.count` | `hcp_terraform_workspace_count` | gauge | `{workspace}` | `organization`, `project`, `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; Explorer preferred when permitted). |
-| `hcp.terraform.resource.count` | `hcp_terraform_resource_count` | gauge | `{resource}` | `organization`, `project`, `workspace` | `inventory` | default | low | All HCP Terraform editions (null Explorer resource counts omitted as unknown). |
+| `hcp.terraform.workspace.info` | `hcp_terraform_workspace_info` | gauge | `{workspace}` | `workspace` | `inventory` | default | medium | Visible workspaces with a safe name when signals.names.metrics is enabled. |
+| `hcp.terraform.project.info` | `hcp_terraform_project_info` | gauge | `{project}` | `project` | `inventory` | default | medium | Visible projects with a safe name when signals.names.metrics is enabled. |
+| `hcp.terraform.resource.count` | `hcp_terraform_resource_count` | gauge | `{resource}` | `organization`, `project`, `workspace` | `inventory` | default | low | Requires Explorer access. Missing and null RUM counts are omitted. |
+| `hcp.terraform.resource.all.count` | `hcp_terraform_resource_all_count` | gauge | `{resource}` | `organization`, `project`, `workspace` | `inventory` | default | low | Workspace read permission with signals.workspace_detail.metrics enabled. No Explorer access required. |
 | `hcp.terraform.workspace.run_failures` | `hcp_terraform_workspace_run_failures` | gauge | `{run}` | `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; admitted workspaces only). |
 | `hcp.terraform.workspace.policy_check_failures` | `hcp_terraform_workspace_policy_check_failures` | gauge | `{check}` | `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; admitted workspaces only). |
 | `hcp.terraform.workspace.plan.duration.average` | `hcp_terraform_workspace_plan_duration_average_seconds` | gauge | `s` | `workspace` | `inventory` | default | low | All HCP Terraform editions (workspace read permission; admitted workspaces only). |
@@ -43,6 +48,7 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | `hcp.terraform.run.active.oldest_age` | `hcp_terraform_run_active_oldest_age_seconds` | gauge | `s` | `organization`, `project` | `runs` | default | low | All HCP Terraform editions (run read permission; organization and project scope). |
 | `hcp.terraform.run.created` | `hcp_terraform_run_created_total` | counter | `{run}` | `organization`, `project`, `workspace` | `runs` | default | low | All HCP Terraform editions (run read permission). |
 | `hcp.terraform.assessment.count` | `hcp_terraform_assessment_count` | gauge | `{workspace}` | `organization`, `project`, `workspace` | `assessments` | default | low | Standard or Premium with health assessments enabled (workspace read permission). |
+| `hcp.terraform.assessment.resource.count` | `hcp_terraform_assessment_resource_count` | gauge | `{resource}` | `organization`, `project`, `workspace` | `assessments` | default | low | Readable health assessment results with signals.assessment_detail.metrics enabled. |
 | `hcp.terraform.agent.count` | `hcp_terraform_agent_count` | gauge | `{agent}` | `organization` | `agents` | default | low | Plan-dependent agent allowance (agent pool read permission). |
 | `hcp.terraform.policy.count` | `hcp_terraform_policy_count` | gauge | `{check}` | `organization`, `project`, `workspace` | `policy` | opt-in | low | Free (limited), Standard or Premium (run read permission). |
 | `hcp.terraform.token.count` | `hcp_terraform_token_count` | gauge | `{token}` | `organization` | `tokens` | opt-in | medium | Organization token or explicit team token read grant. |
@@ -55,6 +61,9 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | `hcp2otel.export.dropped` | `hcp2otel_export_dropped_total` | counter | `{record}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.export.failed` | `hcp2otel_export_failed_total` | counter | `{batch}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.cardinality.excluded` | `hcp2otel_cardinality_excluded` | gauge | `{entity}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
+| `hcp.terraform.module.workspace.count` | `hcp_terraform_module_workspace_count` | gauge | `{workspace}` | `organization`, `project` | `module_usage` | default | medium | Explorer modules access. Project counts require a matching workspace in inventory. |
+| `hcp.terraform.module.latest_version.info` | `hcp_terraform_module_latest_version_info` | gauge | `{module}` | `organization` | `module_usage` | default | medium | Explorer modules access and a known stable private registry version. |
+| `hcp.terraform.module.adoption.count` | `hcp_terraform_module_adoption_count` | gauge | `{workspace}` | `organization`, `project` | `module_usage` | default | medium | Explorer modules access, a known private latest stable version and complete workspace and project joins. |
 
 ## Family details
 
@@ -72,16 +81,54 @@ Number of visible HCP Terraform workspaces partitioned by execution mode and loc
   - `execution_mode` (Prometheus: `execution_mode`): Workspace execution mode. Allowed values: `remote`, `local`, `agent`, `unknown`.
   - `lock_state` (Prometheus: `lock_state`): Workspace lock state. Allowed values: `locked`, `unlocked`, `unknown`.
 
+### `hcp.terraform.workspace.info`
+
+One per admitted workspace with its current name. Join by organisation and workspace ID.
+
+- **Prometheus family**: `hcp_terraform_workspace_info` (series: `hcp_terraform_workspace_info`)
+- **Type and unit**: `gauge`, unit `{workspace}`
+- **Allowed scopes**: `workspace`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `medium`
+- **Availability**: Visible workspaces with a safe name when signals.names.metrics is enabled.
+- **Extra dimensions**:
+  - `workspace_name` (Prometheus: `workspace_name`): Current workspace name. Bounded entity (`workspace`).
+
+### `hcp.terraform.project.info`
+
+One per visible project with its current name. Join by organisation and project ID.
+
+- **Prometheus family**: `hcp_terraform_project_info` (series: `hcp_terraform_project_info`)
+- **Type and unit**: `gauge`, unit `{project}`
+- **Allowed scopes**: `project`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `medium`
+- **Availability**: Visible projects with a safe name when signals.names.metrics is enabled.
+- **Extra dimensions**:
+  - `project_name` (Prometheus: `project_name`): Current project name. Bounded entity (`project`).
+
 ### `hcp.terraform.resource.count`
 
-Number of resources under management across visible HCP Terraform workspaces.
+Billable resources under management (RUM) from Explorer current-rum-count. This count excludes data sources. Rollups sum known values only.
 
 - **Prometheus family**: `hcp_terraform_resource_count` (series: `hcp_terraform_resource_count`)
 - **Type and unit**: `gauge`, unit `{resource}`
 - **Allowed scopes**: `organization`, `project`, `workspace`
 - **Collector**: `inventory` (default)
 - **Sensitivity**: `low`
-- **Availability**: All HCP Terraform editions (null Explorer resource counts omitted as unknown).
+- **Availability**: Requires Explorer access. Missing and null RUM counts are omitted.
+- **Extra dimensions**: none (structural scope and entity IDs only)
+
+### `hcp.terraform.resource.all.count`
+
+Total resources in workspace state from the workspaces API resource-count field, including managed resources and data sources. Rollups sum known values only.
+
+- **Prometheus family**: `hcp_terraform_resource_all_count` (series: `hcp_terraform_resource_all_count`)
+- **Type and unit**: `gauge`, unit `{resource}`
+- **Allowed scopes**: `organization`, `project`, `workspace`
+- **Collector**: `inventory` (default)
+- **Sensitivity**: `low`
+- **Availability**: Workspace read permission with signals.workspace_detail.metrics enabled. No Explorer access required.
 - **Extra dimensions**: none (structural scope and entity IDs only)
 
 ### `hcp.terraform.workspace.run_failures`
@@ -279,7 +326,20 @@ Number of visible HCP Terraform workspaces by health assessment result.
 - **Sensitivity**: `low`
 - **Availability**: Standard or Premium with health assessments enabled (workspace read permission).
 - **Extra dimensions**:
-  - `result` (Prometheus: `result`): Health assessment classification. disabled counts workspaces that are not assessed: assessments off and not enforced by the organisation, or local execution. Allowed values: `clean`, `drifted`, `failed_checks`, `stale`, `never_assessed`, `disabled`, `unknown`.
+  - `result` (Prometheus: `result`): assessment_failed means the assessment could not run successfully. failed_checks means the assessment ran and checks failed. disabled covers local execution or assessments switched off and not enforced by the organisation. Allowed values: `clean`, `drifted`, `assessment_failed`, `failed_checks`, `stale`, `never_assessed`, `disabled`, `unknown`.
+
+### `hcp.terraform.assessment.resource.count`
+
+Resources grouped by drift state from the latest assessment. Missing counts are omitted. Rollups sum known counts across all visible workspaces.
+
+- **Prometheus family**: `hcp_terraform_assessment_resource_count` (series: `hcp_terraform_assessment_resource_count`)
+- **Type and unit**: `gauge`, unit `{resource}`
+- **Allowed scopes**: `organization`, `project`, `workspace`
+- **Collector**: `assessments` (default)
+- **Sensitivity**: `low`
+- **Availability**: Readable health assessment results with signals.assessment_detail.metrics enabled.
+- **Extra dimensions**:
+  - `drift_state` (Prometheus: `drift_state`): Assessment resource classification. Unknown counts produce no point. Allowed values: `drifted`, `undrifted`, `unknown`.
 
 ### `hcp.terraform.agent.count`
 
@@ -346,7 +406,7 @@ Elapsed seconds since the last complete successful collection for a collector.
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
 
 ### `hcp2otel.collection.last_success`
 
@@ -359,7 +419,7 @@ Unix timestamp in seconds of the last complete successful collection for a colle
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
 
 ### `hcp2otel.collection.status`
 
@@ -372,7 +432,7 @@ Collector coverage state indicator (1 for the active state, 0 otherwise).
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
   - `coverage` (Prometheus: `coverage`): Collector visibility and freshness state. Allowed values: `healthy`, `partial`, `stale`, `denied`, `unavailable`, `unknown`.
 
 ### `hcp2otel.collection.failure`
@@ -386,7 +446,7 @@ Scheduler failure class of the last collector run (1 for the active class, 0 oth
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
   - `failure_class` (Prometheus: `failure_class`): Scheduler failure class of the collector's last run. Allowed values: `none`, `transient`, `rate_limited`, `denied`, `canceled`, `permanent`, `unavailable`, `unknown`.
 
 ### `hcp2otel.request.count`
@@ -442,16 +502,63 @@ Number of visible entities omitted from entity-scoped series due to the configur
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `entity_type` (Prometheus: `entity_type`): Bounded entity category subject to admission. Allowed values: `workspace`, `project`, `agent_pool`, `unknown`.
+  - `entity_type` (Prometheus: `entity_type`): Bounded entity category subject to admission. Allowed values: `workspace`, `project`, `agent_pool`, `module_version`, `unknown`.
+
+### `hcp.terraform.module.workspace.count`
+
+Distinct workspaces using a module version. The other bucket sums usage across excluded pairs.
+
+- **Prometheus family**: `hcp_terraform_module_workspace_count` (series: `hcp_terraform_module_workspace_count`)
+- **Type and unit**: `gauge`, unit `{workspace}`
+- **Allowed scopes**: `organization`, `project`
+- **Collector**: `module_usage` (default)
+- **Sensitivity**: `medium`
+- **Availability**: Explorer modules access. Project counts require a matching workspace in inventory.
+- **Extra dimensions**:
+  - `module` (Prometheus: `module`): Registry coordinate, non_registry or other. Bounded entity (`module_version`).
+  - `module_version` (Prometheus: `module_version`): Exact semantic version, unknown or other. Bounded entity (`module_version`).
+  - `source_type` (Prometheus: `source_type`): Module source category. Allowed values: `private`, `public`, `unknown`, `non_registry`.
+  - `version_status` (Prometheus: `version_status`): Comparison with the latest known stable version. Allowed values: `current`, `outdated`, `prerelease`, `unavailable`, `unknown`.
+
+### `hcp.terraform.module.latest_version.info`
+
+Latest stable version of a private registry module with an admitted usage pair. The value is 1.
+
+- **Prometheus family**: `hcp_terraform_module_latest_version_info` (series: `hcp_terraform_module_latest_version_info`)
+- **Type and unit**: `gauge`, unit `{module}`
+- **Allowed scopes**: `organization`
+- **Collector**: `module_usage` (default)
+- **Sensitivity**: `medium`
+- **Availability**: Explorer modules access and a known stable private registry version.
+- **Extra dimensions**:
+  - `module` (Prometheus: `module`): Registry coordinate, non_registry or other. Bounded entity (`module_version`).
+  - `module_version` (Prometheus: `module_version`): Exact semantic version, unknown or other. Bounded entity (`module_version`).
+
+### `hcp.terraform.module.adoption.count`
+
+Distinct workspaces using a private module across all versions, including versions beyond the metric limit. A workspace is latest only when every use is on the latest stable version.
+
+- **Prometheus family**: `hcp_terraform_module_adoption_count` (series: `hcp_terraform_module_adoption_count`)
+- **Type and unit**: `gauge`, unit `{workspace}`
+- **Allowed scopes**: `organization`, `project`
+- **Collector**: `module_usage` (default)
+- **Sensitivity**: `medium`
+- **Availability**: Explorer modules access, a known private latest stable version and complete workspace and project joins.
+- **Extra dimensions**:
+  - `module` (Prometheus: `module`): Private registry coordinate with at least one admitted module and version pair. Bounded entity (`module_version`).
+  - `adoption` (Prometheus: `adoption`): Whether all uses are on the latest stable version. Allowed values: `latest`, `other`, `unknown`.
 
 ## Reference series budget
 
-Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 admitted workspaces and 5 agent pools (default collectors only):
+This upper bound covers the default families listed below for 1 organisation, 10 projects, 1000 admitted workspaces, 5 agent pools and 500 admitted module and version pairs plus overflow. A rename replaces the current info series. Historical series can remain in your backend until retention expires.
 
 | OTLP name | Series / point | Global | Organization | Project | Workspace | Total |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `hcp.terraform.workspace.count` | 1 | 0 | 12 | 120 | 12000 | 12132 |
+| `hcp.terraform.workspace.info` | 1 | 0 | 0 | 0 | 1000 | 1000 |
+| `hcp.terraform.project.info` | 1 | 0 | 0 | 10 | 0 | 10 |
 | `hcp.terraform.resource.count` | 1 | 0 | 1 | 10 | 1000 | 1011 |
+| `hcp.terraform.resource.all.count` | 1 | 0 | 1 | 10 | 1000 | 1011 |
 | `hcp.terraform.workspace.run_failures` | 1 | 0 | 0 | 0 | 1000 | 1000 |
 | `hcp.terraform.workspace.policy_check_failures` | 1 | 0 | 0 | 0 | 1000 | 1000 |
 | `hcp.terraform.workspace.plan.duration.average` | 1 | 0 | 0 | 0 | 1000 | 1000 |
@@ -466,14 +573,18 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp.terraform.run.duration` | 14 | 0 | 490 | 0 | 0 | 490 |
 | `hcp.terraform.run.active.oldest_age` | 1 | 0 | 8 | 80 | 0 | 88 |
 | `hcp.terraform.run.created` | 1 | 0 | 24 | 240 | 24000 | 24264 |
-| `hcp.terraform.assessment.count` | 1 | 0 | 7 | 70 | 7000 | 7077 |
+| `hcp.terraform.assessment.count` | 1 | 0 | 8 | 80 | 8000 | 8088 |
+| `hcp.terraform.assessment.resource.count` | 1 | 0 | 3 | 30 | 3000 | 3033 |
 | `hcp.terraform.agent.count` | 1 | 0 | 25 | 0 | 0 | 25 |
-| `hcp2otel.collection.age` | 1 | 0 | 19 | 0 | 0 | 19 |
-| `hcp2otel.collection.last_success` | 1 | 0 | 19 | 0 | 0 | 19 |
-| `hcp2otel.collection.status` | 1 | 0 | 114 | 0 | 0 | 114 |
-| `hcp2otel.collection.failure` | 1 | 0 | 152 | 0 | 0 | 152 |
+| `hcp2otel.collection.age` | 1 | 0 | 20 | 0 | 0 | 20 |
+| `hcp2otel.collection.last_success` | 1 | 0 | 20 | 0 | 0 | 20 |
+| `hcp2otel.collection.status` | 1 | 0 | 120 | 0 | 0 | 120 |
+| `hcp2otel.collection.failure` | 1 | 0 | 160 | 0 | 0 | 160 |
 | `hcp2otel.request.count` | 1 | 245 | 245 | 0 | 0 | 490 |
 | `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
 | `hcp2otel.export.failed` | 1 | 16 | 16 | 0 | 0 | 32 |
-| `hcp2otel.cardinality.excluded` | 1 | 0 | 4 | 0 | 0 | 4 |
-| **Total** | | | | | | **110201** |
+| `hcp2otel.cardinality.excluded` | 1 | 0 | 5 | 0 | 0 | 5 |
+| `hcp.terraform.module.workspace.count` | 1 | 0 | 10020 | 100200 | 0 | 110220 |
+| `hcp.terraform.module.latest_version.info` | 1 | 0 | 501 | 0 | 0 | 501 |
+| `hcp.terraform.module.adoption.count` | 1 | 0 | 1503 | 15030 | 0 | 16533 |
+| **Total** | | | | | | **243537** |

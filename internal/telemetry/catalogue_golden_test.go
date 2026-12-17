@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,7 +66,18 @@ func sampleObservationFor(t *testing.T, inst telemetry.Instrument) telemetry.Obs
 		case telemetry.DimensionEnum:
 			val = d.AllowedValues[0]
 		case telemetry.DimensionBoundedEntity:
-			val = "apool-synth001"
+			switch d.Key {
+			case telemetry.AttrWorkspaceName:
+				val = "café-dev"
+			case telemetry.AttrProjectName:
+				val = "Example Project"
+			case "module":
+				val = "example/network/aws"
+			case "module_version":
+				val = "1.2.3"
+			default:
+				val = "apool-synth001"
+			}
 		default:
 			t.Fatalf("unexpected dimension kind %q", d.Kind)
 		}
@@ -93,7 +105,11 @@ func sampleObservationFor(t *testing.T, inst telemetry.Instrument) telemetry.Obs
 	var obs telemetry.Observation
 	switch inst.Kind {
 	case telemetry.KindGauge:
-		obs = telemetry.NewGauge(inst.Name, scope, orgID, 42, attrs...)
+		value := 42.0
+		if strings.HasSuffix(inst.Name, ".info") {
+			value = 1
+		}
+		obs = telemetry.NewGauge(inst.Name, scope, orgID, value, attrs...)
 	case telemetry.KindCounter:
 		obs = telemetry.NewCounter(inst.Name, scope, orgID, 7, attrs...)
 	case telemetry.KindHistogram:
@@ -116,13 +132,14 @@ func sampleObservationFor(t *testing.T, inst telemetry.Instrument) telemetry.Obs
 
 func TestCatalogueGoldenOTLPAndPrometheus(t *testing.T) {
 	cat := telemetry.DefaultCatalogue()
-	instruments := cat.Instruments()
 
-	// Ensure all 13 DESIGN.md core families plus 3 operational/coverage/overflow
-	// families are present.
+	// Ensure every built-in family is present.
 	requiredNames := []string{
 		telemetry.MetricWorkspaceCount,
+		telemetry.MetricWorkspaceInfo,
+		telemetry.MetricProjectInfo,
 		telemetry.MetricResourceCount,
+		telemetry.MetricResourceAllCount,
 		telemetry.MetricWorkspaceRunFailures,
 		telemetry.MetricWorkspacePolicyFails,
 		telemetry.MetricWorkspacePlanAverage,
@@ -138,6 +155,7 @@ func TestCatalogueGoldenOTLPAndPrometheus(t *testing.T) {
 		telemetry.MetricRunOldestAge,
 		telemetry.MetricRunCreated,
 		telemetry.MetricAssessmentCount,
+		telemetry.MetricAssessmentResourceCount,
 		telemetry.MetricAgentCount,
 		telemetry.MetricPolicyCount,
 		telemetry.MetricTokenCount,
@@ -156,10 +174,20 @@ func TestCatalogueGoldenOTLPAndPrometheus(t *testing.T) {
 			t.Fatalf("default catalogue missing required instrument %q", name)
 		}
 	}
-	if len(instruments) != len(requiredNames) {
-		t.Fatalf("default catalogue has %d instruments, want %d", len(instruments), len(requiredNames))
+	if count := len(cat.Instruments()); count != len(requiredNames) {
+		t.Fatalf("default catalogue has %d instruments, want %d", count, len(requiredNames))
+	}
+	cat = referenceCatalogue(t)
+	for name, family := range map[string]string{
+		"hcp.terraform.module.workspace.count":     "hcp_terraform_module_workspace_count",
+		"hcp.terraform.module.latest_version.info": "hcp_terraform_module_latest_version_info",
+	} {
+		if tr, ok := cat.Prometheus(name); !ok || tr.FamilyName != family {
+			t.Fatalf("%s missing or translated to %q, want %q", name, tr.FamilyName, family)
+		}
 	}
 
+	instruments := cat.Instruments()
 	otlpEntries := make([]goldenOTLPEntry, 0, len(instruments))
 	promEntries := make([]goldenPromEntry, 0, len(instruments))
 
@@ -333,6 +361,19 @@ func TestCatalogueRejectsUnboundedAndInvalidFamilies(t *testing.T) {
 				return i
 			},
 			wantErr: telemetry.ErrUnboundedDimension,
+		},
+		{
+			name: "display name outside its info gauge",
+			mutate: func(i telemetry.Instrument) telemetry.Instrument {
+				i.Dimensions = []telemetry.DimensionSpec{{
+					Key:              "workspace.name",
+					Kind:             telemetry.DimensionBoundedEntity,
+					CardinalityClass: telemetry.CardinalityWorkspace,
+					Required:         true,
+				}}
+				return i
+			},
+			wantErr: telemetry.ErrForbiddenAttribute,
 		},
 		{
 			name: "forbidden run_id dimension",

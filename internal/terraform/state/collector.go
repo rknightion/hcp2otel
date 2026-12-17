@@ -545,7 +545,9 @@ func isConfirmedNoState404(err error, prev workspaceBaseline, hasPrev bool, wsRe
 	if hasPrev && prev.hasState {
 		return false
 	}
-	return wsRec.ResourceCount != nil && *wsRec.ResourceCount == 0
+	// Zero managed resources does not rule out state containing data sources.
+	return wsRec.ResourceCount != nil && *wsRec.ResourceCount == 0 &&
+		(wsRec.ResourceAllCount == nil || *wsRec.ResourceAllCount == 0)
 }
 
 func fetchCurrentStateMetadata(

@@ -82,6 +82,9 @@ data:
       {{- with .Values.scheduler.assessments_interval }}
       assessments_interval: {{ . | quote }}
       {{- end }}
+      {{- with .Values.scheduler.registry_interval }}
+      registry_interval: {{ . | quote }}
+      {{- end }}
       {{- with .Values.scheduler.agents_interval }}
       agents_interval: {{ . | quote }}
       {{- end }}

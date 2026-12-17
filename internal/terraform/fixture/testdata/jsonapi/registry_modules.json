@@ -1,0 +1,37 @@
+[
+  {
+    "id": "mod-net-01",
+    "type": "registry-modules",
+    "attributes": {
+      "registry-name": "private",
+      "namespace": "example-org",
+      "name": "network",
+      "provider": "aws",
+      "version-statuses": [
+        { "version": "1.0.0", "status": "ok" },
+        { "version": "1.1.0", "status": "ok" },
+        { "version": "1.2.0", "status": "ok" },
+        { "version": "2.0.0-rc.1", "status": "ok" }
+      ]
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "mod-identity-01",
+    "type": "registry-modules",
+    "attributes": {
+      "registry-name": "private",
+      "namespace": "example-org",
+      "name": "identity",
+      "provider": "aws",
+      "version-statuses": [
+        { "version": "2.0.0", "status": "ok" }
+      ]
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  }
+]

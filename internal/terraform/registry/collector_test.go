@@ -94,19 +94,36 @@ func writeJSONAPIPage(w http.ResponseWriter, items []map[string]any, nextURL *st
 
 func TestExtraInstrumentsCatalogueAndSeriesBudget(t *testing.T) {
 	extra := registry.ExtraInstruments()
-	if len(extra) != 4 {
-		t.Fatalf("len(ExtraInstruments) = %d, want 4", len(extra))
+	if len(extra) != 7 {
+		t.Fatalf("len(ExtraInstruments) = %d, want 7", len(extra))
 	}
 	cat, err := telemetry.DefaultCatalogue().WithExtra(extra...)
 	if err != nil {
 		t.Fatalf("DefaultCatalogue().WithExtra(ExtraInstruments()) failed: %v", err)
 	}
 
-	// Default budget excludes opt-in registry instruments; opt-in budget includes them with tight bounds.
+	// The default budget includes module usage and excludes the opt-in registry instruments.
 	defProfile := telemetry.DefaultBudgetProfile()
+	defProfile.ProjectsPerOrg, defProfile.ModulePairLimit = 2, 3
 	defReport, err := cat.EstimateSeries(defProfile)
 	if err != nil {
 		t.Fatalf("EstimateSeries(default): %v", err)
+	}
+	var usage, latest, adoption int
+	for _, b := range defReport.Instruments {
+		switch b.Instrument {
+		case registry.MetricModuleWorkspaceCount:
+			usage = b.TotalSeries
+		case registry.MetricModuleLatestVersionInfo:
+			latest = b.TotalSeries
+		case registry.MetricModuleAdoptionCount:
+			adoption = b.TotalSeries
+		case registry.MetricRegistryCount, registry.MetricDependencyCount, registry.MetricDependencyOutdatedCount, registry.MetricVersionCount:
+			t.Fatalf("opt-in registry instrument %s included by default", b.Instrument)
+		}
+	}
+	if latest != 4 || usage != 4*3*4*5 || adoption != 4*3*3 {
+		t.Fatalf("expected one shared cap per module/version pair, got latest=%d usage=%d adoption=%d", latest, usage, adoption)
 	}
 	optIn := defProfile
 	optIn.IncludeOptIn = true

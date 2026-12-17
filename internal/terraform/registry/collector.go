@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/otlp"
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
@@ -56,6 +57,7 @@ type Collector struct {
 	writer                    snapshot.Writer
 	catalogue                 *telemetry.Catalogue
 	inventory                 inventory.Provider
+	onModuleSnapshot          func(config.OrganizationConfig, time.Time, []otlp.LogEvent)
 	inventoryMaxAge           time.Duration
 	interval                  time.Duration
 	capabilityRecheckInterval time.Duration
@@ -89,6 +91,9 @@ func NewCollector(cfg Config) (*Collector, error) {
 		MetricRegistryCount,
 		MetricDependencyCount,
 		MetricDependencyOutdatedCount,
+		MetricModuleWorkspaceCount,
+		MetricModuleLatestVersionInfo,
+		MetricModuleAdoptionCount,
 	} {
 		if _, ok := cat.Lookup(metric); !ok {
 			return nil, fmt.Errorf("registry: instrument %q missing from catalogue (register registry.ExtraInstruments)", metric)
@@ -137,6 +142,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		writer:                    cfg.Writer,
 		catalogue:                 cat,
 		inventory:                 cfg.Inventory,
+		onModuleSnapshot:          cfg.OnModuleSnapshot,
 		inventoryMaxAge:           invMaxAge,
 		interval:                  interval,
 		capabilityRecheckInterval: recheck,
@@ -723,6 +729,7 @@ type explorerDependencyRow struct {
 	Version        string
 	RegistryType   string
 	Workspaces     []string
+	WorkspaceIDs   []string
 	WorkspaceCount *int
 }
 
@@ -758,7 +765,6 @@ func (c *Collector) fetchExplorerDependencies(
 						Cause:   decErr,
 					}
 				}
-				wsList := collectWorkspaceRefs(item, attrs.Workspaces)
 				rows = append(rows, explorerDependencyRow{
 					ID:             item.ID,
 					Name:           strings.TrimSpace(attrs.effectiveName()),
@@ -767,7 +773,8 @@ func (c *Collector) fetchExplorerDependencies(
 					Source:         strings.TrimSpace(attrs.effectiveSource()),
 					Version:        strings.TrimSpace(attrs.effectiveVersion()),
 					RegistryType:   strings.TrimSpace(attrs.effectiveRegistryType()),
-					Workspaces:     wsList,
+					Workspaces:     workspaceNames(attrs.Workspaces),
+					WorkspaceIDs:   item.RelationshipIDs("workspaces"),
 					WorkspaceCount: attrs.effectiveWorkspaceCount(),
 				})
 			}
@@ -787,15 +794,8 @@ func (c *Collector) fetchExplorerDependencies(
 	return rows, false, nil, nil
 }
 
-func collectWorkspaceRefs(item transport.Resource, csv string) []string {
+func workspaceNames(csv string) []string {
 	var refs []string
-	if relIDs := item.RelationshipIDs("workspaces"); len(relIDs) > 0 {
-		for _, id := range relIDs {
-			if t := strings.TrimSpace(id); t != "" {
-				refs = append(refs, t)
-			}
-		}
-	}
 	if strings.TrimSpace(csv) != "" {
 		for part := range strings.SplitSeq(csv, ",") {
 			if t := strings.TrimSpace(part); t != "" {
@@ -892,9 +892,13 @@ func classifyExplorerDependencies(
 			entries[depIdentity] = entry
 		}
 
-		if len(row.Workspaces) > 0 {
-			for _, ws := range row.Workspaces {
-				entry.explicitWorkspaces[ws] = struct{}{}
+		if len(row.Workspaces)+len(row.WorkspaceIDs) > 0 {
+			for _, refs := range [][]string{row.Workspaces, row.WorkspaceIDs} {
+				for _, ws := range refs {
+					if ref := strings.TrimSpace(ws); ref != "" {
+						entry.explicitWorkspaces[ref] = struct{}{}
+					}
+				}
 			}
 		} else if row.WorkspaceCount != nil {
 			entry.hasExplicitCount = true

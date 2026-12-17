@@ -22,7 +22,7 @@ import (
 var nameOnlyCollectorFamilies = []string{
 	"inventory", "runs", "assessments", "agents", "policy", "cost",
 	"run_details", "tokens", "stacks", "registry", "governance", "state",
-	"subscription", "vcs",
+	"subscription", "vcs", "module_usage",
 }
 
 // TestProof_InProcess_NameOnlyOrganisationNeverLeaksNameAsID runs the real
