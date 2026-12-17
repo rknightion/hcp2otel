@@ -76,7 +76,7 @@ Observed measurements from [the offline 10,000-workspace proof](proof.md) (10 pr
 
 - **Sweep cost with Explorer**: The standard (non-race) binary completed the full 10,000-workspace sweep in `4.82s` across `666` HTTP requests (`664` `200`, `2` `403` probe) with `69.07 MiB` resident memory (`VmRSS`) and `1.00 MiB` `checkpoint.db` (`17.986s`, `1,275` requests, and `265.21 MiB` `VmRSS` with `-race` shadow memory overhead). At 100 rows per page (`50`-`100` pages for `5,000`-`10,000` workspaces), a `5m` `inventory_interval` averages `0.33 req/s`.
 - **Without Explorer fallback**: If Explorer returns `403`, `/workspaces` plus per-workspace `/current-assessment-result` calls dominate request volume (`assessments` reads one endpoint per changed/visible workspace). For 5,000-10,000 workspaces on `requests_per_second: 10`, keep `assessments_interval` at `15m`-`30m`, leave `workspace_limit: 1000`, and enable optional `ClassDetail` collectors (`state`, `governance`, `cost_estimates`, `policies`, `run_details`, `stacks`, `registry`, `vcs`) selectively per organisation in YAML.
-- **High run churn**: Keep `organization_runs_per_minute: 20` (or `25` max if no other automation shares the user token) and enable [webhook notifications](webhooks.md) so active runs reconcile via `GET /api/v2/runs/{run_id}` without scanning deep organisation run pages.
+- **High run churn**: Keep `organization_runs_per_minute: 20` (or `25` max if no other automation shares the user token). If you need run changes sooner than the next poll, enable [webhook notifications](webhooks.md#what-webhooks-add-to-polling). They add one `GET /api/v2/runs/{run_id}` for each run notification and do not reduce polling.
 
 ## Cardinality and privacy model
 
@@ -142,7 +142,7 @@ Do not ingest both OTLP metrics and Prometheus scrapes into the same metrics bac
 
 - [Admin, health, and status page](admin.md) - `/healthz`, `/readyz` (stays `200` with `"degraded": true` during partial upstream outages; `503` only on local fatal failures), and redacted `/status` / `/admin` operational views.
 - [Observability: dashboards and alerts](observability.md) - 7 provisioned Grafana dashboards (`deploy/grafana/dashboards/`) and portable Prometheus freshness-guarded alert rules (`deploy/alerts/hcp2otel-rules.yaml`).
-- [Webhook notifications](webhooks.md) - isolated `webhook.listen` ingress, TLS proxy termination, constant-time HMAC-SHA512 verification, and polling repair guarantees.
+- [Webhook notifications](webhooks.md) - isolated `webhook.listen` ingress, TLS proxy termination, constant-time HMAC-SHA512 verification, polling repair guarantees, and [what webhooks add to polling](webhooks.md#what-webhooks-add-to-polling).
 
 ## Known limitations and excluded surfaces
 

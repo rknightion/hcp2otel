@@ -4,6 +4,42 @@
 
 All examples below are synthetic and use reserved `.invalid` hostnames and placeholder identifiers.
 
+## What webhooks add to polling
+
+Webhooks are optional. Polling finds every run in its scan window and counts each finished run once. Webhooks make `hcp2otel` look sooner, so run and drift changes reach your backend with less delay.
+
+| | Polling only | Polling and webhooks |
+| --- | --- | --- |
+| Run changes (`runs`) | Read on the next poll, every `1m` by default (`scheduler.runs_interval`) | The run is read as soon as its notification is processed |
+| Drift and health checks (`assessments`) | Read on the next scan, every `15m` by default (`scheduler.assessments_interval`) | The notification starts a scan straight away, and that scan reads the notified result first |
+| Policy, cost and run details (`policies`, `cost_estimates`, `run_details`, opt-in) | Read after the poll that sees the run change | Read after the notified run is read, so they arrive sooner too |
+| Run transition logs | One event for each status that a poll sees. A status that starts and ends between two polls has no event | More of the short-lived statuses are seen. This is not guaranteed, because `hcp2otel` logs the status it reads back, not the one in the notification |
+| Runs that start and finish between two polls | Counted as completed, but never shown in `hcp.terraform.run.active` | Can show as active, if a metric export or scrape happens during the run |
+| Completed run counts and durations | Complete for runs in the scan window | The same values, sooner |
+| Runs created before the scan window, such as one that was already waiting for approval when you first start `hcp2otel` | Can be missed if older than `scheduler.runs_initial_lookback` (`1h` by default) | Read when HCP Terraform sends a notification for them |
+| HCP Terraform API requests | The normal polling load | The normal polling load, plus one read for each run notification and one assessment scan for each assessment notification. Several notifications for the same run that arrive close together share a read |
+| Network access | Outbound only | Also needs an HTTPS address that HCP Terraform can reach |
+| Setup in HCP Terraform | None | A notification configuration for each workspace or project, and a shared secret for each organisation |
+
+Webhooks do not change these things:
+
+- **Other collectors**: inventory, agents, tokens, audit and the others not listed above keep their own intervals.
+- **Polling load**: polling continues at the same rate, so webhooks add API requests and do not save any. If you lengthen `scheduler.runs_interval` to save requests, workspaces without a notification configuration are read later too.
+- **Export timing**: metrics still leave on the next OTLP export or Prometheus scrape.
+- **Coverage**: a workspace without a notification configuration is still polled. New workspaces work without any webhook setup.
+
+### When to enable them
+
+Enable webhooks when a minute of delay on runs, or up to 15 minutes on drift, is too long. Examples are alerting on failed production runs, on runs that wait for approval, or on drift.
+
+Stay with polling when you use the data for trends and capacity, when you cannot accept inbound traffic, or when you do not want to maintain notification configurations. You can enable webhooks later, for some organisations or workspaces only, without losing data.
+
+Run notifications need `collectors.runs`, and assessment notifications need `collectors.assessments`. Both are on by default. If the collector is off, the notification is accepted but `hcp2otel` reads nothing.
+
+### Check that they work
+
+`hcp2otel.webhook.delivery.count` with `outcome="accepted"` rises when notifications arrive, and `hcp2otel.webhook.reconcile.count` with `outcome="ok"` rises when the follow-up reads succeed. See [telemetry](#telemetry) for the other outcomes.
+
 ## Security and isolation model
 
 * **Isolated listener**: Webhook ingress runs on its own HTTP/HTTPS listener (`webhook.listen`, default `127.0.0.1:8081`) with a dedicated request handler. It never shares a port or mux with the Prometheus scrape listener (`prometheus.listen`) or the private admin listener (`admin.listen`, serving `/healthz`, `/readyz`, and `/status`).
