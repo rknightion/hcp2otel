@@ -22,6 +22,7 @@ type OrgInventory struct {
 	OrganizationID    string
 	Host              string
 	CollectedAt       time.Time
+	ExpiresAt         time.Time
 	ExplorerAvailable bool
 	Projects          map[string]ProjectRecord
 	Workspaces        map[string]WorkspaceRecord

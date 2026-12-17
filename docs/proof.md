@@ -44,6 +44,10 @@ just check </dev/null
 
 `TestProof_CompiledBinary_Scale10k_Cardinality_And_Privacy` runs with 10 projects of 1,000 workspaces, 100 active assessments and four workers. The local fixture allows 500 requests per second to keep the test short. These timings cannot predict the duration of a live poll.
 
+The test measures one cold sweep from a fresh checkpoint. Inventory and assessment polls run every two minutes so a later poll cannot replace the first scan during either the 25-second standard check or the 100-second race check. Their data stays fresh for six minutes. The test reads each incoming log batch once. After it sees a complete snapshot for every workspace, it samples the latest OTLP metrics and scrapes Prometheus within the same deadline.
+
+The table records the original local measurements. A separate run with the single-sweep schedule completed in 5.329 seconds with a standard build and 27.263 seconds with the race detector and `GOMAXPROCS=2`. Both received the same 10,000 complete records and byte count.
+
 | Measurement | Race detector enabled | Standard binary |
 | --- | --- | --- |
 | Time to complete metrics and snapshot publication | `21.143s` | `3.976s` |

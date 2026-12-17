@@ -117,12 +117,25 @@ func TestWorkspaceSnapshotsBeyondMetricLimit(t *testing.T) {
 			}
 		}
 	}
-
+	// Successful assessments must not advance the inventory clock.
+	srv.ClearFaults()
+	clk.Set(inv.CollectedAt.Add(snapshot.DefaultStaleMultiplier * config.DefaultInventoryInterval))
+	for _, step := range []time.Duration{0, time.Second} {
+		clk.Advance(step)
+		live, err := assessor.Collect(t.Context(), org, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := assessments.WorkspaceSnapshots(inv, live, true, clk.Now())
+		if step == 0 && len(rows) != len(inv.Workspaces) || step > 0 && len(rows) > 0 {
+			t.Errorf("got %d workspace snapshots at inventory expiry + %s", len(rows), step)
+		}
+	}
 }
 
 func TestWorkspaceSnapshotAllowlistAndHealthOptOut(t *testing.T) {
 	total, rum := 27, 14
-	inv := inventory.OrgInventory{OrganizationID: "org-example", Workspaces: map[string]inventory.WorkspaceRecord{
+	inv := inventory.OrgInventory{OrganizationID: "org-example", ExpiresAt: time.Unix(200, 0), Workspaces: map[string]inventory.WorkspaceRecord{
 		"ws-safe": {
 			Name: "canary-name", CurrentRunStatus: "plan_queued", TerraformVersion: "1.14.0-rc.2",
 			HasVCSRepo: true, VCSProvider: "github", ResourceAllCount: &total, ResourceCount: &rum,

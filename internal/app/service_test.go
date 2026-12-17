@@ -67,6 +67,7 @@ type localOTLPReceiver struct {
 	traceRequests   []*collectortracepb.ExportTraceServiceRequest
 	rawPayloads     []string
 	logStatusCode   int
+	refusedRunIDs   map[string]bool
 	partialRejectN  int64
 	partialRejectMs string
 }
@@ -155,6 +156,19 @@ func (r *localOTLPReceiver) handleLogs(w http.ResponseWriter, req *http.Request)
 	if failCode == 0 {
 		r.logRequests = append(r.logRequests, &pb)
 		r.rawPayloads = append(r.rawPayloads, string(body))
+	} else {
+		for _, resource := range pb.ResourceLogs {
+			for _, scope := range resource.ScopeLogs {
+				for _, record := range scope.LogRecords {
+					if record.GetEventName() == "hcp.terraform.run.transition" {
+						if r.refusedRunIDs == nil {
+							r.refusedRunIDs = make(map[string]bool)
+						}
+						r.refusedRunIDs[otlpAttr(record.Attributes, "event.id")] = true
+					}
+				}
+			}
+		}
 	}
 	r.mu.Unlock()
 

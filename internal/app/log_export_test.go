@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"testing"
 	"time"
@@ -74,20 +75,34 @@ func TestService_PermanentLogRejectionIsReportedAndRecordsSurvive(t *testing.T) 
 		_ = svc.Shutdown(shutCtx)
 	}()
 
-	waitUntil(t, 8*time.Second, "log rejections reported on /status", func() bool {
-		return readExportStatus(t, svc).ExportFailures.TotalFailures > 0
+	// Inventory can send a replaceable snapshot before any durable event
+	// exists. Wait for a refused run batch and verify those IDs on recovery.
+	var refused map[string]bool
+	waitUntil(t, 8*time.Second, "run rejection reported on /status", func() bool {
+		otlpRecv.mu.Lock()
+		refused = maps.Clone(otlpRecv.refusedRunIDs)
+		otlpRecv.mu.Unlock()
+		return len(refused) > 0 && readExportStatus(t, svc).ExportFailures.TotalFailures > 0
 	})
+	if refused[""] {
+		t.Fatal("refused run missing event ID")
+	}
 	st := readExportStatus(t, svc)
 	if st.ExportFailures.LastFailureClass != "rejected" || st.ExportFailures.LastFailureAt.IsZero() {
 		t.Errorf("export failures = %+v, want class rejected with a time", st.ExportFailures)
 	}
-	if st.Drops.ExportDroppedTotal != 0 || st.Drops.ParkedBatches != 0 || st.Drops.OutboxRecords == 0 {
+	if st.Drops.ExportDroppedTotal != 0 || st.Drops.ParkedBatches != 0 || st.Drops.OutboxRecords < int64(len(refused)) {
 		t.Errorf("drops = %+v, want every record still in the outbox", st.Drops)
 	}
 
 	otlpRecv.setLogFailure(0)
 	waitUntil(t, 8*time.Second, "retained logs delivered", func() bool {
-		return len(otlpRecv.allLogs()) > 0 && readExportStatus(t, svc).Drops.OutboxRecords == 0
+		for _, record := range otlpRecv.allLogs() {
+			if record.GetEventName() == "hcp.terraform.run.transition" {
+				delete(refused, otlpAttr(record.Attributes, "event.id"))
+			}
+		}
+		return len(refused) == 0 && readExportStatus(t, svc).Drops.OutboxRecords == 0
 	})
 	if st := readExportStatus(t, svc); st.Drops.ExportDroppedTotal != 0 {
 		t.Errorf("dropped %d records, want 0", st.Drops.ExportDroppedTotal)

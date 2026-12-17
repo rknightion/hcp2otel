@@ -249,17 +249,24 @@ func (r *OTLPReceiver) HasMetric(metricName string) bool {
 
 // AllLogs returns all accepted OTLP LogRecords in delivery order.
 func (r *OTLPReceiver) AllLogs() []*logpb.LogRecord {
+	logs, _ := r.logsSince(0)
+	return logs
+}
+
+// logsSince returns records from newly accepted requests and the next request
+// index. A cursor is valid until Reset clears the captured requests.
+func (r *OTLPReceiver) logsSince(index int) ([]*logpb.LogRecord, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []*logpb.LogRecord
-	for _, req := range r.logRequests {
+	for _, req := range r.logRequests[index:] {
 		for _, rl := range req.ResourceLogs {
 			for _, sl := range rl.ScopeLogs {
 				out = append(out, sl.LogRecords...)
 			}
 		}
 	}
-	return out
+	return out, len(r.logRequests)
 }
 
 // AllSpans returns all accepted OTLP trace spans in delivery order.

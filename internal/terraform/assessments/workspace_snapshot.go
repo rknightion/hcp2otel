@@ -23,6 +23,10 @@ var versionSetting = regexp.MustCompile(`^(?:latest|` + versionOperand + `(?: *,
 // including those outside metric admission. The caller adds permitted names
 // before comparing scans, then assigns delivery IDs and timestamps.
 func WorkspaceSnapshots(inv inventory.OrgInventory, health OrgAssessments, includeHealth bool, at time.Time) []otlp.LogEvent {
+	// Assessment scans can continue while the inventory job is failing.
+	if inv.ExpiresAt.IsZero() || at.After(inv.ExpiresAt) {
+		return nil
+	}
 	includeHealth = includeHealth && !health.ExpiresAt.IsZero() && !at.After(health.ExpiresAt) && inv.OrganizationID == health.OrganizationID
 	events := make([]otlp.LogEvent, 0, len(inv.Workspaces))
 	for _, id := range sortedWorkspaceIDs(inv.Workspaces) {

@@ -113,12 +113,12 @@ scheduler:
   requests_per_second: 500
   organization_runs_per_minute: 1000
   workers: 4
-  # Keep inventory/assessments intervals >= 30s so 3*interval stale expiry
-  # never drops gauges while a loaded -race CI runner finishes a 10k sweep.
-  inventory_interval: 30s
+  # Measure one cold sweep. Neither a replacement scan nor stale expiry
+  # should interrupt its delivery within the 100s race-build budget.
+  inventory_interval: 2m
   runs_interval: 500ms
   runs_initial_lookback: 24h
-  assessments_interval: 30s
+  assessments_interval: 2m
   agents_interval: 500ms
   tokens_interval: 500ms
 checkpoint:
@@ -149,12 +149,41 @@ webhook:
 	var lastDiag string
 	sweepDeadline := time.Now().Add(proofSweepTimeout())
 	sweepReady := false
+	seen := make(map[string]bool, 10000)
+	var logIndex, logsN, snapshotBytes int
 	for time.Now().Before(sweepDeadline) {
+		// Inspect each batch once. Repeatedly scraping and parsing thousands
+		// of time series during delivery competes with the instrumented child.
+		logs, next := otlpRecv.logsSince(logIndex)
+		logIndex = next
+		logsN += len(logs)
+		for _, lr := range logs {
+			// Inventory and assessment jobs run independently. Measure one
+			// complete record per workspace once both have published.
+			if lr.GetEventName() != workspaceEvent || OTLPAttr(lr.Attributes, "assessment_result") == "" {
+				continue
+			}
+			id := OTLPAttr(lr.Attributes, telemetry.AttrWorkspaceID)
+			if _, ok := up.workspaceByID[id]; !ok {
+				t.Fatalf("unexpected workspace snapshot ID %q", id)
+			}
+			if OTLPAttr(lr.Attributes, "action") != "workspace_snapshot" ||
+				OTLPAttr(lr.Attributes, "workspace_name") == "" || OTLPAttr(lr.Attributes, "project_name") == "" {
+				t.Fatalf("missing action or name on %s", id)
+			}
+			if !seen[id] {
+				snapshotBytes += proto.Size(lr)
+				seen[id] = true
+			}
+		}
+		if len(seen) != 10000 {
+			lastDiag = fmt.Sprintf("logs=%d unique_snapshots=%d", logsN, len(seen))
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
 		latest := otlpRecv.LatestMetrics()
 		ws, ok := SumOTLPScope(latest, telemetry.MetricWorkspaceCount, telemetry.ScopeOrganization, "org-proof-01")
 		oAsmt, oAOK := SumOTLPScope(latest, telemetry.MetricAssessmentCount, telemetry.ScopeOrganization, "org-proof-01")
-		logs := otlpRecv.AllLogs()
-		logsN := len(logs)
 		spansN := len(otlpRecv.AllSpans())
 		fams, _, pErr := ScrapeProm(promURL)
 		if pErr != nil {
@@ -170,34 +199,10 @@ webhook:
 			ws, ok, oAsmt, oAOK, logsN, spansN, pWS, pOK, pAsmt, pAOK, len(promWSIDs), len(otlpWSIDs))
 		if ok && ws == 10000 && oAOK && oAsmt == 10000 && logsN >= 10000 && spansN > 0 &&
 			pOK && pAOK && pWS == 10000 && pAsmt == 10000 &&
-			len(promWSIDs) == 1000 && len(otlpWSIDs) == 1000 {
-			seen := make(map[string]bool, 10000)
-			var snapshotBytes int
-			for _, lr := range logs {
-				// Inventory and assessment jobs run independently. Measure one
-				// complete record per workspace once both have published.
-				if lr.GetEventName() != workspaceEvent || OTLPAttr(lr.Attributes, "assessment_result") == "" {
-					continue
-				}
-				id := OTLPAttr(lr.Attributes, telemetry.AttrWorkspaceID)
-				if _, ok := up.workspaceByID[id]; !ok {
-					t.Fatalf("unexpected workspace snapshot ID %q", id)
-				}
-				if OTLPAttr(lr.Attributes, "action") != "workspace_snapshot" ||
-					OTLPAttr(lr.Attributes, "workspace_name") == "" || OTLPAttr(lr.Attributes, "project_name") == "" {
-					t.Fatalf("missing action or name on %s", id)
-				}
-				if !seen[id] {
-					snapshotBytes += proto.Size(lr)
-					seen[id] = true
-				}
-			}
-			lastDiag += fmt.Sprintf(" unique_snapshots=%d", len(seen))
-			if len(seen) == 10000 && otlpRecv.HasMetric("hcp.terraform.module.workspace.count") {
-				t.Logf("MEASUREMENT complete_workspace_snapshots: unique=%d protobuf_log_record_bytes=%d", len(seen), snapshotBytes)
-				sweepReady = true
-				break
-			}
+			len(promWSIDs) == 1000 && len(otlpWSIDs) == 1000 && otlpRecv.HasMetric("hcp.terraform.module.workspace.count") {
+			t.Logf("MEASUREMENT complete_workspace_snapshots: unique=%d protobuf_log_record_bytes=%d", len(seen), snapshotBytes)
+			sweepReady = true
+			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

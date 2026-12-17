@@ -289,6 +289,7 @@ func (c *Collector) CollectAt(
 		OrganizationID:    orgID,
 		Host:              host,
 		CollectedAt:       collectedAt,
+		ExpiresAt:         collectedAt.Add(snapshot.DefaultStaleMultiplier * interval),
 		ExplorerAvailable: explorerAvailable,
 		Projects:          projects,
 		Workspaces:        wsRecords,
