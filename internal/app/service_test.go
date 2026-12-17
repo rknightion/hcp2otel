@@ -535,6 +535,11 @@ func TestService_DualMode_TwoOrgs_ExactOTLPAndPrometheusAgreement(t *testing.T) 
 	stateDir := t.TempDir()
 
 	cfg := makeTwoOrgConfig(t, stateDir, ts.URL, ts.URL, otlpRecv.URL(), true, true)
+	// Compare the same inventory and runs sweep across both transports.
+	// The static fixture needs only the initial collection. A second sweep
+	// or gauge expiry between the OTLP push and scrape would change the sample.
+	cfg.Scheduler.InventoryInterval = config.Duration(10 * time.Second)
+	cfg.Scheduler.RunsInterval = config.Duration(10 * time.Second)
 	cfg.Terraform.Organizations[0].Audit = config.OrganizationAuditConfig{
 		Enabled:         true,
 		APIURL:          ts.URL,
@@ -590,7 +595,8 @@ func TestService_DualMode_TwoOrgs_ExactOTLPAndPrometheusAgreement(t *testing.T) 
 		wsB, okB := sumOTLPMetricOrgScope(latest, telemetry.MetricWorkspaceCount, "org-sandbox-02")
 		compA, okCA := sumOTLPMetricOrgScope(latest, telemetry.MetricRunCompleted, "org-example-01")
 		compB, okCB := sumOTLPMetricOrgScope(latest, telemetry.MetricRunCompleted, "org-sandbox-02")
-		if !okA || !okB || !okCA || !okCB || wsA != 5 || wsB != 1 || compA != 4 || compB != 1 {
+		active, okActive := sumOTLPMetricOrgScope(latest, telemetry.MetricRunActive, "org-example-01")
+		if !okActive || active != 1 || !okA || !okB || !okCA || !okCB || wsA != 5 || wsB != 1 || compA != 4 || compB != 1 {
 			return false
 		}
 		var hasRunLog, hasAuditLog bool

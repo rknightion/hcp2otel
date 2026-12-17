@@ -107,4 +107,4 @@ just check </dev/null
 - Check [which details to export](operator-guide.md#choose-which-details-to-export) before using live credentials. The defaults include workspace and project names on info metrics and log events. Setting the workspace metric limit to zero still allows workspace snapshots in logs.
 - Read [the operator guide](operator-guide.md) for collector permissions, rate budgets, cardinality controls and recovery procedures.
 - Follow [the deployment guide](deployment.md) or [the Helm chart guide](helm.md) for production rollout.
-- Review [the admin and status guide](admin.md) and [the observability guide](observability.md) to wire Grafana dashboards and freshness-guarded Prometheus alerts.
+- Review [the admin and status guide](admin.md) and [the observability guide](observability.md) to set up the Grafana dashboard and Prometheus alerts with freshness checks.

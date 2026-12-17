@@ -234,7 +234,7 @@ otlp:
     team: platform
 ```
 
-Then set the dashboards' `logs_selector` variable to match, for example `job="hcp2otel"`.
+Then set the [dashboard log selector](observability.md#select-log-streams) to match, for example `job="hcp2otel"`.
 
 Ready-to-adapt synthetic profiles live under `examples/configs/`:
 
@@ -259,10 +259,10 @@ Do not ingest both OTLP metrics and Prometheus scrapes into the same metrics bac
 - **Crash safety and outbox durability**: Terminal run counters and audit high-water marks commit atomically with deduplication IDs in `bbolt`. If the OTLP log sink returns `503`, `checkpoint.db` buffers allowlisted log records up to `checkpoint.max_outbox_bytes` (default `64 MiB`), pauses the affected polling stream if full without losing cursors, and drains in order once healthy as shown in [the offline proof](proof.md). A permanent refusal of a whole batch, such as `400`, keeps the records too and is counted in `hcp2otel.export.failed`. Partial OTLP rejections park only the rejected batch for operator inspection on `/status`.
 - **Abrupt crash / backup restore**: Restoring a `checkpoint.db` backup taken mid-run resumes active run reconciliation and preserves cumulative completed-run counters without double-counting already-checkpointed runs. Before restoring a backup, stop `hcp2otel`, replace `checkpoint.db` atomically (removing stale `checkpoint.lock` only after confirming no `hcp2otel` process is running), and run `--check-config` before restarting. If `checkpoint.db` is unrecoverably corrupt, restore from backup or move the corrupt file aside and restart with a clean directory (initial lookback starts `1h` back by default).
 
-### Operations, dashboards, and ingress
+### Operations, dashboard and ingress
 
 - [Admin, health, and status page](admin.md) - `/healthz`, `/readyz` (stays `200` with `"degraded": true` during partial upstream outages; `503` only on local fatal failures), and redacted `/status` / `/admin` operational views.
-- [Observability: dashboards and alerts](observability.md) - 7 provisioned Grafana dashboards (`deploy/grafana/dashboards/`) and portable Prometheus freshness-guarded alert rules (`deploy/alerts/hcp2otel-rules.yaml`).
+- [Grafana dashboard and Prometheus alerts](observability.md) - provision or import the HCP Terraform dashboard, choose filters and check collection freshness before acting on an alert.
 - [Webhook notifications](webhooks.md) - isolated `webhook.listen` ingress, TLS proxy termination, constant-time HMAC-SHA512 verification, polling repair guarantees, and [what webhooks add to polling](webhooks.md#what-webhooks-add-to-polling).
 
 ## Known limitations and excluded surfaces

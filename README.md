@@ -21,7 +21,7 @@ just build
 
 - **API and signal contracts**: [read inventory](docs/reads.md), [API surface classification](docs/api-surface.md), [API evidence](docs/sources.md), [metric reference](docs/metrics.md), and [event and capacity notes](docs/events.md).
 - **Configuration and examples**: [JSON Schema](docs/config.schema.json), [generated config reference](docs/config.example.yaml), [synthetic config profiles](examples/configs/otlp-minimal.yaml), and [offline demo fixtures](examples/demo/README.md).
-- **Operations and deployment**: [deployment guide](docs/deployment.md), [Kubernetes Helm chart](docs/helm.md), [release automation](docs/release.md), [admin and status endpoints](docs/admin.md), [webhook notifications](docs/webhooks.md), and [Grafana dashboards and Prometheus alerts](docs/observability.md).
+- **Operations and deployment**: [deployment guide](docs/deployment.md), [Kubernetes Helm chart](docs/helm.md), [release automation](docs/release.md), [admin and status endpoints](docs/admin.md), [webhook notifications](docs/webhooks.md), and [Grafana dashboard and Prometheus alerts](docs/observability.md).
 - **Verification**: [offline 10k scale, recovery, and privacy proof](docs/proof.md) and [live verification limits](docs/operator-guide.md#live-verification-limits).
 
 Licensed under [Apache-2.0](LICENSE).

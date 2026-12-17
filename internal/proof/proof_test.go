@@ -116,7 +116,9 @@ scheduler:
   # Measure one cold sweep. Neither a replacement scan nor stale expiry
   # should interrupt its delivery within the 100s race-build budget.
   inventory_interval: 2m
-  runs_interval: 500ms
+  # This interval also controls full OTLP exports. Allow time for the
+  # instrumented receiver to decode each one before starting another.
+  runs_interval: 5s
   runs_initial_lookback: 24h
   assessments_interval: 2m
   agents_interval: 500ms
@@ -184,6 +186,11 @@ webhook:
 		latest := otlpRecv.LatestMetrics()
 		ws, ok := SumOTLPScope(latest, telemetry.MetricWorkspaceCount, telemetry.ScopeOrganization, "org-proof-01")
 		oAsmt, oAOK := SumOTLPScope(latest, telemetry.MetricAssessmentCount, telemetry.ScopeOrganization, "org-proof-01")
+		if !ok || ws != 10000 || !oAOK || oAsmt != 10000 {
+			lastDiag = fmt.Sprintf("otlp_ws=(%v,%v) otlp_asmt=(%v,%v) logs=%d", ws, ok, oAsmt, oAOK, logsN)
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
 		spansN := len(otlpRecv.AllSpans())
 		fams, _, pErr := ScrapeProm(promURL)
 		if pErr != nil {
@@ -197,7 +204,7 @@ webhook:
 		_, otlpWSIDs := CountOTLPDataPoints(latest)
 		lastDiag = fmt.Sprintf("otlp_ws=(%v,%v) otlp_asmt=(%v,%v) logs=%d spans=%d prom_ws=(%v,%v) prom_asmt=(%v,%v) promWSIDs=%d otlpWSIDs=%d",
 			ws, ok, oAsmt, oAOK, logsN, spansN, pWS, pOK, pAsmt, pAOK, len(promWSIDs), len(otlpWSIDs))
-		if ok && ws == 10000 && oAOK && oAsmt == 10000 && logsN >= 10000 && spansN > 0 &&
+		if logsN >= 10000 && spansN > 0 &&
 			pOK && pAOK && pWS == 10000 && pAsmt == 10000 &&
 			len(promWSIDs) == 1000 && len(otlpWSIDs) == 1000 && otlpRecv.HasMetric("hcp.terraform.module.workspace.count") {
 			t.Logf("MEASUREMENT complete_workspace_snapshots: unique=%d protobuf_log_record_bytes=%d", len(seen), snapshotBytes)
@@ -319,7 +326,15 @@ webhook:
 	_, statusRaw, _ := HTTPGet(adminBase + "/status")
 
 	// Clean SIGTERM shutdown so we can inspect checkpoint.db on disk and measure DB size.
+	batchesBeforeStop := otlpRecv.MetricsCount()
+	stopStart := time.Now()
 	proc.StopSIGTERM(t, 10*time.Second)
+	batchesAfterStop := otlpRecv.MetricsCount()
+	if batchesAfterStop <= batchesBeforeStop {
+		t.Fatal("no metrics batch received during shutdown")
+	}
+	t.Logf("MEASUREMENT shutdown: elapsed=%s metrics_before=%d metrics_after=%d",
+		time.Since(stopStart).Round(time.Millisecond), batchesBeforeStop, batchesAfterStop)
 
 	dbSizeBytes, err := DBSizeBytes(stateDir)
 	if err != nil {
