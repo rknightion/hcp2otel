@@ -167,6 +167,7 @@ type OrgAssessments struct {
 	OrganizationID   string
 	Host             string
 	CollectedAt      time.Time
+	ExpiresAt        time.Time
 	Coverage         snapshot.Coverage
 	OverdueThreshold time.Duration
 	BackfillBudget   int

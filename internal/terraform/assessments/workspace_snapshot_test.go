@@ -17,7 +17,7 @@ import (
 
 func TestWorkspaceSnapshotsBeyondMetricLimit(t *testing.T) {
 	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
-	_, ts, err := fixture.StartTestServer(fixture.Options{Clock: clk})
+	srv, ts, err := fixture.StartTestServer(fixture.Options{Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,13 +42,13 @@ func TestWorkspaceSnapshotsBeyondMetricLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	health, err := assessor.Collect(t.Context(), org, client)
+	health, err := assessor.CollectAt(t.Context(), org, client, clk.Now(), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	byID := map[string]map[string]string{}
-	for _, e := range assessments.WorkspaceSnapshots(inv, health, true) {
+	for _, e := range assessments.WorkspaceSnapshots(inv, health, true, clk.Now()) {
 		if e.EventName != "hcp.terraform.workspace.snapshot" || e.OrganizationID != "org-example-01" ||
 			e.ProjectID != inv.Workspaces[e.WorkspaceID].ProjectID || byID[e.WorkspaceID] != nil {
 			t.Fatalf("unexpected or duplicate event: %+v", e)
@@ -88,6 +88,36 @@ func TestWorkspaceSnapshotsBeyondMetricLimit(t *testing.T) {
 			t.Errorf("unknown %s reported on ws-ex-03", key)
 		}
 	}
+	// A failed scan retains the last successful assessment for the same
+	// window as the metric. Fresh inventory must not renew that window.
+	for id := range inv.Workspaces {
+		srv.AddFault(fixture.FaultRule{Route: "/api/v2/workspaces/" + id + "/current-assessment-result", Kind: fixture.FaultForbidden})
+	}
+	clk.Advance(snapshot.DefaultStaleMultiplier * time.Minute)
+	if _, err := assessor.CollectAt(t.Context(), org, client, clk.Now(), time.Minute); err == nil {
+		t.Fatal("expected all assessment reads to be denied")
+	}
+	cached, ok := assessor.Snapshot(org.Name)
+	if !ok || !cached.CollectedAt.Equal(health.CollectedAt) {
+		t.Fatal("expected previous successful assessment")
+	}
+	for _, step := range []time.Duration{0, time.Second} {
+		clk.Advance(step)
+		fresh, err := workspaces.Collect(t.Context(), org, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := assessments.WorkspaceSnapshots(fresh, cached, true, clk.Now())
+		if len(rows) != len(inv.Workspaces) || rows[0].Attributes["resource_count"] != "42" {
+			t.Fatal("lost inventory after assessment denial")
+		}
+		for _, key := range []string{"assessment_result", "resources_drifted", "resources_undrifted", "checks_passed", "checks_failed"} {
+			if _, present := rows[0].Attributes[key]; present != (step == 0) {
+				t.Errorf("%s present=%v at expiry + %s", key, present, step)
+			}
+		}
+	}
+
 }
 
 func TestWorkspaceSnapshotAllowlistAndHealthOptOut(t *testing.T) {
@@ -104,10 +134,10 @@ func TestWorkspaceSnapshotAllowlistAndHealthOptOut(t *testing.T) {
 		"ws-constraint": {TerraformVersion: ">= 1.10, < 2"},
 		"ws-secret":     {TerraformVersion: "1.2.3+atlas" + "v1.canary-test"},
 	}}
-	health := assessments.OrgAssessments{OrganizationID: "org-example", Workspaces: map[string]assessments.WorkspaceAssessment{
+	health := assessments.OrgAssessments{ExpiresAt: time.Unix(200, 0), OrganizationID: "org-example", Workspaces: map[string]assessments.WorkspaceAssessment{
 		"ws-safe": {Result: assessments.ResultDrifted, ResourcesDrifted: &rum, ChecksPassed: &total},
 	}}
-	events := assessments.WorkspaceSnapshots(inv, health, false)
+	events := assessments.WorkspaceSnapshots(inv, health, false, time.Unix(100, 0))
 	if len(events) != len(inv.Workspaces) {
 		t.Fatalf("disabling health detail left %d of %d workspace snapshots", len(events), len(inv.Workspaces))
 	}

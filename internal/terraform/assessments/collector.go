@@ -342,6 +342,8 @@ func (c *Collector) CollectAt(
 		})
 	}
 
+	// Apply the same freshness window to workspace logs and published gauges.
+	snap.ExpiresAt = collectedAt.Add(snapshot.DefaultStaleMultiplier * interval)
 	var toEmit []DriftEvent
 	c.mu.Lock()
 	c.snapshots[effectiveName] = snap.Clone()

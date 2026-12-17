@@ -137,14 +137,14 @@ func (d *detailLogs) drain(ctx context.Context) error {
 	for _, org := range d.orgs {
 		name := org.EffectiveName()
 		if s := d.workspaces[name]; s != nil {
-			err := s.send(ctx, d, func() []otlp.LogEvent {
+			err := s.send(ctx, d, func(at time.Time) []otlp.LogEvent {
 				inv, _ := d.inventory.Snapshot(name)
 				var health assessments.OrgAssessments
 				include := org.Signals.AssessmentDetail.LogsEnabled() && org.Collectors.AssessmentsEnabled()
 				if include {
 					health, _ = d.health.Snapshot(name)
 				}
-				return assessments.WorkspaceSnapshots(inv, health, include)
+				return assessments.WorkspaceSnapshots(inv, health, include, at)
 			})
 			if err != nil {
 				errs = append(errs, err)
@@ -161,7 +161,7 @@ func (d *detailLogs) drain(ctx context.Context) error {
 
 // send is serialised by the outbox drainer. Never hold the replacement
 // lock during a network call or retry an obsolete generation.
-func (s *snapshotStream) send(ctx context.Context, d *detailLogs, build func() []otlp.LogEvent) error {
+func (s *snapshotStream) send(ctx context.Context, d *detailLogs, build func(time.Time) []otlp.LogEvent) error {
 	s.mu.Lock()
 	scan := s.pending
 	s.mu.Unlock()
@@ -169,7 +169,7 @@ func (s *snapshotStream) send(ctx context.Context, d *detailLogs, build func() [
 		return nil
 	}
 	if build != nil && scan.records == nil {
-		scan.records = build()
+		scan.records = build(scan.at)
 	}
 	// A superseded or refused scan must not start the refresh timer.
 	refresh := s.fullAt.IsZero() || scan.at.Sub(s.fullAt) >= s.interval

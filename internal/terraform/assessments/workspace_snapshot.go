@@ -22,12 +22,13 @@ var versionSetting = regexp.MustCompile(`^(?:latest|` + versionOperand + `(?: *,
 // WorkspaceSnapshots builds the current log content for all visible workspaces,
 // including those outside metric admission. The caller adds permitted names
 // before comparing scans, then assigns delivery IDs and timestamps.
-func WorkspaceSnapshots(inv inventory.OrgInventory, health OrgAssessments, includeHealth bool) []otlp.LogEvent {
+func WorkspaceSnapshots(inv inventory.OrgInventory, health OrgAssessments, includeHealth bool, at time.Time) []otlp.LogEvent {
+	includeHealth = includeHealth && !health.ExpiresAt.IsZero() && !at.After(health.ExpiresAt) && inv.OrganizationID == health.OrganizationID
 	events := make([]otlp.LogEvent, 0, len(inv.Workspaces))
 	for _, id := range sortedWorkspaceIDs(inv.Workspaces) {
 		ws := inv.Workspaces[id]
 		attrs := workspaceAttributes(ws)
-		if wa, ok := health.Workspaces[id]; ok && includeHealth && inv.OrganizationID == health.OrganizationID {
+		if wa, ok := health.Workspaces[id]; ok && includeHealth {
 			attrs["assessment_result"] = wa.Result.TelemetryValue()
 			putCount(attrs, "resources_drifted", wa.ResourcesDrifted)
 			putCount(attrs, "resources_undrifted", wa.ResourcesUndrifted)

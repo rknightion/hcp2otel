@@ -60,7 +60,7 @@ func TestSnapshotRefreshStartsOnDelivery(t *testing.T) {
 	start := time.Unix(42, 0)
 	records := []otlp.LogEvent{{WorkspaceID: "ws-test"}}
 	s.replace(&snapshotScan{at: start})
-	if err := s.send(t.Context(), d, func() []otlp.LogEvent {
+	if err := s.send(t.Context(), d, func(time.Time) []otlp.LogEvent {
 		s.replace(&snapshotScan{at: start.Add(30 * time.Minute), records: records})
 		return records
 	}); err != nil {

@@ -221,7 +221,7 @@ func (c *Collector) CollectAt(
 		wsRec := inv.Workspaces[wsID]
 		prev, hasPrev := prevBaselines[wsID]
 
-		res, err := fetchCurrentStateMetadata(ctx, client, wsID, prev, hasPrev, wsRec)
+		res, err := fetchCurrentStateMetadata(ctx, client, wsID, prev, hasPrev, wsRec, inv.ExplorerAvailable)
 		if err != nil {
 			c.recordFailure(ctx, partKey, interval, collectedAt, err)
 			return OrgStateSnapshot{}, err
@@ -257,8 +257,12 @@ func (c *Collector) CollectAt(
 			continue
 		case stateAccessConfirmedAbsent:
 			readableCount++
-			if wsRec.ResourceCount != nil {
-				v := *wsRec.ResourceCount
+			count := wsRec.ResourceCount
+			if count == nil && wsRec.ResourceAllCount != nil && *wsRec.ResourceAllCount == 0 {
+				count = wsRec.ResourceAllCount
+			}
+			if count != nil {
+				v := *count
 				wsState.ResourceCount = &v
 				nextBaselines[wsID] = workspaceBaseline{
 					hasState:         false,
@@ -538,16 +542,23 @@ type stateFetchResult struct {
 	countExplicitlyNull bool
 }
 
-func isConfirmedNoState404(err error, prev workspaceBaseline, hasPrev bool, wsRec inventory.WorkspaceRecord) bool {
+func isConfirmedNoState404(err error, prev workspaceBaseline, hasPrev bool, wsRec inventory.WorkspaceRecord, explorerAvailable bool) bool {
 	if !transport.MayBeHidden(err) {
 		return true
 	}
 	if hasPrev && prev.hasState {
 		return false
 	}
-	// Zero managed resources does not rule out state containing data sources.
-	return wsRec.ResourceCount != nil && *wsRec.ResourceCount == 0 &&
-		(wsRec.ResourceAllCount == nil || *wsRec.ResourceAllCount == 0)
+	// A positive count from either source contradicts an empty workspace.
+	if wsRec.ResourceAllCount != nil && *wsRec.ResourceAllCount != 0 {
+		return false
+	}
+	if wsRec.ResourceCount != nil {
+		return *wsRec.ResourceCount == 0
+	}
+	// Without Explorer the list can confirm zero. If Explorer returned a
+	// null RUM count it may still be calculating, so preserve uncertainty.
+	return !explorerAvailable && wsRec.ResourceAllCount != nil
 }
 
 func fetchCurrentStateMetadata(
@@ -557,6 +568,7 @@ func fetchCurrentStateMetadata(
 	prev workspaceBaseline,
 	hasPrev bool,
 	wsRec inventory.WorkspaceRecord,
+	explorerAvailable bool,
 ) (stateFetchResult, error) {
 	escapedWS, err := transport.EscapePathSegment(wsID)
 	if err != nil {
@@ -574,7 +586,7 @@ func fetchCurrentStateMetadata(
 			return stateFetchResult{outcome: stateAccessDenied}, nil
 		}
 		if transport.IsAbsent(err) {
-			if isConfirmedNoState404(err, prev, hasPrev, wsRec) {
+			if isConfirmedNoState404(err, prev, hasPrev, wsRec, explorerAvailable) {
 				return stateFetchResult{outcome: stateAccessConfirmedAbsent}, nil
 			}
 			return stateFetchResult{outcome: stateAccessAmbiguousNotFound}, nil

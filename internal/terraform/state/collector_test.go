@@ -1324,20 +1324,46 @@ func TestAmbiguous404HiddenStateCoverage(t *testing.T) {
 		t.Fatal("did not expect serial gauge for ambiguous-404 ws-2")
 	}
 
-	// A workspace containing only data sources can have zero RUM while
-	// its state is still non-empty. A hidden state must remain unknown.
-	clk.Advance(time.Minute)
-	invProvider.Set("amb-org", inventory.OrgInventory{
-		OrganizationName: "amb-org", OrganizationID: "org-amb-01",
-		Host: strings.TrimPrefix(apiSrv.URL, "http://"), CollectedAt: clk.Now(),
-		Workspaces: map[string]inventory.WorkspaceRecord{
-			"ws-1": {ID: "ws-1", ProjectID: "prj-1", ResourceCount: intPtr(10)},
-			"ws-2": {ID: "ws-2", ProjectID: "prj-1", ResourceCount: intPtr(0), ResourceAllCount: intPtr(25)},
-		},
-		Admission: admission,
-	})
-	if mixed, err := coll.Collect(ctx, orgCfg, client); err != nil || !mixed.Workspaces["ws-2"].AccessUnknown {
-		t.Fatalf("zero RUM incorrectly confirmed empty state: %+v, err=%v", mixed.Workspaces["ws-2"], err)
+	// Without Explorer, the workspace list can still confirm a zero total.
+	// Contradictory counts and an explicitly null RUM stay unknown.
+	for _, tc := range []struct {
+		name       string
+		explorer   bool
+		rum, total *int
+		unknown    bool
+	}{
+		{"zero RUM with resources", true, intPtr(0), intPtr(25), true},
+		{"positive RUM with zero total", true, intPtr(9), intPtr(0), true},
+		{"null RUM with Explorer", true, nil, intPtr(0), true},
+		{"unknown counts", false, nil, nil, true},
+		{"zero total without Explorer", false, nil, intPtr(0), false},
+	} {
+		clk.Advance(time.Minute)
+		invProvider.Set("amb-org", inventory.OrgInventory{
+			OrganizationName: "amb-org", OrganizationID: "org-amb-01",
+			Host: strings.TrimPrefix(apiSrv.URL, "http://"), CollectedAt: clk.Now(),
+			ExplorerAvailable: tc.explorer,
+			Workspaces: map[string]inventory.WorkspaceRecord{
+				"ws-1": {ID: "ws-1", ProjectID: "prj-1", ResourceCount: intPtr(10)},
+				"ws-2": {ID: "ws-2", ProjectID: "prj-1", ResourceCount: tc.rum, ResourceAllCount: tc.total},
+			},
+			Admission: admission,
+		})
+		mixed, err := coll.Collect(ctx, orgCfg, client)
+		ws := mixed.Workspaces["ws-2"]
+		if err != nil || ws.AccessUnknown != tc.unknown || ws.HasState || ws.Denied {
+			t.Fatalf("%s: unexpected state %+v, err=%v", tc.name, ws, err)
+		}
+		want := snapshot.CoveragePartial
+		if !tc.unknown {
+			want = snapshot.CoverageHealthy
+		}
+		if got := store.ReadAt(clk.Now()).Partitions[0].Coverage; got != want {
+			t.Errorf("%s: coverage %s, want %s", tc.name, got, want)
+		}
+		if (ws.ResourceCount == nil) != tc.unknown || (ws.ResourceCount != nil && *ws.ResourceCount != 0) {
+			t.Errorf("%s: unexpected resource count %+v", tc.name, ws)
+		}
 	}
 
 	// 2. All workspaces return ambiguous 404 (ws-1 previously had state serial=5, count=10).
