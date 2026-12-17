@@ -438,7 +438,13 @@ func TestObservability_GrafanaProvisioningAndDashboards(t *testing.T) {
 					t.Errorf("%s logs panel %q has no targets", spec.file, p.Title)
 					continue
 				}
+				if got := vars["logs_selector"]; got != `service_name="hcp2otel"` {
+					t.Errorf("%s logs_selector default = %v, want service_name=\"hcp2otel\"", spec.file, got)
+				}
 				for _, tgt := range p.Targets {
+					if !strings.HasPrefix(tgt.Expr, "{${logs_selector:raw}}") {
+						t.Errorf("%s logs panel %q must select streams with $logs_selector: %s", spec.file, p.Title, tgt.Expr)
+					}
 					if !strings.Contains(tgt.Expr, "hcp_organization_id") {
 						t.Errorf("%s logs panel %q must filter by hcp_organization_id: %s", spec.file, p.Title, tgt.Expr)
 					}
@@ -506,6 +512,7 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 		"Hcp2OtelCollectorCapabilityUnavailable": false,
 		"Hcp2OtelCollectionStale":                false,
 		"Hcp2OtelExportDrops":                    false,
+		"Hcp2OtelExportFailing":                  false,
 		"Hcp2OtelOrganizationReadFailing":        false,
 		"Hcp2OtelRunFailureRateHigh":             false,
 		"Hcp2OtelRunErrorsBurst":                 false,

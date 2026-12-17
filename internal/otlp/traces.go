@@ -51,7 +51,7 @@ func NewTraceProvider(
 			opt(&cfg)
 		}
 	}
-	otelRes, _, err := toOTELResource(res, telemetry.Resource{})
+	otelRes, _, err := toOTELResource(res, telemetry.Resource{}, cfg.resourceAttrs)
 	if err != nil {
 		return nil, err
 	}

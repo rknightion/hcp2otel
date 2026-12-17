@@ -148,6 +148,7 @@ func TestCatalogueGoldenOTLPAndPrometheus(t *testing.T) {
 		telemetry.MetricCollectionFailure,
 		telemetry.MetricRequestCount,
 		telemetry.MetricExportDropped,
+		telemetry.MetricExportFailed,
 		telemetry.MetricCardinalityExcluded,
 	}
 	for _, name := range requiredNames {

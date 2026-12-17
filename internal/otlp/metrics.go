@@ -33,6 +33,7 @@ type queuedMetricBatch struct {
 type MetricsExporter struct {
 	exporter      sdkmetric.Exporter
 	resource      telemetry.Resource
+	resourceAttrs []telemetry.Attribute
 	catalogue     *telemetry.Catalogue
 	counterWriter CounterWriter
 	timeout       time.Duration
@@ -77,6 +78,7 @@ func NewMetricsExporter(
 	m := &MetricsExporter{
 		exporter:      exp,
 		resource:      res,
+		resourceAttrs: cfg.resourceAttrs,
 		catalogue:     cfg.catalogue,
 		counterWriter: cfg.counterWriter,
 		timeout:       effectiveTimeout(sig.Timeout),
@@ -187,7 +189,7 @@ func (m *MetricsExporter) ExportSnapshot(ctx context.Context, view *snapshot.Rea
 		return err
 	}
 
-	rm, points, err := BuildResourceMetrics(view, m.resource, m.catalogue)
+	rm, points, err := BuildResourceMetrics(view, m.resource, m.catalogue, m.resourceAttrs...)
 	if err != nil {
 		recordDrop(m.counterWriter, "metrics", "invalid", int64(max(1, countViewPoints(view))))
 		return err
@@ -344,7 +346,7 @@ func (m *MetricsExporter) effectiveWorkerContext(fallback context.Context) conte
 }
 
 func (m *MetricsExporter) exportQueuedItem(ctx context.Context, item queuedMetricBatch) {
-	rm, points, err := BuildResourceMetrics(item.view, m.resource, m.catalogue)
+	rm, points, err := BuildResourceMetrics(item.view, m.resource, m.catalogue, m.resourceAttrs...)
 	if err != nil {
 		recordDrop(m.counterWriter, "metrics", "invalid", int64(max(1, item.pointCount)))
 		return
@@ -371,6 +373,7 @@ func BuildResourceMetrics(
 	view *snapshot.ReadView,
 	fallbackRes telemetry.Resource,
 	cat *telemetry.Catalogue,
+	resourceAttrs ...telemetry.Attribute,
 ) (*metricdata.ResourceMetrics, int, error) {
 	if view == nil {
 		return nil, 0, fmt.Errorf("%w: snapshot view must not be nil", ErrInvalidConfig)
@@ -378,7 +381,7 @@ func BuildResourceMetrics(
 	if cat == nil {
 		cat = telemetry.DefaultCatalogue()
 	}
-	otelRes, effectiveRes, err := toOTELResource(view.Resource, fallbackRes)
+	otelRes, effectiveRes, err := toOTELResource(view.Resource, fallbackRes, resourceAttrs)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -52,6 +52,7 @@ type logTransport interface {
 type LogExporter struct {
 	transport     logTransport
 	resource      telemetry.Resource
+	resourceAttrs []telemetry.Attribute
 	counterWriter CounterWriter
 	timeout       time.Duration
 	retry         RetryPolicy
@@ -98,6 +99,7 @@ func NewLogExporter(
 	l := &LogExporter{
 		transport:     transport,
 		resource:      res,
+		resourceAttrs: cfg.resourceAttrs,
 		counterWriter: cfg.counterWriter,
 		timeout:       effectiveTimeout(sig.Timeout),
 		retry:         cfg.retryPolicy.normalized(),
@@ -198,8 +200,9 @@ func buildLogTransport(sig config.ResolvedOTLPSignal, signalSpecificEndpoint boo
 // Callers backing a durable outbox must only acknowledge/retire pending records
 // when result.Acknowledged() is true. Partial rejections return a
 // [*PartialRejectionError] and increment hcp2otel.export.dropped with
-// reason=partial_rejection; transport failures return an error without
-// acknowledgement so the outbox retains the batch.
+// reason=partial_rejection. Other delivery failures return an error without
+// acknowledgement so the outbox retains the batch, and increment
+// hcp2otel.export.failed.
 func (l *LogExporter) ExportLogs(ctx context.Context, events []LogEvent) (LogExportResult, error) {
 	if len(events) == 0 {
 		return LogExportResult{Status: LogDeliveryAccepted}, nil
@@ -226,11 +229,17 @@ func (l *LogExporter) ExportLogs(ctx context.Context, events []LogEvent) (LogExp
 		sanitized = append(sanitized, clean)
 	}
 
-	return l.sendSanitizedBatch(ctx, sanitized)
+	res, err := l.sendSanitizedBatch(ctx, sanitized)
+	// Partial rejections are already counted as drops, and a canceled caller is
+	// not a delivery failure.
+	if err != nil && res.Status == LogDeliveryFailed && !errors.Is(ctx.Err(), context.Canceled) {
+		recordFailure(l.counterWriter, "logs", exportFailureReason(err))
+	}
+	return res, err
 }
 
 func (l *LogExporter) sendSanitizedBatch(ctx context.Context, sanitized []LogEvent) (LogExportResult, error) {
-	pbReq := buildExportLogsRequest(l.resource, sanitized)
+	pbReq := buildExportLogsRequest(l.resource, l.resourceAttrs, sanitized)
 
 	exportCtx, cancel := context.WithTimeout(ctx, l.timeout)
 	defer cancel()
@@ -459,7 +468,7 @@ func (l *LogExporter) sendWithRetry(
 	return nil, lastErr
 }
 
-func buildExportLogsRequest(res telemetry.Resource, events []LogEvent) *collectorlogspb.ExportLogsServiceRequest {
+func buildExportLogsRequest(res telemetry.Resource, resourceAttrs []telemetry.Attribute, events []LogEvent) *collectorlogspb.ExportLogsServiceRequest {
 	records := make([]*logpb.LogRecord, 0, len(events))
 	for _, ev := range events {
 		sev := ev.Severity
@@ -524,7 +533,7 @@ func buildExportLogsRequest(res telemetry.Resource, events []LogEvent) *collecto
 	return &collectorlogspb.ExportLogsServiceRequest{
 		ResourceLogs: []*logpb.ResourceLogs{
 			{
-				Resource: toProtoResource(res),
+				Resource: toProtoResource(res, resourceAttrs),
 				ScopeLogs: []*logpb.ScopeLogs{
 					{
 						Scope: &commonpb.InstrumentationScope{
@@ -571,6 +580,7 @@ func estimateLogEventBytes(ev LogEvent) int64 {
 
 type retryableLogError struct {
 	throttle time.Duration
+	timeout  bool
 	err      error
 }
 
@@ -625,7 +635,10 @@ func (t *httpLogTransport) send(ctx context.Context, req *collectorlogspb.Export
 	if err != nil {
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) && (urlErr.Timeout() || urlErr.Temporary()) {
-			return nil, &retryableLogError{err: fmt.Errorf("otlp http logs request failed: %s", SanitizeErrorMessage(err.Error()))}
+			return nil, &retryableLogError{
+				timeout: urlErr.Timeout(),
+				err:     fmt.Errorf("otlp http logs request failed: %s", SanitizeErrorMessage(err.Error())),
+			}
 		}
 		if ctx.Err() == nil {
 			return nil, &retryableLogError{err: fmt.Errorf("otlp http logs transport error: %s", SanitizeErrorMessage(err.Error()))}
@@ -728,7 +741,7 @@ func (t *grpcLogTransport) send(ctx context.Context, req *collectorlogspb.Export
 	st := status.Convert(err)
 	cleanErr := fmt.Errorf("otlp grpc logs error (%s): %s", st.Code(), SanitizeErrorMessage(st.Message()))
 	if retryable, throttle := isRetryableGRPCStatus(st); retryable {
-		return nil, &retryableLogError{throttle: throttle, err: cleanErr}
+		return nil, &retryableLogError{throttle: throttle, timeout: st.Code() == codes.DeadlineExceeded, err: cleanErr}
 	}
 	return nil, cleanErr
 }

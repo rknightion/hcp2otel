@@ -452,7 +452,8 @@ func extractDropsAndExportFailures(
 
 	var lastFailureAt time.Time
 	for _, cp := range view.Counters {
-		if cp.Observation.Instrument != telemetry.MetricExportDropped {
+		dropped := cp.Observation.Instrument == telemetry.MetricExportDropped
+		if !dropped && cp.Observation.Instrument != telemetry.MetricExportFailed {
 			continue
 		}
 		count := safeUint64(cp.Observation.Value)
@@ -466,13 +467,15 @@ func extractDropsAndExportFailures(
 		rawReason := attrValue(cp.Observation.Attributes, telemetry.AttrReason)
 		fc := classifyDropReason(rawReason)
 
-		drops.ExportDroppedTotal += count
-		drops.ExportDropped = append(drops.ExportDropped, ExportDropEntry{
-			Signal:         sig,
-			Reason:         string(fc),
-			OrganizationID: cp.Observation.OrganizationID,
-			Count:          count,
-		})
+		if dropped {
+			drops.ExportDroppedTotal += count
+			drops.ExportDropped = append(drops.ExportDropped, ExportDropEntry{
+				Signal:         sig,
+				Reason:         string(fc),
+				OrganizationID: cp.Observation.OrganizationID,
+				Count:          count,
+			})
+		}
 
 		if fc != FailureNone && rawReason != "cardinality_limit" {
 			failures.TotalFailures += count
@@ -481,6 +484,7 @@ func extractDropsAndExportFailures(
 				(cp.UpdatedAt.Equal(lastFailureAt) && string(fc) < string(failures.LastFailureClass)) {
 				failures.LastFailureClass = fc
 				lastFailureAt = cp.UpdatedAt
+				failures.LastFailureAt = cp.UpdatedAt
 			}
 			failures.BySignal = append(failures.BySignal, ExportFailureEntry{
 				Exporter:       "otlp",
@@ -602,6 +606,8 @@ func classifyDropReason(raw string) FailureClass {
 		return FailureQueueFull
 	case "timeout":
 		return FailureTimeout
+	case "unavailable":
+		return FailureUnavailable
 	case "rejected":
 		return FailureRejected
 	case "partial_rejection":

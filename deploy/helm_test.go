@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -498,6 +499,34 @@ func TestHelmOTLPHeadersExistingSecret(t *testing.T) {
 	if gotEnv["OTEL_EXPORTER_OTLP_METRICS_HEADERS"] != "METRICS_HEADERS" {
 		t.Errorf("OTEL_EXPORTER_OTLP_METRICS_HEADERS key = %q, want METRICS_HEADERS", gotEnv["OTEL_EXPORTER_OTLP_METRICS_HEADERS"])
 	}
+}
+
+func TestHelmOTLPResourceAttributesLoadInExporter(t *testing.T) {
+	rendered, err := runHelm(t, requireHelm(t), "template", "hcp2otel", chartDir(t),
+		"--set-string", `otlp.resource_attributes.team=synthetic-team`,
+		"--set-string", `otlp.resource_attributes.service\.namespace=true`,
+	)
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, rendered)
+	}
+	for _, doc := range parseYAMLDocs(t, rendered) {
+		if doc["kind"] != "ConfigMap" {
+			continue
+		}
+		cfg, err := config.LoadBytes([]byte(nestedString(doc, "data", "config.yaml")), config.LoadOptions{
+			LookupEnv: func(string) (string, bool) { return "", false },
+			ReadFile:  func(string) ([]byte, error) { return []byte("synthetic-token"), nil },
+		})
+		if err != nil {
+			t.Fatalf("load rendered config: %v", err)
+		}
+		want := map[string]string{"team": "synthetic-team", "service.namespace": "true"}
+		if !maps.Equal(cfg.OTLP.ResourceAttributes, want) {
+			t.Errorf("resource attributes = %v, want %v", cfg.OTLP.ResourceAttributes, want)
+		}
+		return
+	}
+	t.Fatal("chart rendered no ConfigMap")
 }
 
 func TestHelmLongFullnameWebhookServiceSeparation(t *testing.T) {

@@ -197,6 +197,17 @@ groups:
           summary: "hcp2otel dropped {{ $labels.signal }} records ({{ $labels.reason }})"
           description: "hcp2otel dropped or parked {{ $value }} {{ $labels.signal }} telemetry records over the last 10m due to {{ $labels.reason }}."
 
+      - alert: Hcp2OtelExportFailing
+        expr: |
+          sum by (signal, reason) (increase(hcp2otel_export_failed_total{scope=~"global|organization"}[10m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          component: exporter
+        annotations:
+          summary: "hcp2otel cannot deliver {{ $labels.signal }} ({{ $labels.reason }})"
+          description: "The OTLP receiver has not accepted some {{ $labels.signal }} batches for at least 15m ({{ $labels.reason }}). The records wait in the outbox, and collection pauses when it is full. The exporter log has the receiver's message."
+
       # Name-only organisations publish no per-organisation series until the first
       # successful organisation read resolves their ID, so a failing read (revoked
       # token, wrong name, outage across a restart) has no organisation label to alert

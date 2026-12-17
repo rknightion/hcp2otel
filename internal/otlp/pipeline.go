@@ -37,6 +37,8 @@ func NewPipeline(ctx context.Context, cfg config.OTLPConfig, res telemetry.Resou
 		return nil, err
 	}
 
+	opts = append([]Option{withResourceAttributes(cfg.ResourceAttributes)}, opts...)
+
 	p := &Pipeline{}
 
 	if cfg.MetricsEnabled() {

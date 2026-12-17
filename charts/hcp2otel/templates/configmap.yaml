@@ -27,6 +27,10 @@ data:
       {{- with .Values.otlp.compression }}
       compression: {{ . | quote }}
       {{- end }}
+      {{- with .Values.otlp.resource_attributes }}
+      resource_attributes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.otlp.tls }}
       tls:
         {{- toYaml . | nindent 8 }}

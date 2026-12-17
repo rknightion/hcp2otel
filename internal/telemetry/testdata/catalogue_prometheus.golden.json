@@ -962,6 +962,39 @@
     ]
   },
   {
+    "otlp_name": "hcp2otel.export.failed",
+    "family_name": "hcp2otel_export_failed_total",
+    "type": "counter",
+    "series_names": [
+      "hcp2otel_export_failed_total"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "reason": "reason",
+      "scope": "scope",
+      "signal": "signal"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "reason",
+        "Value": "timeout"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      },
+      {
+        "Key": "signal",
+        "Value": "metrics"
+      }
+    ]
+  },
+  {
     "otlp_name": "hcp2otel.cardinality.excluded",
     "family_name": "hcp2otel_cardinality_excluded",
     "type": "gauge",

@@ -115,6 +115,13 @@
           "type": "object",
           "description": "Additional OTLP request headers (override OTEL_EXPORTER_OTLP_HEADERS)."
         },
+        "resource_attributes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Static resource attributes added to OTLP metrics, logs and traces (override OTEL_RESOURCE_ATTRIBUTES). service.name, service.version and service.instance.id are reserved."
+        },
         "timeout": {
           "$ref": "#/$defs/Duration",
           "description": "Per-batch OTLP export timeout (default 10s)."

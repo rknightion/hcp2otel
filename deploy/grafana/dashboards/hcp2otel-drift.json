@@ -765,7 +765,7 @@
             "uid": "${logs_datasource}"
           },
           "editorMode": "code",
-          "expr": "{service_name=\"hcp2otel\"} | hcp_organization_id =~ \"$organization\" | action =~ \"drift_detected|drift_resolved|drift_unknown\"",
+          "expr": "{${logs_selector:raw}} | hcp_organization_id =~ \"$organization\" | action =~ \"drift_detected|drift_resolved|drift_unknown\"",
           "queryType": "range",
           "refId": "A"
         }
@@ -817,6 +817,27 @@
         "regex": "",
         "skipUrlSync": false,
         "type": "datasource"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "service_name=\"hcp2otel\"",
+          "value": "service_name=\"hcp2otel\""
+        },
+        "description": "Loki stream selector for hcp2otel logs. Change it when Loki does not index service_name.",
+        "hide": 0,
+        "label": "Logs Selector",
+        "name": "logs_selector",
+        "options": [
+          {
+            "selected": true,
+            "text": "service_name=\"hcp2otel\"",
+            "value": "service_name=\"hcp2otel\""
+          }
+        ],
+        "query": "service_name=\"hcp2otel\"",
+        "skipUrlSync": false,
+        "type": "textbox"
       },
       {
         "allValue": ".+",
