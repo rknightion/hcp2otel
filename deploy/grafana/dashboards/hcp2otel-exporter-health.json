@@ -643,7 +643,7 @@
       },
       "gridPos": {
         "h": 7,
-        "w": 16,
+        "w": 8,
         "x": 0,
         "y": 28
       },
@@ -676,6 +676,85 @@
         }
       ],
       "title": "Export Dropped Records by Signal & Reason",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Log batches the receiver did not accept. The records stay in the outbox and are retried. rejected needs a change at the receiver or in the configuration.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisLabel": "",
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "gradientMode": "none",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 28
+      },
+      "id": 13,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (signal, reason) (rate(hcp2otel_export_failed_total{scope=~\"global|organization\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{signal}} / {{reason}}",
+          "range": true
+        }
+      ],
+      "title": "Failed Log Deliveries by Reason",
       "type": "timeseries"
     },
     {

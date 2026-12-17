@@ -161,6 +161,9 @@ otlp:
     metricsKey: ""
     logsKey: ""
     tracesKey: ""
+  # Static resource attributes for OTLP metrics, logs and traces, for example
+  # when the log store needs labels other than service.name.
+  resource_attributes: {}
   tls: {}
   metrics: {}
   logs: {}

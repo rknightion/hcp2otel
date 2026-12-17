@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -124,6 +126,7 @@ type pipelineOptions struct {
 	tracesQueueSize   int
 	tracesBatchSize   int
 	clock             func() time.Time
+	resourceAttrs     []telemetry.Attribute
 }
 
 func defaultPipelineOptions() pipelineOptions {
@@ -155,10 +158,21 @@ func WithCatalogue(cat *telemetry.Catalogue) Option {
 }
 
 // WithCounterWriter wires a [CounterWriter] (typically *snapshot.Store) to
-// receive hcp2otel.export.dropped increments.
+// receive hcp2otel.export.dropped and hcp2otel.export.failed increments.
 func WithCounterWriter(w CounterWriter) Option {
 	return func(o *pipelineOptions) {
 		o.counterWriter = w
+	}
+}
+
+// withResourceAttributes adds static attributes to the OTLP resource of every
+// signal. They never become Prometheus labels.
+func withResourceAttributes(attrs map[string]string) Option {
+	return func(o *pipelineOptions) {
+		o.resourceAttrs = make([]telemetry.Attribute, 0, len(attrs))
+		for _, k := range slices.Sorted(maps.Keys(attrs)) {
+			o.resourceAttrs = append(o.resourceAttrs, telemetry.Attribute{Key: k, Value: attrs[k]})
+		}
 	}
 }
 
@@ -314,11 +328,20 @@ func (r LogExportResult) Acknowledged() bool {
 }
 
 func recordDrop(w CounterWriter, signal, reason string, count int64) {
+	recordExportCounter(w, telemetry.MetricExportDropped, signal, reason, count)
+}
+
+// recordFailure counts one failed delivery of a batch that the caller keeps.
+func recordFailure(w CounterWriter, signal, reason string) {
+	recordExportCounter(w, telemetry.MetricExportFailed, signal, reason, 1)
+}
+
+func recordExportCounter(w CounterWriter, instrument, signal, reason string, count int64) {
 	if w == nil || count <= 0 {
 		return
 	}
 	obs := telemetry.NewCounter(
-		telemetry.MetricExportDropped,
+		instrument,
 		telemetry.ScopeGlobal,
 		"",
 		float64(count),

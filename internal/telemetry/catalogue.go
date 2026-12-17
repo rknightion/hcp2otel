@@ -36,6 +36,7 @@ const (
 	MetricCollectionFailure     = "hcp2otel.collection.failure"
 	MetricRequestCount          = "hcp2otel.request.count"
 	MetricExportDropped         = "hcp2otel.export.dropped"
+	MetricExportFailed          = "hcp2otel.export.failed"
 	MetricCardinalityExcluded   = "hcp2otel.cardinality.excluded"
 )
 
@@ -261,6 +262,11 @@ var (
 		"shutdown",
 		ValueUnknown,
 	}
+
+	// ExportFailureReasons classify failed deliveries whose records are kept for
+	// a later attempt. "rejected" will not succeed until the receiver or the
+	// configuration changes; the others may clear on their own.
+	ExportFailureReasons = []string{"timeout", "unavailable", "rejected", ValueUnknown}
 
 	EntityTypes = []string{"workspace", "project", "agent_pool", ValueUnknown}
 
@@ -1268,6 +1274,33 @@ func defaultInstruments() []Instrument {
 					Description:   "Bounded drop or rejection reason.",
 					Kind:          DimensionEnum,
 					AllowedValues: DropReasons,
+					Required:      true,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricExportFailed,
+			Description:   "Cumulative count of log batches that the OTLP receiver did not accept and that stay queued for another attempt. Not counted as dropped.",
+			Kind:          KindCounter,
+			Unit:          "{batch}",
+			AllowedScopes: globalOrOrg,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrSignal,
+					Description:   "Affected OpenTelemetry signal.",
+					Kind:          DimensionEnum,
+					AllowedValues: ExportSignals,
+					Required:      true,
+				},
+				{
+					Key:           AttrReason,
+					Description:   "Bounded failure reason.",
+					Kind:          DimensionEnum,
+					AllowedValues: ExportFailureReasons,
 					Required:      true,
 				},
 			},

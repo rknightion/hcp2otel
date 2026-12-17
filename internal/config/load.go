@@ -374,6 +374,10 @@ func (c *Config) resolveOTLPEnv(opts LoadOptions) error {
 		}
 	}
 
+	if err := c.resolveResourceAttributes(opts); err != nil {
+		return err
+	}
+
 	baseHeaders, err := parseOTLPHeadersEnv(opts.LookupEnv, "OTEL_EXPORTER_OTLP_HEADERS")
 	if err != nil {
 		return err
@@ -619,6 +623,9 @@ func (c Config) Validate() error {
 		}
 		if c.OTLP.Timeout.Std() <= 0 {
 			return errors.New("otlp.timeout must be positive")
+		}
+		if err := validateResourceAttributes(c.OTLP.ResourceAttributes); err != nil {
+			return err
 		}
 		if err := validateSignal("otlp.metrics", c.OTLP.Protocol, c.OTLP.MetricsEnabled(), c.OTLP.Resolved.Metrics, c.OTLP.Metrics.Endpoint != "" || c.OTLP.Endpoint != ""); err != nil {
 			return err

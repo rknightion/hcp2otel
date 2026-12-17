@@ -323,10 +323,12 @@ type ExportFailureEntry struct {
 	Count          uint64       `json:"count"`
 }
 
-// ExportFailuresSummary summarizes OTLP/Prometheus export failures with bounded classes.
+// ExportFailuresSummary summarizes OTLP/Prometheus export failures with bounded
+// classes. Counts add dropped records and failed deliveries of retained batches.
 type ExportFailuresSummary struct {
 	TotalFailures    uint64               `json:"total_failures"`
 	LastFailureClass FailureClass         `json:"last_failure_class"`
+	LastFailureAt    time.Time            `json:"last_failure_at,omitzero"`
 	ParkedBatches    int64                `json:"parked_batches"`
 	BySignal         []ExportFailureEntry `json:"by_signal"`
 }

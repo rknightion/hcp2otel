@@ -43,7 +43,7 @@ The HTML status page and JSON status report expose seven operational views:
 4. **Stale partitions**: partitions whose last successful snapshot expired past the staleness threshold are highlighted in a dedicated alert section and marked `stale: true`.
 5. **Drops, cardinality exclusions, and outbox depth**: cumulative `hcp2otel.export.dropped` counts by signal and reason, `hcp2otel.cardinality.excluded` counts by organization and entity type, pending durable outbox records/bytes, and parked batches.
 6. **Cursors by age**: durable stream cursors sorted oldest-first by age since `UpdatedAt` and `HighWaterMark`, along with stream class and retention gap indicator.
-7. **Export failures**: OTLP export failure and drop counts grouped by signal and bounded failure class, plus parked batch counts.
+7. **Export failures**: OTLP export failure and drop counts grouped by signal and bounded failure class, the time of the last failure, plus parked batch counts. The count adds dropped records and failed deliveries of log batches that stay in the outbox (`hcp2otel.export.failed`). A count that rises while `outbox_records` stays above zero means the receiver is not accepting logs.
 
 ## Read-only hardening and privacy boundary
 

@@ -53,6 +53,7 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | `hcp2otel.collection.failure` | `hcp2otel_collection_failure` | gauge | `{collector}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.request.count` | `hcp2otel_request_count_total` | counter | `{request}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.export.dropped` | `hcp2otel_export_dropped_total` | counter | `{record}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
+| `hcp2otel.export.failed` | `hcp2otel_export_failed_total` | counter | `{batch}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.cardinality.excluded` | `hcp2otel_cardinality_excluded` | gauge | `{entity}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 
 ## Family details
@@ -416,6 +417,20 @@ Cumulative count of telemetry records dropped or parked during export.
   - `signal` (Prometheus: `signal`): Affected OpenTelemetry signal. Allowed values: `metrics`, `logs`, `traces`, `unknown`.
   - `reason` (Prometheus: `reason`): Bounded drop or rejection reason. Allowed values: `queue_full`, `timeout`, `rejected`, `partial_rejection`, `outbox_full`, `invalid`, `cardinality_limit`, `shutdown`, `unknown`.
 
+### `hcp2otel.export.failed`
+
+Cumulative count of log batches that the OTLP receiver did not accept and that stay queued for another attempt. Not counted as dropped.
+
+- **Prometheus family**: `hcp2otel_export_failed_total` (series: `hcp2otel_export_failed_total`)
+- **Type and unit**: `counter`, unit `{batch}`
+- **Allowed scopes**: `global`, `organization`
+- **Collector**: `exporter` (always)
+- **Sensitivity**: `low`
+- **Availability**: Always emitted by hcp2otel.
+- **Extra dimensions**:
+  - `signal` (Prometheus: `signal`): Affected OpenTelemetry signal. Allowed values: `metrics`, `logs`, `traces`, `unknown`.
+  - `reason` (Prometheus: `reason`): Bounded failure reason. Allowed values: `timeout`, `unavailable`, `rejected`, `unknown`.
+
 ### `hcp2otel.cardinality.excluded`
 
 Number of visible entities omitted from entity-scoped series due to the configured cardinality limit while preserved in higher rollups.
@@ -459,5 +474,6 @@ Worst-case Prometheus series upper bound for 1 organization, 10 projects, 1000 a
 | `hcp2otel.collection.failure` | 1 | 0 | 152 | 0 | 0 | 152 |
 | `hcp2otel.request.count` | 1 | 245 | 245 | 0 | 0 | 490 |
 | `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
+| `hcp2otel.export.failed` | 1 | 16 | 16 | 0 | 0 | 32 |
 | `hcp2otel.cardinality.excluded` | 1 | 0 | 4 | 0 | 0 | 4 |
-| **Total** | | | | | | **110169** |
+| **Total** | | | | | | **110201** |

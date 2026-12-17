@@ -105,6 +105,7 @@ Use `service.name=hcp2otel`, build version in `service.version` and a unique `se
 | hcp2otel.collection.age | gauge, s | collector |
 | hcp2otel.request.count | counter, {request} | route template, status class |
 | hcp2otel.export.dropped | counter, {record} | signal, reason |
+| hcp2otel.export.failed | counter, {batch} | signal, reason |
 
 Use organisation ID on every scoped point. Separate organisation, project and workspace rollups with a mandatory scope label. Filter to one scope before summing. Use project and workspace IDs where applicable. Admit the first 1,000 visible workspace IDs per organisation in stable hash order, configurable down to zero. Keep complete rollups and report excluded counts. Keep histograms at organisation scope by default. Limit dimension values to known enums plus unknown. Track total series including histogram buckets and reject unbounded families in catalogue tests.
 

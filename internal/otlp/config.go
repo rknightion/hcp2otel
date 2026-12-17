@@ -20,7 +20,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 )
 
-func toOTELResource(res, fallback telemetry.Resource) (*resource.Resource, telemetry.Resource, error) {
+func toOTELResource(res, fallback telemetry.Resource, extra []telemetry.Attribute) (*resource.Resource, telemetry.Resource, error) {
 	effective := res
 	if effective.ServiceName == "" {
 		effective = fallback
@@ -28,7 +28,7 @@ func toOTELResource(res, fallback telemetry.Resource) (*resource.Resource, telem
 	if err := effective.Validate(); err != nil {
 		return nil, telemetry.Resource{}, fmt.Errorf("%w: invalid resource: %w", ErrInvalidConfig, err)
 	}
-	attrs := effective.Attributes()
+	attrs := append(effective.Attributes(), extra...)
 	kvs := make([]attribute.KeyValue, 0, len(attrs))
 	for _, a := range attrs {
 		kvs = append(kvs, attribute.String(a.Key, a.Value))
@@ -36,8 +36,8 @@ func toOTELResource(res, fallback telemetry.Resource) (*resource.Resource, telem
 	return resource.NewSchemaless(kvs...), effective, nil
 }
 
-func toProtoResource(res telemetry.Resource) *resourcepb.Resource {
-	attrs := res.Attributes()
+func toProtoResource(res telemetry.Resource, extra []telemetry.Attribute) *resourcepb.Resource {
+	attrs := append(res.Attributes(), extra...)
 	kvs := make([]*commonpb.KeyValue, 0, len(attrs))
 	for _, a := range attrs {
 		kvs = append(kvs, &commonpb.KeyValue{
@@ -167,6 +167,21 @@ func validateProtocolAndCompression(sig config.ResolvedOTLPSignal) (string, stri
 		return "", "", fmt.Errorf("%w: unsupported compression %q", ErrInvalidConfig, comp)
 	}
 	return proto, comp, nil
+}
+
+// exportFailureReason classifies a failed delivery whose batch is kept.
+func exportFailureReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var retryable *retryableLogError
+	if errors.As(err, &retryable) {
+		if retryable.timeout {
+			return "timeout"
+		}
+		return "unavailable"
+	}
+	return "rejected"
 }
 
 func dropReasonFromError(err error) string {

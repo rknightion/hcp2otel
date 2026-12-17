@@ -560,6 +560,11 @@
             "tracesKey": { "type": "string" }
           }
         },
+        "resource_attributes": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 255 }
+        },
         "tls": { "$ref": "#/definitions/otlpTLS" },
         "metrics": { "$ref": "#/definitions/otlpSignal" },
         "logs": { "$ref": "#/definitions/otlpSignal" },

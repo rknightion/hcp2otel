@@ -1629,6 +1629,65 @@
     }
   },
   {
+    "name": "hcp2otel.export.failed",
+    "kind": "counter",
+    "unit": "{batch}",
+    "allowed_scopes": [
+      "global",
+      "organization"
+    ],
+    "collector": "exporter",
+    "default": "always",
+    "sensitivity": "low",
+    "availability": "Always emitted by hcp2otel.",
+    "dimensions": [
+      {
+        "key": "signal",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "metrics",
+          "logs",
+          "traces",
+          "unknown"
+        ]
+      },
+      {
+        "key": "reason",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "timeout",
+          "unavailable",
+          "rejected",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "reason",
+          "Value": "timeout"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        },
+        {
+          "Key": "signal",
+          "Value": "metrics"
+        }
+      ],
+      "value": 7
+    }
+  },
+  {
     "name": "hcp2otel.cardinality.excluded",
     "kind": "gauge",
     "unit": "{entity}",

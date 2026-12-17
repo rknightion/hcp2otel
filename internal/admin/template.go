@@ -262,7 +262,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
       <div class="card-label">Export Failures</div>
       <div class="card-value">{{.ExportFailures.TotalFailures}}</div>
       <div class="card-sub">
-        class <span class="mono">{{.ExportFailures.LastFailureClass}}</span> · parked {{.ExportFailures.ParkedBatches}}
+        class <span class="mono">{{.ExportFailures.LastFailureClass}}</span>{{if not .ExportFailures.LastFailureAt.IsZero}} at {{.ExportFailures.LastFailureAt.UTC.Format "2006-01-02 15:04:05Z"}}{{end}} · parked {{.ExportFailures.ParkedBatches}}
       </div>
     </div>
   </div>

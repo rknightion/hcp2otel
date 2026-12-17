@@ -32,6 +32,8 @@ With `defaultMode: 0400` (`256`) and pod `fsGroup: 65532`, kubelet grants group 
 
 For OTLP collectors requiring `Authorization` or API-key headers, reference a pre-existing Kubernetes `Secret` via `otlp.headersExistingSecret` (`name`, `key` for `OTEL_EXPORTER_OTLP_HEADERS`, and optional `metricsKey` / `logsKey` / `tracesKey`). The chart injects those environment variables using `valueFrom.secretKeyRef` without placing credential strings in `values.yaml` or the `ConfigMap`.
 
+Set `otlp.resource_attributes` when your log store needs labels other than `service.name` (see [resource attributes](operator-guide.md#resource-attributes)).
+
 ## Export profiles
 
 Three synthetic profiles live under [charts/hcp2otel/examples](../charts/hcp2otel/examples):

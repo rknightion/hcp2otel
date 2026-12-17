@@ -100,6 +100,21 @@ Every scoped metric carries `hcp.organization.id` and a mandatory `scope` label 
 
 All configuration is strictly validated offline via `--check-config` against [the JSON Schema](config.schema.json) (`additionalProperties: false`, rejecting unknown keys, dual `*_env`/`*_file` secrets, duplicate org aliases/IDs/webhook paths, and conflicting listeners). Standard `OTEL_EXPORTER_OTLP_*` environment variables are honoured with explicit YAML settings taking precedence. See [the generated reference example](config.example.yaml) for every default field.
 
+### Resource attributes
+
+`otlp.resource_attributes` adds static attributes to the resource of OTLP metrics, logs and traces. `OTEL_RESOURCE_ATTRIBUTES` works too, and YAML wins for the same key. `hcp2otel` always sets `service.name`, `service.version` and `service.instance.id` itself: YAML may not set them, and the values in the variable are ignored. The attributes do not become Prometheus labels.
+
+You need this when Loki builds its index labels from a custom list that leaves out `service.name`. Loki then refuses every log batch with `at least one label pair is required per stream`. Set one or more attributes from that list:
+
+```yaml
+otlp:
+  resource_attributes:
+    job: hcp2otel
+    team: platform
+```
+
+Then set the dashboards' `logs_selector` variable to match, for example `job="hcp2otel"`.
+
 Ready-to-adapt synthetic profiles live under `examples/configs/`:
 
 - [OTLP-only minimal profile](../examples/configs/otlp-minimal.yaml) - default production shape pushing OTLP metrics, logs, and traces with Prometheus disabled (`prometheus.enabled: false`).
@@ -120,7 +135,7 @@ Do not ingest both OTLP metrics and Prometheus scrapes into the same metrics bac
 
 ### Crash recovery, backup, and restore
 
-- **Crash safety and outbox durability**: Terminal run counters and audit high-water marks commit atomically with deduplication IDs in `bbolt`. If the OTLP log sink returns `503`, `checkpoint.db` buffers allowlisted log records up to `checkpoint.max_outbox_bytes` (default `64 MiB`), pauses the affected polling stream if full without losing cursors, and drains in order once healthy (`1.052s` non-race, `1.164s` under `-race` drain verified in [the offline proof](proof.md)). Partial OTLP rejections park only the rejected batch for operator inspection on `/status`.
+- **Crash safety and outbox durability**: Terminal run counters and audit high-water marks commit atomically with deduplication IDs in `bbolt`. If the OTLP log sink returns `503`, `checkpoint.db` buffers allowlisted log records up to `checkpoint.max_outbox_bytes` (default `64 MiB`), pauses the affected polling stream if full without losing cursors, and drains in order once healthy (`1.052s` non-race, `1.164s` under `-race` drain verified in [the offline proof](proof.md)). A permanent refusal of a whole batch, such as `400`, keeps the records too and is counted in `hcp2otel.export.failed`. Partial OTLP rejections park only the rejected batch for operator inspection on `/status`.
 - **Abrupt crash / backup restore**: Restoring a `checkpoint.db` backup taken mid-run resumes active run reconciliation and preserves cumulative completed-run counters without double-counting already-checkpointed runs. Before restoring a backup, stop `hcp2otel`, replace `checkpoint.db` atomically (removing stale `checkpoint.lock` only after confirming no `hcp2otel` process is running), and run `--check-config` before restarting. If `checkpoint.db` is unrecoverably corrupt, restore from backup or move the corrupt file aside and restart with a clean directory (initial lookback starts `1h` back by default).
 
 ### Operations, dashboards, and ingress
