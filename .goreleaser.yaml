@@ -36,6 +36,10 @@ archives:
       - LICENSE
       - README.md
       - docs/*
+      - deploy/grafana/dashboards/hcp2otel.json
+      - deploy/grafana/provisioning/dashboards/dashboards.yaml
+      - deploy/grafana/provisioning/datasources/datasources.yaml
+      - deploy/alerts/hcp2otel-rules.yaml
 
 checksum:
   name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"

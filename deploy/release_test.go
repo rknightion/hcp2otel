@@ -338,7 +338,13 @@ func TestReleaseGoReleaserConfigAndSnapshot(t *testing.T) {
 	}
 	for _, arc := range archives {
 		entries := readTarGzEntries(t, arc)
-		for _, want := range []string{"hcp2otel", "LICENSE", "README.md", "docs/release.md"} {
+		for _, want := range []string{
+			"hcp2otel", "LICENSE", "README.md", "docs/release.md",
+			"deploy/grafana/dashboards/hcp2otel.json",
+			"deploy/grafana/provisioning/dashboards/dashboards.yaml",
+			"deploy/grafana/provisioning/datasources/datasources.yaml",
+			"deploy/alerts/hcp2otel-rules.yaml",
+		} {
 			if _, ok := entries[want]; !ok {
 				t.Errorf("archive %s missing expected entry %q", filepath.Base(arc), want)
 			}

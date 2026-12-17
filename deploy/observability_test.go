@@ -119,7 +119,7 @@ func fullPrometheusCatalogue(t *testing.T) (map[string]promCatalogueEntry, map[s
 }
 
 var (
-	metricCallRe = regexp.MustCompile(`\b(hcp(?:2otel|_terraform)_[a-z0-9_]+)\s*(?:\{([^}]*)\})?`)
+	metricCallRe = regexp.MustCompile(`\b(hcp(?:2otel|_terraform)_[a-z0-9_]+)\s*(?:\{((?:[^}"]|"(?:[^"\\]|\\.)*")*)\})?`)
 	labelMatchRe = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|=|!=)\s*"([^"]*)"`)
 )
 
@@ -175,7 +175,7 @@ func validatePromQLAgainstCatalogue(t *testing.T, contextName, expr string, entr
 
 func validateScopeMatcher(t *testing.T, contextName, metricName string, entry promCatalogueEntry, op, val string) {
 	t.Helper()
-	if val == "$scope" {
+	if val == "$scope" || val == "${scope}" {
 		for _, want := range []telemetry.Scope{telemetry.ScopeOrganization, telemetry.ScopeProject, telemetry.ScopeWorkspace} {
 			if _, ok := entry.Scopes[want]; !ok {
 				t.Errorf("%s: metric %q uses scope=\"$scope\" but only allows scopes %v", contextName, metricName, entry.Inst.AllowedScopes)
@@ -308,175 +308,304 @@ func TestObservability_GrafanaProvisioningAndDashboards(t *testing.T) {
 		t.Fatalf("datasources.yaml must provision both prometheus and loki, got %v", dsTypes)
 	}
 
-	// 2. Validate all 7 dashboards.
-	expectedDashboards := []struct {
-		file          string
-		uid           string
-		requireLogs   bool
-		logFilterHint string
-		requireAdmin  bool
-	}{
-		{file: "hcp2otel-overview.json", uid: "hcp2otel-overview", requireLogs: true, logFilterHint: "hcp_organization_id", requireAdmin: true},
-		{file: "hcp2otel-runs.json", uid: "hcp2otel-runs", requireLogs: true, logFilterHint: "run_transition"},
-		{file: "hcp2otel-drift.json", uid: "hcp2otel-drift", requireLogs: true, logFilterHint: "drift_detected"},
-		{file: "hcp2otel-governance.json", uid: "hcp2otel-governance", requireLogs: true, logFilterHint: "policy"},
-		{file: "hcp2otel-capacity.json", uid: "hcp2otel-capacity"},
-		{file: "hcp2otel-expiry.json", uid: "hcp2otel-expiry"},
-		{file: "hcp2otel-exporter-health.json", uid: "hcp2otel-exporter-health", requireAdmin: true},
+	// A v2 dashboard stores panels separately from the layout. Check references
+	// as well as queries so an orphaned panel cannot satisfy a coverage check.
+	d := readDashboard(t)
+	vars := make(map[string]grafanaObject[variableSpec])
+	for _, v := range d.Variables {
+		name := v.Spec.Name
+		if _, ok := vars[name]; ok || name == "" {
+			t.Errorf("duplicate or empty variable %q", name)
+		}
+		vars[name] = v
+		if v.Kind == "QueryVariable" {
+			var q grafanaQuery
+			if err := json.Unmarshal(v.Spec.Query, &q); err != nil {
+				t.Fatalf("variable %q query: %v", name, err)
+			}
+			if q.Kind != "DataQuery" || q.Group != "prometheus" || q.Datasource.Name != "${datasource}" {
+				t.Errorf("variable %q must query the selected Prometheus data source", name)
+			}
+			validatePromQLAgainstCatalogue(t, "variable "+name, q.Spec.Query, entries)
+		}
+	}
+	for _, name := range []string{"datasource", "logs_datasource", "logs_selector", "organization", "scope", "project", "workspace_group", "module", "pool"} {
+		if _, ok := vars[name]; !ok {
+			t.Errorf("missing shared variable %q", name)
+		}
+	}
+	for name, plugin := range map[string]string{"datasource": "prometheus", "logs_datasource": "loki"} {
+		if v := vars[name]; v.Kind != "DatasourceVariable" || v.Spec.PluginID != plugin {
+			t.Errorf("%s must be a %s data source selector", name, plugin)
+		}
+	}
+	if got := vars["scope"].Spec.Current.Value; got != "organization" {
+		t.Errorf("scope default = %v, want organization", got)
+	}
+	if got := vars["logs_selector"].Spec.Current.Value; got != `service_name="hcp2otel"` {
+		t.Errorf("logs_selector default = %v, want service_name=\"hcp2otel\"", got)
+	}
+	hasAdmin := false
+	for _, link := range d.Links {
+		if strings.Contains(link.URL, "/admin") {
+			hasAdmin = true
+		}
 	}
 
-	type dashboardDoc struct {
-		UID   string `json:"uid"`
-		Title string `json:"title"`
-		Links []struct {
-			Title string `json:"title"`
-			URL   string `json:"url"`
-		} `json:"links"`
-		Templating struct {
-			List []struct {
-				Name    string `json:"name"`
-				Type    string `json:"type"`
-				Current struct {
-					Value any `json:"value"`
-				} `json:"current"`
-			} `json:"list"`
-		} `json:"templating"`
-		Panels []struct {
-			ID         int    `json:"id"`
-			Title      string `json:"title"`
-			Type       string `json:"type"`
-			Datasource *struct {
-				Type string `json:"type"`
-				UID  string `json:"uid"`
-			} `json:"datasource"`
-			GridPos struct {
-				X int `json:"x"`
-				Y int `json:"y"`
-				W int `json:"w"`
-				H int `json:"h"`
-			} `json:"gridPos"`
-			Targets []struct {
-				RefID string `json:"refId"`
-				Expr  string `json:"expr"`
-			} `json:"targets"`
-			Options struct {
-				Content string `json:"content"`
-			} `json:"options"`
-			FieldConfig struct {
-				Defaults struct {
-					NoValue string `json:"noValue"`
-				} `json:"defaults"`
-			} `json:"fieldConfig"`
-		} `json:"panels"`
+	wantTabs := []string{"Overview", "Health and drift", "Modules and versions", "Runs", "Governance", "Capacity", "Access and expiry", "Exporter"}
+	if d.Layout.Kind != "TabsLayout" || len(d.Layout.Spec.Tabs) != len(wantTabs) || d.Preload {
+		t.Fatalf("expected %d lazy tabs, got %s with %d tabs and preload=%v", len(wantTabs), d.Layout.Kind, len(d.Layout.Spec.Tabs), d.Preload)
 	}
-
-	for _, spec := range expectedDashboards {
-		path := filepath.Join("grafana", "dashboards", spec.file)
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
+	placed := make(map[string]bool)
+	ids := make(map[int]bool)
+	var repeated, collapsed, linked bool
+	for i, tab := range d.Layout.Spec.Tabs {
+		title := tab.Spec.Title
+		rows := tab.Spec.Layout
+		if title != wantTabs[i] || tab.Kind != "TabsLayoutTab" || rows.Kind != "RowsLayout" || len(rows.Spec.Rows) == 0 {
+			t.Fatalf("tab %d: expected %q with rows, got %q (%s, %s)", i, wantTabs[i], title, tab.Kind, rows.Kind)
 		}
-
-		// Ensure no private or non-loopback URLs/secrets exist.
-		rawStr := string(raw)
-		for _, forbidden := range []string{"app.terraform.io", "api.cloud.hashicorp.com", "Bearer ", "x-api-key"} {
-			if strings.Contains(rawStr, forbidden) {
-				t.Errorf("%s contains forbidden string %q", spec.file, forbidden)
+		var logQueries, metricQueries strings.Builder
+		for j, row := range rows.Spec.Rows {
+			grid := row.Spec.Layout.Spec
+			if row.Kind != "RowsLayoutRow" || row.Spec.Layout.Kind != "AutoGridLayout" || len(grid.Items) == 0 ||
+				grid.MaxColumnCount < 1 || grid.MaxColumnCount > 10 ||
+				(grid.ColumnWidthMode == "custom" && grid.ColumnWidth <= 0) ||
+				(grid.RowHeightMode == "custom" && grid.RowHeight <= 0) {
+				t.Errorf("%s / row %d: invalid auto grid", title, j)
 			}
-		}
-
-		var doc dashboardDoc
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			t.Fatalf("unmarshal %s: %v", spec.file, err)
-		}
-		if doc.UID != spec.uid || strings.TrimSpace(doc.Title) == "" || len(doc.Panels) == 0 {
-			t.Fatalf("%s invalid metadata: uid=%q title=%q panels=%d", spec.file, doc.UID, doc.Title, len(doc.Panels))
-		}
-
-		vars := make(map[string]any)
-		for _, v := range doc.Templating.List {
-			vars[v.Name] = v.Current.Value
-		}
-		for _, reqVar := range []string{"datasource", "logs_datasource", "organization", "scope"} {
-			if _, ok := vars[reqVar]; !ok {
-				t.Errorf("%s missing template variable %q", spec.file, reqVar)
+			if j == 0 && row.Spec.Collapse {
+				t.Errorf("%s hides its first row", title)
 			}
-		}
-		if vars["scope"] != "organization" {
-			t.Errorf("%s template variable scope default = %v, want %q", spec.file, vars["scope"], "organization")
-		}
-
-		hasLogsPanel := false
-		hasAdminRef := false
-		for _, lnk := range doc.Links {
-			if strings.Contains(lnk.URL, "/admin") {
-				hasAdminRef = true
-			}
-		}
-		seenPanelIDs := make(map[int]bool)
-		for _, p := range doc.Panels {
-			if p.ID <= 0 || seenPanelIDs[p.ID] {
-				t.Errorf("%s invalid or duplicate panel id %d", spec.file, p.ID)
-			}
-			seenPanelIDs[p.ID] = true
-			if p.GridPos.X+p.GridPos.W > 24 || p.GridPos.W <= 0 || p.GridPos.H <= 0 {
-				t.Errorf("%s panel %q invalid gridPos %+v", spec.file, p.Title, p.GridPos)
-			}
-			if strings.Contains(p.Options.Content, "/admin") {
-				hasAdminRef = true
-			}
-
-			switch p.Type {
-			case "row", "text":
-				continue
-			case "logs":
-				hasLogsPanel = true
-				if p.Datasource == nil || p.Datasource.UID != "${logs_datasource}" {
-					t.Errorf("%s logs panel %q must bind datasource ${logs_datasource}", spec.file, p.Title)
+			collapsed = collapsed || row.Spec.Collapse
+			if repeat := row.Spec.Repeat; repeat != nil {
+				if v, ok := vars[repeat.Value]; repeat.Mode != "variable" || !ok || !v.Spec.Multi {
+					t.Errorf("%s / %s: invalid repeat variable %q", title, row.Spec.Title, repeat.Value)
 				}
-				if len(p.Targets) == 0 {
-					t.Errorf("%s logs panel %q has no targets", spec.file, p.Title)
-					continue
+				repeated = true
+			}
+			for _, item := range grid.Items {
+				ref := item.Spec.Element
+				el, ok := d.Elements[ref.Name]
+				if !ok || placed[ref.Name] || item.Kind != "AutoGridLayoutItem" || ref.Kind != "ElementReference" || el.Kind != "Panel" {
+					t.Fatalf("%s / %s: invalid or duplicate panel reference %q", title, row.Spec.Title, ref.Name)
 				}
-				if got := vars["logs_selector"]; got != `service_name="hcp2otel"` {
-					t.Errorf("%s logs_selector default = %v, want service_name=\"hcp2otel\"", spec.file, got)
+				placed[ref.Name] = true
+				p := el.Spec
+				if p.ID <= 0 || ids[p.ID] || strings.TrimSpace(p.Title) == "" || strings.TrimSpace(p.Description) == "" {
+					t.Errorf("%s: invalid panel metadata or duplicate id %d (%q)", title, p.ID, p.Title)
 				}
-				for _, tgt := range p.Targets {
-					if !strings.HasPrefix(tgt.Expr, "{${logs_selector:raw}}") {
-						t.Errorf("%s logs panel %q must select streams with $logs_selector: %s", spec.file, p.Title, tgt.Expr)
+				ids[p.ID] = true
+				rule := item.Spec.ConditionalRendering
+				if rule != nil && (rule.Kind != "ConditionalRenderingGroup" || rule.Spec.Visibility != "show" || len(rule.Spec.Items) != 1 || rule.Spec.Items[0].Kind != "ConditionalRenderingData" || !rule.Spec.Items[0].Spec.Value) {
+					t.Errorf("%s: expected visibility when the panel has data", p.Title)
+				}
+				for _, expr := range p.expressions() {
+					if rule == nil && (strings.Contains(expr, "hcp_terraform_audit_event_count_total") || strings.Contains(expr, "hcp_terraform_stack_count") || strings.Contains(expr, "hcp_terraform_cost_estimate_count")) {
+						t.Errorf("%s: optional panel needs a visibility rule", p.Title)
 					}
-					if !strings.Contains(tgt.Expr, "hcp_organization_id") {
-						t.Errorf("%s logs panel %q must filter by hcp_organization_id: %s", spec.file, p.Title, tgt.Expr)
-					}
-					if spec.logFilterHint != "" && !strings.Contains(tgt.Expr, spec.logFilterHint) {
-						t.Errorf("%s logs panel %q missing expected log filter %q: %s", spec.file, p.Title, spec.logFilterHint, tgt.Expr)
+					if title == "Governance" && strings.Contains(expr, "hcp2otel_collection_status") && (!strings.Contains(expr, `coverage!="healthy"`) || !strings.Contains(expr, `collector=~"audit|stacks|cost"`)) {
+						t.Errorf("%s: collector failures must remain visible", p.Title)
 					}
 				}
-			default:
-				if p.Datasource == nil || p.Datasource.UID != "${datasource}" {
-					t.Errorf("%s panel %q must bind datasource ${datasource}", spec.file, p.Title)
-				}
-				if len(p.Targets) == 0 {
-					t.Errorf("%s panel %q has no PromQL targets", spec.file, p.Title)
-				}
-				for _, tgt := range p.Targets {
-					validatePromQLAgainstCatalogue(t, spec.file+" / "+p.Title+" ("+tgt.RefID+")", tgt.Expr, entries)
-					if strings.Contains(tgt.Expr, "hcp_terraform_") && strings.Contains(tgt.Expr, "vector(0)") {
-						t.Errorf("%s panel %q must not fabricate 0 with vector(0) on domain metric %q; preserve No data when disabled/denied", spec.file, p.Title, tgt.Expr)
+				for _, link := range p.Links {
+					if title == "Overview" && strings.Contains(link.URL, "dtab=") {
+						linked = true
+						if !strings.Contains(link.URL, "${__all_variables}") || !strings.Contains(link.URL, "${__from}") || !strings.Contains(link.URL, "${__to}") {
+							t.Errorf("%s: tab link drops filters or time range", p.Title)
+						}
 					}
 				}
-				if p.Type == "stat" && p.FieldConfig.Defaults.NoValue == "" {
-					t.Errorf("%s stat panel %q must configure fieldConfig.defaults.noValue", spec.file, p.Title)
+				if strings.Contains(p.VizConfig.Spec.Options.Content, "/admin") {
+					hasAdmin = true
 				}
+				validatePanelQueries(t, p, entries, &logQueries, &metricQueries)
 			}
 		}
+		for _, hint := range map[string][]string{
+			"Overview":             {"hcp_organization_id"},
+			"Health and drift":     {"drift_detected", "health_transition"},
+			"Modules and versions": {"$module", "version_status", "outdated"},
+			"Runs":                 {"run_transition"},
+			"Governance":           {"policy"},
+		}[title] {
+			if !strings.Contains(logQueries.String(), hint) {
+				t.Errorf("%s missing Loki drill-down for %q", title, hint)
+			}
+		}
+		for _, hint := range map[string][]string{
+			"Overview":             {"hcp2otel_collection_status", "hcp_terraform_workspace_count"},
+			"Health and drift":     {"hcp_terraform_assessment_resource_count", "drifted", "undrifted", "hcp_terraform_project_info", "assessment_failed", "failed_checks", "hcp_terraform_workspace_info", "workspace_name", "workspace_group"},
+			"Modules and versions": {"hcp_terraform_module_workspace_count", "hcp_terraform_module_latest_version_info", "module_version", "hcp_terraform_resource_all_count", "hcp_terraform_resource_count"},
+			"Runs":                 {"hcp_terraform_run_completed_total", "hcp_terraform_run_duration_seconds_bucket", "hcp_terraform_run_active"},
+			"Governance":           {"hcp_terraform_policy_count", "hcp_terraform_run_task_count", "hcp_terraform_audit_event_count_total", "hcp_terraform_stack_count", "hcp_terraform_cost_estimate_count", "hcp2otel_collection_status"},
+			"Capacity":             {"hcp_terraform_agent_count", "hcp_terraform_agent_pool_saturation_ratio", "hcp_terraform_agent_pool_queued_runs"},
+			"Access and expiry":    {"hcp_terraform_token_count", "hcp_terraform_team_count", "hcp_terraform_membership_count"},
+			"Exporter":             {"hcp2otel_collection_status", "hcp2otel_collection_age_seconds", "hcp2otel_export_dropped_total", "hcp2otel_request_count_total"},
+		}[title] {
+			if !strings.Contains(metricQueries.String(), hint) {
+				t.Errorf("%s missing metric query for %q", title, hint)
+			}
+		}
+	}
+	if len(placed) != len(d.Elements) {
+		t.Errorf("%d panels have no layout reference", len(d.Elements)-len(placed))
+	}
+	if !repeated || !collapsed || !linked {
+		t.Error("expected repeat rows, collapsed detail and links from the overview")
+	}
+	if !hasAdmin {
+		t.Error("missing /admin operational status reference")
+	}
+}
 
-		if spec.requireLogs && !hasLogsPanel {
-			t.Errorf("%s must include at least one Loki/logs drill-down panel", spec.file)
+// Decode the v2 fields used by these checks. Grafana is responsible for
+// validating the full schema, including individual visualisation options.
+type grafanaObject[S any] struct {
+	Kind string
+	Spec S
+}
+
+type variableSpec struct {
+	Name, PluginID string
+	Multi          bool
+	Current        struct{ Value any }
+	Query          json.RawMessage
+}
+
+type grafanaQuery struct {
+	Kind, Group string
+	Datasource  struct{ Name string }
+	Spec        struct{ Expr, Query string }
+}
+
+type panelSpec struct {
+	ID                 int
+	Title, Description string
+	Links              []struct{ URL string }
+	Data               grafanaObject[struct {
+		Queries []grafanaObject[struct {
+			RefID  string
+			Hidden bool
+			Query  grafanaQuery
+		}]
+	}]
+	VizConfig struct {
+		Kind, Group string
+		Spec        struct {
+			Options     struct{ Content string }
+			FieldConfig struct{ Defaults struct{ NoValue string } }
 		}
-		if spec.requireAdmin && !hasAdminRef {
-			t.Errorf("%s must include an /admin operational status reference/link", spec.file)
+	}
+}
+
+func (p panelSpec) expressions() []string {
+	var exprs []string
+	for _, q := range p.Data.Spec.Queries {
+		exprs = append(exprs, q.Spec.Query.Spec.Expr)
+	}
+	return exprs
+}
+
+type dashboardSpec struct {
+	Title     string
+	Preload   bool
+	Variables []grafanaObject[variableSpec]
+	Links     []struct{ URL string }
+	Elements  map[string]grafanaObject[panelSpec]
+	Layout    grafanaObject[layoutSpec]
+}
+
+type layoutSpec struct {
+	Tabs, Rows                             []grafanaObject[layoutGroup]
+	MaxColumnCount, ColumnWidth, RowHeight int
+	ColumnWidthMode, RowHeightMode         string
+	Items                                  []grafanaObject[struct {
+		Element              struct{ Kind, Name string }
+		ConditionalRendering *grafanaObject[struct {
+			Visibility string
+			Items      []grafanaObject[struct{ Value bool }]
+		}]
+	}]
+}
+
+type layoutGroup struct {
+	Title    string
+	Collapse bool
+	Repeat   *struct{ Mode, Value string }
+	Layout   grafanaObject[layoutSpec]
+}
+
+func readDashboard(t *testing.T) dashboardSpec {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("grafana", "dashboards", "*.json"))
+	if err != nil || len(files) != 1 || filepath.Base(files[0]) != "hcp2otel.json" {
+		t.Fatalf("expected exactly one hcp2otel.json dashboard, got %v (%v)", files, err)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"app.terraform.io", "api.cloud.hashicorp.com", "Bearer ", "x-api-key", "__inputs"} {
+		if bytes.Contains(raw, []byte(forbidden)) {
+			t.Errorf("dashboard contains forbidden string %q", forbidden)
 		}
+	}
+	var d struct {
+		APIVersion, Kind string
+		Metadata         struct{ Name string }
+		Spec             dashboardSpec
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.APIVersion != "dashboard.grafana.app/v2" || d.Kind != "Dashboard" || d.Metadata.Name != "hcp2otel" || strings.TrimSpace(d.Spec.Title) == "" || len(d.Spec.Elements) == 0 {
+		t.Fatalf("invalid v2 dashboard resource: %q %q %q (%q)", d.APIVersion, d.Kind, d.Metadata.Name, d.Spec.Title)
+	}
+	return d.Spec
+}
+
+var logOrgFilter = regexp.MustCompile(`\bhcp_organization_id\s*=~?\s*["\x60]\$(?:organization|\{organization(?::[a-z]+)?\})["\x60]`)
+
+func validatePanelQueries(t *testing.T, p panelSpec, entries map[string]promCatalogueEntry, logs, metrics *strings.Builder) {
+	t.Helper()
+	v := p.VizConfig
+	if v.Kind != "VizConfig" || v.Group == "" {
+		t.Errorf("%q missing visualisation", p.Title)
+	}
+	if v.Group == "text" && len(p.Data.Spec.Queries) == 0 {
+		return
+	}
+	if p.Data.Kind != "QueryGroup" || len(p.Data.Spec.Queries) == 0 {
+		t.Errorf("%q has no query group or targets", p.Title)
+	}
+	if missing := strings.TrimSpace(v.Spec.FieldConfig.Defaults.NoValue); v.Group == "stat" && (missing == "" || missing == "0") {
+		t.Errorf("%q needs an explicit missing value", p.Title)
+	}
+	refs := map[string]bool{}
+	for _, tgt := range p.Data.Spec.Queries {
+		ref, q := tgt.Spec.RefID, tgt.Spec.Query
+		expr := q.Spec.Expr
+		contextName := p.Title + " (" + ref + ")"
+		if tgt.Kind != "PanelQuery" || q.Kind != "DataQuery" || ref == "" || refs[ref] || tgt.Spec.Hidden {
+			t.Errorf("%s: hidden or invalid target, or duplicate query reference", contextName)
+		}
+		refs[ref] = true
+		if q.Group == "loki" {
+			if q.Datasource.Name != "${logs_datasource}" || !strings.HasPrefix(expr, "{${logs_selector:raw}}") || !logOrgFilter.MatchString(expr) || !balancedDelimiters(expr) {
+				t.Errorf("%s: invalid Loki binding, selector or organisation filter: %s", contextName, expr)
+			}
+			logs.WriteString(expr + "\n")
+			continue
+		}
+		if v.Group == "logs" || q.Group != "prometheus" || q.Datasource.Name != "${datasource}" {
+			t.Errorf("%s: wrong data source for %q", contextName, v.Group)
+		}
+		validatePromQLAgainstCatalogue(t, contextName, expr, entries)
+		if strings.Contains(expr, "hcp_terraform_") && strings.Contains(strings.Join(strings.Fields(expr), ""), "vector(0)") {
+			t.Errorf("%s must preserve missing data when disabled or denied: %s", contextName, expr)
+		}
+		metrics.WriteString(expr + "\n")
 	}
 }
 
@@ -1381,28 +1510,12 @@ func obsPromLabel(m *dto.Metric, name string) string {
 // while the OTLP path lands as the standard target_info series, so the panel must
 // read both and dedupe by service_instance_id so a dual deployment counts once.
 func TestObservability_ExporterInstancesPanelCountsBothTargetInfoSeries(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("grafana", "dashboards", "hcp2otel-exporter-health.json"))
-	if err != nil {
-		t.Fatalf("read dashboard: %v", err)
-	}
-	var doc struct {
-		Panels []struct {
-			Title   string `json:"title"`
-			Targets []struct {
-				Expr string `json:"expr"`
-			} `json:"targets"`
-		} `json:"panels"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal dashboard: %v", err)
-	}
+	doc := readDashboard(t)
 	const title = "Active Exporter Instances (target_info)"
 	var exprs []string
-	for _, p := range doc.Panels {
-		if p.Title == title {
-			for _, tgt := range p.Targets {
-				exprs = append(exprs, tgt.Expr)
-			}
+	for _, el := range doc.Elements {
+		if el.Spec.Title == title {
+			exprs = append(exprs, el.Spec.expressions()...)
 		}
 	}
 	if len(exprs) != 1 {
@@ -1420,62 +1533,49 @@ func TestObservability_ExporterInstancesPanelCountsBothTargetInfoSeries(t *testi
 // the generic dashboard test checks the rest of the conventions.
 func TestObservability_NewFamilyPanels(t *testing.T) {
 	cases := []struct {
-		file, title string
-		want        []string
+		title string
+		want  []string
 	}{
-		{"hcp2otel-overview.json", "Idle Workspaces by Age Band", []string{"hcp_terraform_workspace_idle_count", "idle_band"}},
-		{"hcp2otel-overview.json", "Worst Workspaces by Run Failures", []string{"hcp_terraform_workspace_run_failures", "hcp_terraform_workspace_policy_check_failures", "hcp_terraform_workspace_kpi_runs", "hcp_terraform_workspace_plan_duration_average_seconds", "hcp_terraform_workspace_apply_duration_average_seconds", "topk("}},
-		{"hcp2otel-overview.json", "Unavailable Collectors (stable capability)", []string{"hcp2otel_collection_failure", "failure_class=\"unavailable\""}},
-		{"hcp2otel-runs.json", "Oldest Active Run Age by Phase", []string{"hcp_terraform_run_active_oldest_age_seconds", "phase"}},
-		{"hcp2otel-runs.json", "Run Creations by Source", []string{"hcp_terraform_run_created_total", "source"}},
-		{"hcp2otel-governance.json", "Workspace Setting Posture", []string{"hcp_terraform_workspace_setting_count", "setting"}},
-		{"hcp2otel-governance.json", "Run Task Posture", []string{"hcp_terraform_run_task_count", "enforcement"}},
-		{"hcp2otel-governance.json", "Audit Events by Resource Type", []string{"hcp_terraform_audit_event_count_total", "resource_type"}},
-		{"hcp2otel-governance.json", "Audit Events by Action", []string{"hcp_terraform_audit_event_count_total", "action"}},
-		{"hcp2otel-expiry.json", "Organization Memberships by Status", []string{"hcp_terraform_organization_membership_count", "status"}},
-		{"hcp2otel-expiry.json", "Project Team Access by Level", []string{"hcp_terraform_project_team_access_count", "access"}},
-		{"hcp2otel-exporter-health.json", "Collector Failure Class", []string{"hcp2otel_collection_failure", "failure_class"}},
-		{"hcp2otel-overview.json", "Terraform Versions in Use", []string{"hcp_terraform_workspace_terraform_version_count", "terraform_version_minor", "version_constraint", "scope=\"organization\""}},
-		{"hcp2otel-overview.json", "Workspaces by Workflow", []string{"hcp_terraform_workspace_workflow_count", "workflow", "vcs_provider", "scope=\"organization\""}},
+		{"Unhealthy workspaces by name", []string{"hcp_terraform_assessment_resource_count", "assessment_failed", "failed_checks", "drifted", "undrifted", "group_left(workspace_name)", "project_name"}},
+		{"Latest 20 health changes", []string{"health_transition", "previous_result", "current_result", "$project"}},
+		{"Workspaces on the latest stable release", []string{"hcp_terraform_module_adoption_count", `adoption="latest"`, "$project", "$module", " / sum by"}},
+		{"Workspaces behind the latest", []string{"module_usage", "outdated", "$module", "$project"}},
+		{"Idle Workspaces by Age Band", []string{"hcp_terraform_workspace_idle_count", "idle_band"}},
+		{"Worst Workspaces by Run Failures", []string{"hcp_terraform_workspace_run_failures", "hcp_terraform_workspace_policy_check_failures", "hcp_terraform_workspace_kpi_runs", "hcp_terraform_workspace_plan_duration_average_seconds", "hcp_terraform_workspace_apply_duration_average_seconds", "topk("}},
+		{"Unavailable Collectors (stable capability)", []string{"hcp2otel_collection_failure", "failure_class=\"unavailable\""}},
+		{"Oldest Active Run Age by Phase", []string{"hcp_terraform_run_active_oldest_age_seconds", "phase"}},
+		{"Run Creations by Source", []string{"hcp_terraform_run_created_total", "source"}},
+		{"Workspace Setting Posture", []string{"hcp_terraform_workspace_setting_count", "setting"}},
+		{"Run Task Posture", []string{"hcp_terraform_run_task_count", "enforcement"}},
+		{"Audit Events by Resource Type", []string{"hcp_terraform_audit_event_count_total", "resource_type"}},
+		{"Audit Events by Action", []string{"hcp_terraform_audit_event_count_total", "action"}},
+		{"Organization Memberships by Status", []string{"hcp_terraform_organization_membership_count", "status"}},
+		{"Project Team Access by Level", []string{"hcp_terraform_project_team_access_count", "access"}},
+		{"Collector Failure Class", []string{"hcp2otel_collection_failure", "failure_class"}},
+		{"Terraform Versions in Use", []string{"hcp_terraform_workspace_terraform_version_count", "terraform_version_minor", "version_constraint", "scope=\"organization\""}},
+		{"Workspaces by Workflow", []string{"hcp_terraform_workspace_workflow_count", "workflow", "vcs_provider", "scope=\"organization\""}},
 	}
+	doc := readDashboard(t)
 	for _, tc := range cases {
-		raw, err := os.ReadFile(filepath.Join("grafana", "dashboards", tc.file))
-		if err != nil {
-			t.Fatalf("read %s: %v", tc.file, err)
-		}
-		var doc struct {
-			Panels []struct {
-				Title       string `json:"title"`
-				Description string `json:"description"`
-				Targets     []struct {
-					Expr string `json:"expr"`
-				} `json:"targets"`
-			} `json:"panels"`
-		}
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			t.Fatalf("unmarshal %s: %v", tc.file, err)
-		}
 		found := false
-		for _, p := range doc.Panels {
+		for _, el := range doc.Elements {
+			p := el.Spec
 			if p.Title != tc.title {
 				continue
 			}
 			found = true
 			if strings.TrimSpace(p.Description) == "" {
-				t.Errorf("%s panel %q needs a description", tc.file, tc.title)
+				t.Errorf("panel %q needs a description", tc.title)
 			}
-			var all strings.Builder
-			for _, tgt := range p.Targets {
-				all.WriteString(tgt.Expr + "\n")
-			}
+			all := strings.Join(p.expressions(), "\n")
 			for _, w := range tc.want {
-				if !strings.Contains(all.String(), w) {
-					t.Errorf("%s panel %q missing %q in queries: %s", tc.file, tc.title, w, all.String())
+				if !strings.Contains(all, w) {
+					t.Errorf("panel %q missing %q in queries: %s", tc.title, w, all)
 				}
 			}
 		}
 		if !found {
-			t.Errorf("%s has no panel titled %q", tc.file, tc.title)
+			t.Errorf("dashboard has no panel titled %q", tc.title)
 		}
 	}
 }

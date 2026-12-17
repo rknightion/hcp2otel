@@ -1,45 +1,87 @@
-# Observability: Dashboards, Alerts and Verification
+# Grafana dashboard and Prometheus alerts
 
-`hcp2otel` ships provisioned Grafana dashboards and portable Prometheus alert rules backed by the validated catalogue in [the metric reference](metrics.md) and the private listener described in [the admin guide](admin.md).
+Use the **HCP Terraform** dashboard in **Grafana 13 or later** to check collection coverage, investigate unhealthy workspaces and track module versions. You need a Prometheus data source for metrics and a Loki data source for log panels.
 
-The Managed Resources panel shows both total resources and resources under management (RUM). RUM requires Explorer access. A missing RUM series leaves the total visible.
+See the [health and drift view](https://github.com/rknightion/hcp2otel/blob/main/deploy/grafana/screenshots/dark-health-and-drift.png) and [module adoption view](https://github.com/rknightion/hcp2otel/blob/main/deploy/grafana/screenshots/light-modules-and-versions.png) with synthetic data.
 
-## Grafana provisioning and datasource mapping
+## Install the dashboard
 
-Mount `deploy/grafana/provisioning/dashboards/` to `/etc/grafana/provisioning/dashboards`, `deploy/grafana/provisioning/datasources/` to `/etc/grafana/provisioning/datasources`, and `deploy/grafana/dashboards/` to `/var/lib/grafana/dashboards/hcp2otel` in Grafana.
+Choose file provisioning or UI import. Both use the same [dashboard JSON](https://github.com/rknightion/hcp2otel/blob/main/deploy/grafana/dashboards/hcp2otel.json). Keep the complete `dashboard.grafana.app/v2` resource, including its metadata and `spec`.
 
-- **Datasource provisioning**: [`deploy/grafana/provisioning/datasources/datasources.yaml`](../deploy/grafana/provisioning/datasources/datasources.yaml) defines `Prometheus` (`uid: prometheus`) and `Loki` (`uid: loki`). Override their URLs for your environment or point the dashboard template variables `$datasource` and `$logs_datasource` at your existing Grafana stack datasources.
-- **UI import portability**: Every dashboard also declares `__inputs` (`DS_PROMETHEUS` and `DS_LOKI`) so the JSON files import cleanly in Grafana UIs where datasources already exist under other UIDs.
-- **Prometheus vs OTLP metric names**: Both Prometheus `/metrics` scrapes and OTLP metric pushes expose the same underlying observations. Do not ingest both paths into the same metrics backend without filtering. OTLP gauge points carry the export time rather than the collection time, so a series stays queryable between slow collections; read staleness from `hcp2otel_collection_age_seconds`. Queries use the canonical Prometheus names emitted by `internal/promexporter` (dots translated to underscores, UCUM units mapped such as `s` to `_seconds` and `1` to `_ratio`, counters suffixed once with `_total`, and histograms suffixed with `_bucket`, `_sum`, and `_count`).
+### Provision from files
 
-## Dashboard views and scoping
+Mount the following directories from the repository or a Linux release archive into Grafana. If you already have data sources, omit the third mount. Otherwise, set the URLs in the [data source configuration](https://github.com/rknightion/hcp2otel/blob/main/deploy/grafana/provisioning/datasources/datasources.yaml) to addresses that Grafana can reach.
 
-Every dashboard provides `datasource`, `logs_datasource`, `organization`, and `scope` (defaulting to `organization`).
+| Source directory | Mount point in Grafana | Purpose |
+| --- | --- | --- |
+| `deploy/grafana/provisioning/dashboards` | `/etc/grafana/provisioning/dashboards` | Registers the file provider for the `hcp2otel` folder. |
+| `deploy/grafana/dashboards` | `/var/lib/grafana/dashboards/hcp2otel` | Supplies `hcp2otel.json`. |
+| `deploy/grafana/provisioning/datasources` | `/etc/grafana/provisioning/datasources` | Creates Prometheus and Loki with UIDs `prometheus` and `loki`. |
 
-1. **Fleet Overview (`hcp2otel-overview`)** - Collector health and staleness first, followed by workspace and resource counts, idle workspaces by age band, a top-10 table of workspaces by run failures (with policy check failures, run count and average plan and apply durations; workspace scope), active and completed run rates, Terraform versions in use (`hcp_terraform_workspace_terraform_version_count`) and workspaces by workflow and VCS provider (`hcp_terraform_workspace_workflow_count`), drift summary, structured event logs, and a link to `/admin`. The degraded collector stat leaves out stable capability-unavailable collectors, which have their own stat.
-2. **Runs and Durations (`hcp2otel-runs`)** - Active runs by phase, terminal outcomes and operations, `queue`/`plan`/`apply`/`total` P50 and P95 histograms (`scope="organization"`), policy and run-task failure separation, plan/apply completion rates, oldest active run age by phase, run creations by source, and `run_transition` log drill-down.
-3. **Drift and Assessments (`hcp2otel-drift`)** - Assessment classification counts (`clean`, `drifted`, `assessment_failed`, `failed_checks`, `stale`, `never_assessed`, `disabled`, `unknown`), assessment last-success age, collector coverage state, and `drift_detected`/`drift_resolved` log drill-down.
-4. **Policy and Governance (`hcp2otel-governance`)** - Policy checks, evaluations, and overrides by enforcement and result, run-task stage outcomes, workspace execution/auto-apply/VCS/retention/varset governance rollups, workspace setting posture, run task posture (enabled, global, enforcement), audit events by resource type and action (opt-in: needs `audit.enabled`, otherwise the panels show No data), and governance log drill-down.
-5. **Agent Capacity and Queues (`hcp2otel-capacity`)** - Agent counts by pool and status (`idle`, `busy`, `exited`, `errored`, `unknown`), offline agents, queued runs, pool saturation ratio (`hcp_terraform_agent_pool_saturation_ratio`), last contact age, and scoped pending/queued run demand.
-6. **Token Expiry and Access (`hcp2otel-expiry`)** - Team authentication token counts by UTC expiry band (`expired`, `0-7d`, `7-30d`, `later`, `none`, `unknown`), revoked tokens, team token endpoint visibility, team memberships, organisation membership status (`active`, `invited`), and grants.
-7. **Exporter Health (`hcp2otel-exporter-health`)** - Per-collector coverage status and age, last success timestamps, upstream request rate by route template and status class (including `429`, `5xx`, and `error`), dropped export records, failed log deliveries, cardinality exclusions, the scheduler failure class per collector (`hcp2otel_collection_failure`), active exporter instances (distinct `service_instance_id` across `hcp2otel_target_info` on the Prometheus path and `target_info` on the OTLP path), and `/admin` / `/status` operational references.
+Start Grafana and open **Dashboards** > **hcp2otel** > **HCP Terraform**. Save permanent changes in the JSON file. [Grafana file provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/) can overwrite edits made in the UI.
 
-Always filter multi-scope metrics by a single `scope` value (`organization`, `project`, or `workspace`) before summing. Organisation-only metrics (`hcp_terraform_run_duration_seconds_*`, `hcp_terraform_agent_*`, `hcp_terraform_token_*`, `hcp_terraform_team_*`, `hcp_terraform_organization_membership_count`, `hcp_terraform_run_task_count`, `hcp_terraform_audit_event_count_total`, `hcp2otel_collection_*`, `hcp2otel_cardinality_excluded`) pin `scope="organization"` so changing `$scope` never blanks those panels. Families that exist only at organisation and project scope (`hcp_terraform_workspace_idle_count`, `hcp_terraform_workspace_setting_count`, `hcp_terraform_run_active_oldest_age_seconds`, `hcp_terraform_workspace_terraform_version_count`, `hcp_terraform_workspace_workflow_count`) are pinned the same way, and the workspace KPI families (`hcp_terraform_workspace_run_failures` and its siblings) pin `scope="workspace"`.
+### Import in the Grafana UI
 
-## Structured log drill-down correlation
+1. Download the raw `hcp2otel.json` file.
+2. In Grafana, open **Dashboards** > **New** > **Import dashboard** and upload the JSON file.
+3. Choose a folder and keep the UID `hcp2otel` so links from **Overview** open the correct tab. Select **Import**.
+4. On the dashboard, choose your Prometheus data source under **Metrics** and your Loki data source under **Logs**. The menus list sources by plugin type, so existing UIDs work without editing the JSON.
 
-The log panels select streams with the `logs_selector` variable, `service_name="hcp2otel"` by default. Change it if your Loki does not index `service_name` (see [resource attributes](operator-guide.md#resource-attributes)).
+For other import methods, see [Import dashboards](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/).
 
-When OTLP logs are ingested into Loki, `hcp2otel` attaches bounded structural attributes (`hcp_organization_id`, `hcp_project_id`, `hcp_workspace_id`, `action`, `outcome`, and `event_id`) without secrets or raw upstream payloads.
+## Choose a tab and filter the data
 
-- **Overview**: filters `{${logs_selector:raw}} | hcp_organization_id =~ "$organization"`.
-- **Runs**: filters `| action = "run_transition"` alongside `hcp_organization_id`.
-- **Drift**: filters `| action =~ "drift_detected|drift_resolved|drift_unknown"` alongside `hcp_organization_id`.
-- **Governance**: correlates policy, run-task, and audit action logs with `hcp_organization_id`.
+Start on **Overview**. Check **Collectors needing attention** and **Oldest collection** before interpreting a change. Follow the links on the overview panels to keep your time range and filters. Expand a collapsed row to see its details.
+
+| Tab | What to check |
+| --- | --- |
+| Overview | Visible workspaces, assessments, run activity, collection freshness and export drops. Stable capability gaps have a separate count. |
+| Health and drift | Unhealthy workspaces, drifted resources, health changes and assessment coverage. Expand the project and workspace group rows to compare counts and percentages. |
+| Modules and versions | Versions in use, adoption of the latest stable release, recent outdated workspaces, Terraform versions and resource counts. |
+| Runs | Queue, plan and apply durations, stuck phases, failed runs, policy and task failures, and run transitions. |
+| Governance | Enforcement, overrides, run tasks and workspace settings. Expand **Audit, stacks and cost** for optional collectors. |
+| Capacity | Queued work, idle and offline agents, saturation and last contact by pool. |
+| Access and expiry | Token expiry and visibility, memberships, project access and grants. Check for denied reads before relying on expiry counts. |
+| Exporter | Collector coverage, age, failure class, dropped records, excluded entities, request errors and [private diagnostics](admin.md). |
+
+- **Organisation** selects one or more organisation IDs. Global exporter counters, such as dropped records, cover the whole process.
+- **Project** narrows the health breakdowns, workspace failure table and project-level module panels. An organisation-wide panel still includes all projects.
+- **Scope** selects the rollup for panels that support multiple scopes. Leave it at `organization` for estate totals. The `workspace` scope includes only workspaces within the metric limit. When writing queries, select a single scope before summing to avoid counting the same work twice.
+- **Module** and **Pool** control their respective panels and repeat the detail rows for each selection. Choose one module to compare versions or one pool to inspect its capacity.
+
+The optional audit, stack and cost panels appear when the query returns data. A failed or denied collector can still appear under **Optional collectors needing attention**. Check **Exporter** for coverage and [the collector matrix](operator-guide.md#supported-reads-and-collector-matrix) for required permissions and settings.
+
+### Investigate workspace health
+
+The dashboard counts `clean` as healthy. Unhealthy includes `drifted`, `assessment_failed` and `failed_checks`. Each workspace has one result. Shares include stale, never assessed, disabled and unknown results in the denominator, so the healthy and unhealthy percentages can add up to less than 100%.
+
+Use **Unhealthy workspaces by name** to compare drifted and undrifted resource counts alongside the result. Missing counts are unknown. The dashboard [joins names by ID](operator-guide.md#join-names-to-metrics) from the latest available workspace and project info series. When a name is missing, the workspace table retains the ID. Project totals include workspaces beyond the metric limit. The table and group breakdowns cover admitted workspaces only.
+
+**Group regex** takes the first capture from each workspace name. The default `([^-]+).*` groups `payments-dev` and `payments-prod` under `payments`. To group by the final suffix instead, enter `.*-([^-]+)`. A missing name or unmatched expression leaves the group empty. Expand **Project, group and result** to see how each project contributes.
+
+**Latest 20 health changes** shows confirmed changes in the selected projects and time range. Open an entry to compare the previous and current results. The [first reading after a gap](operator-guide.md#read-snapshots-and-health-changes) establishes a baseline.
+
+### Check module adoption and resource totals
+
+**Distinct versions in use** counts known versions per module across the selected organisations. Excluded pairs can make this a lower bound. **Workspaces by version** uses the selected projects. A workspace using two versions appears in both series. **Workspaces on the latest stable release** counts each workspace once and requires all its uses of that module to be on the latest stable version. See [module usage by version](operator-guide.md#module-usage-by-version) for Explorer permissions, limits and missing comparisons.
+
+**Workspaces behind the latest** shows up to 250 recent log observations of outdated usage in the selected time range. A workspace can have changed since the observation. Cover at least the snapshot interval plus one collection interval and check the latest record before acting.
+
+Expand **Terraform and resources** to compare [total resources and resources under management (RUM)](operator-guide.md#resource-and-assessment-counts). If Explorer cannot provide RUM, the workspace resource total can still appear.
+
+### Select log streams
+
+The hidden `logs_selector` variable defaults to `service_name="hcp2otel"`. If Loki indexes another [resource attribute](operator-guide.md#resource-attributes), set the variable to a matching label expression without braces. For example, append `&var-logs_selector=job%3D%22hcp2otel%22` to a dashboard URL that already has a query string to select `job="hcp2otel"`.
+
+The log panels match `hcp_organization_id`. Health and module panels also match `hcp_project_id`. Keep names, workspace IDs and module details in structured metadata to avoid creating a separate Loki stream for each combination. If metrics appear but log panels are empty, check OTLP log delivery, the selector and the [dataset switches](operator-guide.md#choose-which-details-to-export).
+
+### Check metric freshness
+
+Use one metric path per backend. Prometheus scrapes and OTLP pushes carry the same observations. The dashboard uses the Prometheus names in the [metric reference](metrics.md). OTLP gauge timestamps reflect export time, so check `hcp2otel_collection_age_seconds` for the age of the underlying data.
 
 ## Alert rules, freshness guards and threshold tuning
 
-[`deploy/alerts/hcp2otel-rules.yaml`](../deploy/alerts/hcp2otel-rules.yaml) provides portable Prometheus recording and alert rules across exporter health, runs, agent capacity, drift, and token expiry.
+[`deploy/alerts/hcp2otel-rules.yaml`](https://github.com/rknightion/hcp2otel/blob/main/deploy/alerts/hcp2otel-rules.yaml) provides portable Prometheus recording and alert rules across exporter health, runs, agent capacity, drift, and token expiry.
 
 - **Organisations configured by name only**: until the first inventory scan reads the organisation, `hcp2otel` does not know its immutable ID and publishes no series for it. The configured name is never used as `hcp_organization_id`. A failing organisation read therefore has no `hcp2otel_collection_*` series to alert on. `Hcp2OtelOrganizationReadFailing` covers it from the label-free global `hcp2otel_request_count_total{route_template="organizations"}` series (more than one non-`2xx` response and no `2xx` in 15m, held for 10m), and `/status` shows the failing job. The `hcp2otel_collection_*` series appear under the immutable ID after the first successful scan. Set `id` on the organisation to publish failure series from the first attempt.
 - **Failed log deliveries**: `Hcp2OtelExportFailing` warns when the receiver has refused or not answered log batches for 15m. `reason="rejected"` does not clear by itself: read the receiver's message in the exporter log, then change the receiver or the configuration. `unavailable` and `timeout` can clear without a change. The records are kept for retry while the outbox has room.
@@ -53,21 +95,21 @@ When OTLP logs are ingested into Loki, `hcp2otel` attaches bounded structural at
 
 ## Local synthetic verification
 
-All checks run offline against synthetic fixture data and local listeners without live HCP calls or remote Grafana Cloud stacks:
+Run these checks from the repository root. They use synthetic data and local listeners.
 
 ```bash
 # Validate PromQL syntax, rule semantics, freshness guards, and unit test scenarios
 promtool check rules deploy/alerts/hcp2otel-rules.yaml
 promtool test rules deploy/alerts/hcp2otel-rules-test.yaml
 
-# Run Go observability contract tests (dashboards, alerts, dual-mode OTLP/Prometheus parity)
+# Run Go observability contract tests (dashboard, alerts, dual-mode OTLP/Prometheus parity)
 CGO_ENABLED=1 go test -race -count=1 -v ./deploy -run TestObservability
 
 # Run full repository gate
 just check </dev/null
 ```
 
-To smoke-test Grafana provisioning locally with Docker:
+Use this disposable Docker container to check provisioning on the loopback interface. It grants anonymous admin access, so keep it local and use synthetic data only.
 
 ```bash
 docker run --rm -p 127.0.0.1:3000:3000 \
@@ -78,3 +120,7 @@ docker run --rm -p 127.0.0.1:3000:3000 \
   -v "$(pwd)/deploy/grafana/dashboards:/var/lib/grafana/dashboards/hcp2otel:ro" \
   grafana/grafana:13.0.14
 ```
+
+Open `http://127.0.0.1:3000/d/hcp2otel/hcp-terraform` and check that all eight tabs appear. This command starts Grafana alone. Panel queries need reachable data sources with exporter data.
+
+If Grafana logs `failed to update managedFields`, check whether the dashboard opens and the panels load. [Grafana issue #128991 (provisioning diagnostics)](https://github.com/grafana/grafana/issues/128991) tracks this message. If the dashboard is absent, check the provider path, mounts and Grafana provisioning logs.

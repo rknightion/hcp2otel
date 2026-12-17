@@ -6,7 +6,7 @@
 
 Release versions are managed from a single source of truth:
 
-- [.release-please-manifest.json](../.release-please-manifest.json) tracks the current release version (`0.1.0`).
+- [.release-please-manifest.json](../.release-please-manifest.json) tracks the current release version.
 - [release-please-config.json](../release-please-config.json) uses Conventional Commits (`release-type: go`) to update the manifest, `CHANGELOG.md`, and both `$.version` and `$.appVersion` in [charts/hcp2otel/Chart.yaml](../charts/hcp2otel/Chart.yaml).
 
 ## Explicit release approval workflow
@@ -26,7 +26,7 @@ gh workflow run release.yml -f release_tag="vX.Y.Z" -f confirm=release
 
 For release tag `v<version>` (for example `v0.1.0`), the release pipeline produces:
 
-- **Static Linux binaries and archives**: `hcp2otel_<version>_linux_amd64.tar.gz` and `hcp2otel_<version>_linux_arm64.tar.gz` built with GoReleaser (`CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, stripped symbols, embedded `version`, `commit`, and `date`). Each archive includes `hcp2otel`, `LICENSE`, `README.md`, and `docs/*`.
+- **Static Linux binaries and archives**: `hcp2otel_<version>_linux_amd64.tar.gz` and `hcp2otel_<version>_linux_arm64.tar.gz` built with GoReleaser (`CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, stripped symbols, embedded `version`, `commit`, and `date`). Each archive includes `hcp2otel`, `LICENSE`, `README.md`, the documentation, the [Grafana dashboard and provisioning files](observability.md#install-the-dashboard) and the Prometheus alert rules.
 - **Checksums and signatures**: `hcp2otel_<version>_SHA256SUMS` and keyless Cosign Sigstore bundles (`*.sigstore.json`) signed via GitHub Actions OIDC.
 - **Software Bills of Materials (SBOMs)**: SPDX (`*.spdx.json`) and CycloneDX (`*.cdx.json`) documents generated with Syft for both binary archives and the container image, attached to the GitHub Release.
 - **SLSA build provenance**: `hcp2otel_<version>_SHA256SUMS.intoto.jsonl` attached to the GitHub Release and GitHub artifact attestations for the binary checksums and multi-arch container image.
