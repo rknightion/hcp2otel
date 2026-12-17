@@ -37,12 +37,13 @@ func parseTerraformVersion(raw string) (minor, kind string) {
 	return minor, kind
 }
 
-// vcsProvider maps an upstream VCS service provider onto the bounded set.
-func vcsProvider(hasRepo bool, raw string) string {
-	if !hasRepo {
+// VCSProviderKind maps the workspace's upstream provider to a bounded value
+// shared by metrics and snapshot logs.
+func (w WorkspaceRecord) VCSProviderKind() string {
+	if !w.HasVCSRepo {
 		return "none"
 	}
-	p := strings.ToLower(strings.TrimSpace(raw))
+	p := strings.ToLower(strings.TrimSpace(w.VCSProvider))
 	if p != "none" && p != "other" && slices.Contains(telemetry.VCSProviders, p) {
 		return p
 	}

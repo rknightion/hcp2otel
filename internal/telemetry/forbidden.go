@@ -2,11 +2,47 @@ package telemetry
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const maxAttributeValueLen = 128
+
+// Reject the entire name if it would disclose a URL, address or credential.
+// Check before truncating so the byte limit cannot turn a secret into a prefix.
+var unsafeName = regexp.MustCompile(`(?i)@|//|www\.|(?:\d{1,3}\.){3}\d{1,3}|::|(?:[\da-f]{1,4}:){7}[\da-f]{1,4}|` +
+	`(?:bearer|basic|token)\s+\S{6,}|(?:authorization|password|secret|token|api[_-]?key)\s*[:=]|` +
+	`(?:atlasv1|tfev1)\.|(?:gh[pousr]|glpat|github_pat|xox[abposr]|whsec|tfe|tok)[_-][\w.-]{8,}|` +
+	`(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[\w-]{8,}\.eyJ`)
+
+// SafeName returns a workspace or project display name for info metrics and
+// log attributes. Empty means omit the name. Never use this lossy value as a
+// join key.
+func SafeName(raw string) string {
+	if !utf8.ValidString(raw) {
+		return ""
+	}
+	name := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, raw)
+	if unsafeName.MatchString(name) || (name != raw && unsafeName.MatchString(raw)) {
+		return ""
+	}
+	name = strings.TrimSpace(name)
+	if len(name) <= maxAttributeValueLen {
+		return name
+	}
+	end := maxAttributeValueLen
+	for !utf8.RuneStart(name[end]) {
+		end--
+	}
+	return strings.TrimSpace(name[:end])
+}
 
 // forbiddenNormalizedKeys lists normalized attribute keys (lowercase, dots and
 // hyphens mapped to underscores) that must never appear on metrics.

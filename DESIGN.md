@@ -8,9 +8,7 @@ An operator needs to find the workspaces that drifted, the runs that waited long
 
 Build a single Go binary. Start with HCP Terraform (formerly Terraform Cloud). Run one active writer for a set of organisations sharing a telemetry destination. Give each organisation its own credentials, polling progress and coverage. Use separate instances across trust boundaries.
 
-Push metrics and structured events over OTLP by default. Support Prometheus pull alone or alongside OTLP. Both readers see the same observations. Enable workspace detail by default with a configurable limit.
-
-Outcome: not built yet
+Push metrics and structured events over OTLP by default. Support Prometheus pull alone or alongside OTLP. Both readers see the same observations. Bound the number of workspace and module series independently. Let operators select [metrics and logs per dataset](docs/operator-guide.md#choose-which-details-to-export) for each organisation.
 
 ## Context and alternatives
 
@@ -27,7 +25,7 @@ Keep startup in `cmd/hcp2otel`, composition in `internal/app` and strict setting
 3. Commit event IDs and cumulative deltas together in a local transactional store. Retain recent IDs through the overlap and replay window. Store only allowlisted pending event records. Acknowledge OTLP delivery before retiring pending records. Bound the outbox by bytes and pause the affected stream when full. Report partial rejection and park the affected batch for inspection. A crash after delivery can duplicate logs. Include stable event IDs for downstream deduplication.
 4. Readers consume immutable snapshots and cumulative counters. Scrapes do no upstream work. Use independent export timeouts and bounded queues. Stop admission on shutdown, cancel pending reads, flush with a deadline and close the store. Fail startup on corrupt state or another writer. Require explicit recovery from backup or a documented reset.
 
-## Proposed configuration
+## Configuration
 
 Illustrative YAML. Resolve secrets once at startup from an environment variable or a mounted file, never both. Reject unknown keys, duplicate aliases or organisation IDs, invalid durations and conflicting listeners. Restart to rotate credentials. Support `--config`, `--check-config` and `--version`. Config checking must work offline.
 
@@ -37,6 +35,12 @@ terraform:
     - name: example
       principal: shared-reader
       token_file: /run/secrets/terraform
+      signals:
+        names: {metrics: true, logs: true}
+        workspace_detail: {metrics: true, logs: true}
+        assessment_detail: {metrics: true, logs: true}
+        module_usage: {metrics: true, logs: true, limit: 500}
+        snapshot_interval: 1h
     - name: sandbox
       principal: shared-reader
       token_env: SANDBOX_TOKEN
@@ -62,13 +66,14 @@ Default to the hosted Terraform API. Use standard OTLP environment options for h
 
 ## Collection plan
 
-Intervals and limits here are design defaults to measure, not upstream guarantees. Enable inventory, runs, assessments where available and agent counts initially. Make additional reads opt-in per organisation. Expose denied, unavailable, partial, stale and healthy separately. Only claim coverage of visible entities.
+Intervals and limits here are design defaults. Enable inventory, runs, assessments where available, agent counts and module usage initially. Make additional reads opt-in per organisation. Expose denied, unavailable, partial, stale and healthy separately. Only claim coverage of visible entities.
 
 | Stream | Target interval | Work |
 | --- | --- | --- |
-| Organisations, projects and workspaces | 5m | Join by immutable ID. Prefer Explorer for bulk fields, fill gaps from workspace metadata. Track current version, execution mode, locks, resources and latest run. |
+| Organisations, projects and workspaces | 5m | Join by immutable ID. Get total resources from the workspace list. Only Explorer supplies billable resources under management (RUM). Keep missing values unknown. |
 | Runs | 1m | List newest organisation pages, keep active IDs and revisit them directly. Use scoped workspace reconciliation if the organisation list is inaccessible. |
-| Assessments | 15m | Fetch changed results. Distinguish drift, failed checks, clean, stale and never assessed. |
+| Assessments | 15m | Count one result per visible workspace. Distinguish an unsuccessful assessment from failed checks. Sum reported drifted and undrifted resource counts separately. |
+| Module usage | 30m | Join Explorer workspace references to inventory and compare exact versions with stable private releases. Keep this read independent of the optional registry summaries. |
 | Pools and agents | 2m | Join last contact and status to queued work. Show unknown limits separately. |
 | Plan, apply, configuration, policy, tasks and cost | On change | Follow approved relations once per change. Separate advisory, mandatory and overridden outcomes. Export amounts only when enabled and currency is known. |
 | Audit and native metrics | 1m | Use dedicated clients and the [source contracts](docs/events.md). Prefer API values for overlapping signals. Preserve source age. |
@@ -88,7 +93,8 @@ Use `service.name=hcp2otel`, build version in `service.version` and a unique `se
 | OTLP name | Type and unit | Extra dimensions |
 | --- | --- | --- |
 | hcp.terraform.workspace.count | gauge, {workspace} | execution mode, lock state |
-| hcp.terraform.resource.count | gauge, {resource} | scope |
+| hcp.terraform.workspace.info, hcp.terraform.project.info | gauge, value 1 | workspace_name or project_name at the corresponding scope |
+| hcp.terraform.resource.count, hcp.terraform.resource.all.count | gauge, {resource} | RUM and total resources respectively |
 | hcp.terraform.workspace.run_failures, policy_check_failures, plan.duration.average, apply.duration.average, kpi.runs | gauge, {run}, {check} or s | none, workspace scope only |
 | hcp.terraform.workspace.idle.count | gauge, {workspace} | idle band |
 | hcp.terraform.workspace.setting.count | gauge, {workspace} | setting, enabled |
@@ -98,6 +104,10 @@ Use `service.name=hcp2otel`, build version in `service.version` and a unique `se
 | hcp.terraform.run.completed | counter, {run} | outcome, operation |
 | hcp.terraform.run.duration | histogram, s | phase, outcome |
 | hcp.terraform.assessment.count | gauge, {workspace} | result |
+| hcp.terraform.assessment.resource.count | gauge, {resource} | drift_state |
+| hcp.terraform.module.adoption.count | gauge, {workspace} | module, adoption (latest only when all uses match) |
+| hcp.terraform.module.workspace.count | gauge, {workspace} | module, module_version, source_type, version_status |
+| hcp.terraform.module.latest_version.info | gauge, value 1 | module, module_version |
 | hcp.terraform.agent.count | gauge, {agent} | pool, status |
 | hcp.terraform.policy.count | gauge, {check} | enforcement, result |
 | hcp.terraform.token.count | gauge, {token} | expired, 0-7d, 7-30d, later, none, unknown |
@@ -107,11 +117,17 @@ Use `service.name=hcp2otel`, build version in `service.version` and a unique `se
 | hcp2otel.export.dropped | counter, {record} | signal, reason |
 | hcp2otel.export.failed | counter, {batch} | signal, reason |
 
-Use organisation ID on every scoped point. Separate organisation, project and workspace rollups with a mandatory scope label. Filter to one scope before summing. Use project and workspace IDs where applicable. Admit the first 1,000 visible workspace IDs per organisation in stable hash order, configurable down to zero. Keep complete rollups and report excluded counts. Keep histograms at organisation scope by default. Limit dimension values to known enums plus unknown. Track total series including histogram buckets and reject unbounded families in catalogue tests.
+Use organisation ID on every scoped point. Separate organisation, project and workspace rollups with a mandatory scope label. Filter to one scope before summing. Use project and workspace IDs where applicable. Admit the first 1,000 visible workspace IDs per organisation in stable hash order, configurable down to zero. Keep complete rollups and report excluded counts. Keep histograms at organisation scope by default. Track total series including histogram buckets and reject unbounded families in catalogue tests.
+
+Keep IDs as join keys. By default, put sanitised workspace and project names on dedicated info gauges and matching log records. A rename replaces only the info series. Allow registry coordinates and exact module versions on module signals only. Keep the most used module and version pairs per organisation, roll excess usage into `other` and never publish raw sources. Other categorical dimensions use bounded enums with an unknown value.
 
 Translate dots to underscores and add conventional unit and counter suffixes once, for example `hcp_terraform_run_duration_seconds_bucket` and `hcp_terraform_run_completed_total`. Test collisions. Publish the mapping. Do not ingest both copies into the same backend without filtering.
 
-Log run transitions, drift changes, policy decisions and audit actions with source time, observed time, scoped IDs and outcome. Permit actor IDs only by explicit opt-in. Keep run IDs, actor IDs, free text, URLs and arbitrary tags off metrics. Exclude credentials, raw payloads, emails, IPs, state contents, variable values, outputs, plans and console logs from telemetry and diagnostics.
+Log run transitions, drift changes, assessment health changes, policy decisions and audit actions with source time, observed time, scoped IDs and outcome. Use the first known health result as a baseline after restart. A read problem does not establish a health change.
+
+Workspace snapshots and module usage describe current state. Emit changed records on successful scans and refresh unchanged records periodically. Metric admission limits never cut these logs. A newer snapshot can replace an undelivered one so current state cannot fill the durable run and audit outbox. Keep names and IDs in log attributes, outside the Loki index.
+
+Permit actor IDs only by explicit opt-in. Keep run IDs, actor IDs, free text, URLs and arbitrary tags off metrics. Exclude credentials, raw payloads, emails, IPs, state contents, variable values, outputs, plans and console logs from telemetry and diagnostics.
 
 ## Operations and proof
 

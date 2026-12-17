@@ -521,11 +521,19 @@ admin:
 		{telemetry.MetricWorkspaceCount, "hcp_terraform_workspace_count", "org-example-01", 5},
 		{telemetry.MetricWorkspaceCount, "hcp_terraform_workspace_count", "org-sandbox-02", 1},
 		{telemetry.MetricResourceCount, "hcp_terraform_resource_count", "org-example-01", 186},
-		{telemetry.MetricResourceCount, "hcp_terraform_resource_count", "org-sandbox-02", 3},
+		{telemetry.MetricResourceAllCount, "hcp_terraform_resource_all_count", "org-sandbox-02", 3},
 		{telemetry.MetricRunActive, "hcp_terraform_run_active", "org-example-01", 1},
 		{telemetry.MetricRunCompleted, "hcp_terraform_run_completed_total", "org-example-01", 4},
 		{telemetry.MetricRunCompleted, "hcp_terraform_run_completed_total", "org-sandbox-02", 1},
 	}
+	// The sandbox has a total but no Explorer RUM value.
+	if _, ok := e2eSumOTLPOrg(otlpLatest, telemetry.MetricResourceCount, "org-sandbox-02"); ok {
+		t.Error("OTLP reported sandbox RUM without Explorer")
+	}
+	if _, ok := e2eSumPromOrg(promFams, "hcp_terraform_resource_count", "org-sandbox-02"); ok {
+		t.Error("Prometheus reported sandbox RUM without Explorer")
+	}
+
 	for _, tc := range expected {
 		oVal, oOK := e2eSumOTLPOrg(otlpLatest, tc.otlp, tc.org)
 		pVal, pOK := e2eSumPromOrg(promFams, tc.prom, tc.org)
@@ -661,6 +669,14 @@ admin:
 		t.Fatalf("scrape binary2 prom: %v", err)
 	}
 	otlpLatest2 := otlpRecv.latestMetrics()
+
+	// The sandbox has a total but no Explorer RUM value.
+	if _, ok := e2eSumOTLPOrg(otlpLatest2, telemetry.MetricResourceCount, "org-sandbox-02"); ok {
+		t.Error("OTLP reported sandbox RUM without Explorer")
+	}
+	if _, ok := e2eSumPromOrg(promFams2, "hcp_terraform_resource_count", "org-sandbox-02"); ok {
+		t.Error("Prometheus reported sandbox RUM without Explorer")
+	}
 
 	for _, tc := range expected {
 		oVal, oOK := e2eSumOTLPOrg(otlpLatest2, tc.otlp, tc.org)

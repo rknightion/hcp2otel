@@ -85,6 +85,7 @@ type Service struct {
 	budget        *scheduler.Budget
 	scheduler     *scheduler.Scheduler
 	otlpPipeline  *otlp.Pipeline
+	details       *detailLogs
 	promServer    *promexporter.Server
 
 	adminListener net.Listener
@@ -349,8 +350,10 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 	}
 
 	var assessLogSink otlp.LogSink
+	var details *detailLogs
 	if otlpPipeline != nil && otlpPipeline.LogsEnabled() {
-		assessLogSink = otlpPipeline
+		details = newDetailLogs(otlpPipeline, invCollector, normCfg.Terraform.Organizations)
+		assessLogSink = details
 	}
 	assessCollector, err := assessments.NewCollector(assessments.Config{
 		Writer:         snapStore,
@@ -363,6 +366,10 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("app: create assessments collector: %w", err)
+	}
+
+	if details != nil {
+		details.health = assessCollector
 	}
 
 	agentsCollector, err := agents.NewCollector(agents.Config{
@@ -383,6 +390,9 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 
 	policyOrgs := make(map[string]bool)
 	rundetailOrgs := make(map[string]bool)
+	moduleEnabled := func(org config.OrganizationConfig) bool {
+		return org.Signals.ModuleUsage.MetricsEnabled() || (features.OTLPLogsEnabled && org.Signals.ModuleUsage.LogsEnabled())
+	}
 	anyRegistry := so.optionalCollectors.Registry
 	anyState := so.optionalCollectors.State
 	anySubscriptions := so.optionalCollectors.Subscriptions
@@ -395,7 +405,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		if org.Collectors.RunDetails {
 			rundetailOrgs[orgKey] = true
 		}
-		if org.Collectors.Registry {
+		if org.Collectors.Registry || moduleEnabled(org) {
 			anyRegistry = true
 		}
 		if org.Collectors.State {
@@ -462,12 +472,17 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 
 	var registryCollector *registry.Collector
 	if anyRegistry {
+		var onModules func(config.OrganizationConfig, time.Time, []otlp.LogEvent)
+		if details != nil {
+			onModules = details.moduleSnapshot
+		}
 		registryCollector, err = registry.NewCollector(registry.Config{
-			Writer:    snapStore,
-			Inventory: invCollector,
-			Catalogue: cat,
-			Interval:  resolveOptionalInterval(so.optionalCollectors.RegistryInterval, normCfg.Scheduler.RegistryInterval.Std()),
-			Clock:     so.clock.Now,
+			OnModuleSnapshot: onModules,
+			Writer:           snapStore,
+			Inventory:        invCollector,
+			Catalogue:        cat,
+			Interval:         resolveOptionalInterval(so.optionalCollectors.RegistryInterval, normCfg.Scheduler.RegistryInterval.Std()),
+			Clock:            so.clock.Now,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("app: create registry collector: %w", err)
@@ -528,7 +543,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		}
 
 		if org.Collectors.InventoryEnabled() {
-			if err := register(invCollector.Job(org, oc.API)); err != nil {
+			if err := register(details.observe(invCollector.Job(org, oc.API), org)); err != nil {
 				return nil, fmt.Errorf("app: register inventory job for %q: %w", orgKey, err)
 			}
 		}
@@ -538,7 +553,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			}
 		}
 		if org.Collectors.AssessmentsEnabled() {
-			if err := register(assessCollector.Job(org, oc.API)); err != nil {
+			if err := register(details.observe(assessCollector.Job(org, oc.API), org)); err != nil {
 				return nil, fmt.Errorf("app: register assessments job for %q: %w", orgKey, err)
 			}
 		}
@@ -609,7 +624,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		}
 		if promexporter.AuditInputEnabled(normCfg, org) {
 			if org.ID != "" {
-				acfg := audit.FromOrganizationConfig(org, org.ID, oc.Audit, checkpoints, otlpPipeline, snapStore)
+				acfg := audit.FromOrganizationConfig(org, org.ID, oc.Audit, checkpoints, details, snapStore)
 				acfg.Clock = so.clock.Now
 				ac, acErr := audit.NewCollector(acfg)
 				if acErr != nil {
@@ -622,7 +637,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			} else {
 				// Defer constructing audit.Collector until the immutable organization
 				// ID is resolved from inventory or /api/v2/organizations/{name}.
-				lazy := newLazyAuditRunner(org, jobKey, oc.API, oc.Audit, invCollector, checkpoints, otlpPipeline, snapStore, so.clock.Now)
+				lazy := newLazyAuditRunner(org, jobKey, oc.API, oc.Audit, invCollector, checkpoints, details, snapStore, so.clock.Now)
 				auditDeliverers = append(auditDeliverers, lazy)
 				if err := register(lazy.Job()); err != nil {
 					return nil, fmt.Errorf("app: register lazy audit job for %q: %w", orgKey, err)
@@ -663,6 +678,11 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			}
 			if err := register(stacksCollector.Job(org, oc.API)); err != nil {
 				return nil, fmt.Errorf("app: register stacks job for %q: %w", orgKey, err)
+			}
+		}
+		if moduleEnabled(org) {
+			if err := register(registryCollector.ModuleJob(org, oc.API)); err != nil {
+				return nil, fmt.Errorf("app: register module usage job for %q: %w", orgKey, err)
 			}
 		}
 		if (org.Collectors.Registry || so.optionalCollectors.Registry) && registryCollector != nil {
@@ -748,6 +768,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		budget:              budget,
 		scheduler:           sched,
 		otlpPipeline:        otlpPipeline,
+		details:             details,
 		promServer:          promServer,
 		adminListener:       adminLn,
 		orgClients:          orgClients,

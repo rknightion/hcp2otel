@@ -26,16 +26,17 @@ import (
 type OTLPReceiver struct {
 	server *httptest.Server
 
-	mu             sync.Mutex
-	metricRequests []*collectormetricspb.ExportMetricsServiceRequest
-	logRequests    []*collectorlogspb.ExportLogsServiceRequest
-	traceRequests  []*collectortracepb.ExportTraceServiceRequest
-	metricsRaw     [][]byte
-	logsRaw        [][]byte
-	tracesRaw      [][]byte
-	logsStatus     int
-	metricsStatus  int
-	logsRejected   int64
+	mu              sync.Mutex
+	metricRequests  []*collectormetricspb.ExportMetricsServiceRequest
+	logRequests     []*collectorlogspb.ExportLogsServiceRequest
+	traceRequests   []*collectortracepb.ExportTraceServiceRequest
+	metricsRaw      [][]byte
+	logsRaw         [][]byte
+	tracesRaw       [][]byte
+	logsStatus      int
+	metricsStatus   int
+	logsRejected    int64
+	failedSnapshots int
 }
 
 // NewOTLPReceiver starts an httptest.Server listening on loopback.
@@ -88,6 +89,7 @@ func (r *OTLPReceiver) Reset() {
 	r.logsRaw = nil
 	r.tracesRaw = nil
 	r.logsRejected = 0
+	r.failedSnapshots = 0
 }
 
 func (r *OTLPReceiver) handleMetrics(w http.ResponseWriter, req *http.Request) {
@@ -135,6 +137,16 @@ func (r *OTLPReceiver) handleLogs(w http.ResponseWriter, req *http.Request) {
 	if failCode == 0 {
 		r.logRequests = append(r.logRequests, &pb)
 		r.logsRaw = append(r.logsRaw, body)
+	} else {
+		for _, rl := range pb.ResourceLogs {
+			for _, sl := range rl.ScopeLogs {
+				for _, lr := range sl.LogRecords {
+					if lr.GetEventName() == "hcp.terraform.workspace.snapshot" {
+						r.failedSnapshots++
+					}
+				}
+			}
+		}
 	}
 	r.mu.Unlock()
 
@@ -237,17 +249,24 @@ func (r *OTLPReceiver) HasMetric(metricName string) bool {
 
 // AllLogs returns all accepted OTLP LogRecords in delivery order.
 func (r *OTLPReceiver) AllLogs() []*logpb.LogRecord {
+	logs, _ := r.logsSince(0)
+	return logs
+}
+
+// logsSince returns records from newly accepted requests and the next request
+// index. A cursor is valid until Reset clears the captured requests.
+func (r *OTLPReceiver) logsSince(index int) ([]*logpb.LogRecord, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []*logpb.LogRecord
-	for _, req := range r.logRequests {
+	for _, req := range r.logRequests[index:] {
 		for _, rl := range req.ResourceLogs {
 			for _, sl := range rl.ScopeLogs {
 				out = append(out, sl.LogRecords...)
 			}
 		}
 	}
-	return out
+	return out, len(r.logRequests)
 }
 
 // AllSpans returns all accepted OTLP trace spans in delivery order.

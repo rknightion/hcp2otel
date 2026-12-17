@@ -545,7 +545,18 @@
           "editorMode": "code",
           "expr": "sum(hcp_terraform_resource_count{scope=\"$scope\",hcp_organization_id=~\"$organization\"})",
           "refId": "A",
-          "legendFormat": "resources",
+          "legendFormat": "RUM",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(hcp_terraform_resource_all_count{scope=\"$scope\",hcp_organization_id=~\"$organization\"})",
+          "refId": "B",
+          "legendFormat": "All resources",
           "range": true
         }
       ],

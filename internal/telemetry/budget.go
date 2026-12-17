@@ -9,6 +9,7 @@ type BudgetProfile struct {
 	ProjectsPerOrg   int
 	WorkspaceLimit   int
 	AgentPoolsPerOrg int
+	ModulePairLimit  int
 	IncludeOptIn     bool
 }
 
@@ -20,13 +21,14 @@ func DefaultBudgetProfile() BudgetProfile {
 		ProjectsPerOrg:   10,
 		WorkspaceLimit:   DefaultWorkspaceLimit,
 		AgentPoolsPerOrg: 5,
+		ModulePairLimit:  500,
 		IncludeOptIn:     false,
 	}
 }
 
 // Validate checks that all counts in p are non-negative.
 func (p BudgetProfile) Validate() error {
-	if p.Organizations < 0 || p.ProjectsPerOrg < 0 || p.WorkspaceLimit < 0 || p.AgentPoolsPerOrg < 0 {
+	if p.Organizations < 0 || p.ProjectsPerOrg < 0 || p.WorkspaceLimit < 0 || p.AgentPoolsPerOrg < 0 || p.ModulePairLimit < 0 {
 		return fmt.Errorf("%w: budget profile counts must be >= 0", ErrInvalidLimit)
 	}
 	return nil
@@ -107,6 +109,7 @@ func (c *Catalogue) EstimateSeries(profile BudgetProfile) (SeriesBudgetReport, e
 
 func dimensionCardinality(inst Instrument, profile BudgetProfile) (int, error) {
 	combos := 1
+	countedModulePairs := false
 	for _, d := range inst.Dimensions {
 		var values int
 		switch d.Kind {
@@ -116,6 +119,10 @@ func dimensionCardinality(inst Instrument, profile BudgetProfile) (int, error) {
 			}
 			values = len(d.AllowedValues)
 		case DimensionBoundedEntity:
+			// Scope already accounts for each ID, which has one current name.
+			if isInfoName(inst.Name, d.Key) {
+				continue
+			}
 			switch d.CardinalityClass {
 			case CardinalityOrg:
 				values = profile.Organizations
@@ -125,6 +132,13 @@ func dimensionCardinality(inst Instrument, profile BudgetProfile) (int, error) {
 				values = profile.WorkspaceLimit
 			case CardinalityAgentPool:
 				values = profile.AgentPoolsPerOrg
+			case CardinalityModulePair:
+				// Module and version share one limit and one overflow bucket.
+				if countedModulePairs {
+					continue
+				}
+				countedModulePairs = true
+				values = profile.ModulePairLimit + 1
 			default:
 				return 0, fmt.Errorf("%w: %s.%s", ErrUnboundedDimension, inst.Name, d.Key)
 			}

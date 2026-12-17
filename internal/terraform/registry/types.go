@@ -3,6 +3,8 @@ package registry
 import (
 	"time"
 
+	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/otlp"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
@@ -17,6 +19,10 @@ type Config struct {
 	Catalogue *telemetry.Catalogue
 	// Inventory supplies workspace Terraform versions without making upstream HTTP calls.
 	Inventory inventory.Provider
+	// OnModuleSnapshot receives the complete set of joined module usage records
+	// after publication, including an empty set when a scan finds no usage.
+	// The receiver assigns snapshot event IDs and handles refresh and delivery.
+	OnModuleSnapshot func(org config.OrganizationConfig, at time.Time, records []otlp.LogEvent)
 	// InventoryMaxAge bounds how old an inventory snapshot may be before its
 	// Terraform versions are treated as stale and omitted (defaults to 15m).
 	InventoryMaxAge time.Duration

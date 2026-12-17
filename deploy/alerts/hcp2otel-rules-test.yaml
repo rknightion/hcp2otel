@@ -242,6 +242,48 @@ tests:
               summary: "Infrastructure drift detected in org-synth-01"
               description: "Organization org-synth-01 has 3 drifted workspaces."
 
+  # A rise from no failed assessments on a readable baseline must persist.
+  # Unchanged failures and rises after lost freshness must stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-rise",collector="assessments",coverage="healthy"}'
+        values: '1+0x62'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-rise",collector="assessments"}'
+        values: '300+0x62'
+      - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-rise",result="clean"}'
+        values: '5+0x29 3+0x32'
+      - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-rise",result="assessment_failed"}'
+        values: '_x30 2+0x32'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-flat",collector="assessments",coverage="healthy"}'
+        values: '1+0x62'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-flat",collector="assessments"}'
+        values: '300+0x62'
+      - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-flat",result="assessment_failed"}'
+        values: '4+0x62'
+      - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale",collector="assessments",coverage="healthy"}'
+        values: '1+0x62'
+      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale",collector="assessments"}'
+        values: '300+0x29 3600+0x32'
+      - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-stale",result="assessment_failed"}'
+        values: '1+0x29 4+0x32'
+    alert_rule_test:
+      - eval_time: 44m
+        alertname: Hcp2OtelAssessmentFailuresRising
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: Hcp2OtelAssessmentFailuresRising
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: assessments
+              hcp_organization_id: org-rise
+            exp_annotations:
+              summary: "More health assessments are failing in org-rise"
+              description: "Assessments failed in 2 workspaces. The count has exceeded its value 30m earlier for 15m."
+      - eval_time: 61m
+        alertname: Hcp2OtelAssessmentFailuresRising
+        exp_alerts: []
+
   # 6. Token expiry alerts with freshness guards and non-expiring band immunity.
   - interval: 1m
     input_series:

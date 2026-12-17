@@ -67,6 +67,94 @@
     }
   },
   {
+    "name": "hcp.terraform.workspace.info",
+    "kind": "gauge",
+    "unit": "{workspace}",
+    "allowed_scopes": [
+      "workspace"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "medium",
+    "availability": "Visible workspaces with a safe name when signals.names.metrics is enabled.",
+    "dimensions": [
+      {
+        "key": "workspace_name",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "workspace"
+      }
+    ],
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        },
+        {
+          "Key": "workspace_name",
+          "Value": "café-dev"
+        }
+      ],
+      "value": 1
+    }
+  },
+  {
+    "name": "hcp.terraform.project.info",
+    "kind": "gauge",
+    "unit": "{project}",
+    "allowed_scopes": [
+      "project"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "medium",
+    "availability": "Visible projects with a safe name when signals.names.metrics is enabled.",
+    "dimensions": [
+      {
+        "key": "project_name",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "project"
+      }
+    ],
+    "sample": {
+      "scope": "project",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "project_name",
+          "Value": "Example Project"
+        },
+        {
+          "Key": "scope",
+          "Value": "project"
+        }
+      ],
+      "value": 1
+    }
+  },
+  {
     "name": "hcp.terraform.resource.count",
     "kind": "gauge",
     "unit": "{resource}",
@@ -78,7 +166,43 @@
     "collector": "inventory",
     "default": "default",
     "sensitivity": "low",
-    "availability": "All HCP Terraform editions (null Explorer resource counts omitted as unknown).",
+    "availability": "Requires Explorer access. Missing and null RUM counts are omitted.",
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.resource.all.count",
+    "kind": "gauge",
+    "unit": "{resource}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "inventory",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "Workspace read permission with signals.workspace_detail.metrics enabled. No Explorer access required.",
     "sample": {
       "scope": "workspace",
       "attributes": [
@@ -936,6 +1060,7 @@
         "allowed_values": [
           "clean",
           "drifted",
+          "assessment_failed",
           "failed_checks",
           "stale",
           "never_assessed",
@@ -962,6 +1087,58 @@
         {
           "Key": "result",
           "Value": "clean"
+        },
+        {
+          "Key": "scope",
+          "Value": "workspace"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.assessment.resource.count",
+    "kind": "gauge",
+    "unit": "{resource}",
+    "allowed_scopes": [
+      "organization",
+      "project",
+      "workspace"
+    ],
+    "collector": "assessments",
+    "default": "default",
+    "sensitivity": "low",
+    "availability": "Readable health assessment results with signals.assessment_detail.metrics enabled.",
+    "dimensions": [
+      {
+        "key": "drift_state",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "drifted",
+          "undrifted",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "workspace",
+      "attributes": [
+        {
+          "Key": "drift_state",
+          "Value": "drifted"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "hcp.workspace.id",
+          "Value": "ws-synth001"
         },
         {
           "Key": "scope",
@@ -1232,6 +1409,7 @@
           "state",
           "stacks",
           "registry",
+          "module_usage",
           "governance",
           "rundetail",
           "run_details",
@@ -1290,6 +1468,7 @@
           "state",
           "stacks",
           "registry",
+          "module_usage",
           "governance",
           "rundetail",
           "run_details",
@@ -1348,6 +1527,7 @@
           "state",
           "stacks",
           "registry",
+          "module_usage",
           "governance",
           "rundetail",
           "run_details",
@@ -1423,6 +1603,7 @@
           "state",
           "stacks",
           "registry",
+          "module_usage",
           "governance",
           "rundetail",
           "run_details",
@@ -1707,6 +1888,7 @@
           "workspace",
           "project",
           "agent_pool",
+          "module_version",
           "unknown"
         ]
       }
@@ -1725,6 +1907,195 @@
         {
           "Key": "scope",
           "Value": "organization"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.module.workspace.count",
+    "kind": "gauge",
+    "unit": "{workspace}",
+    "allowed_scopes": [
+      "organization",
+      "project"
+    ],
+    "collector": "module_usage",
+    "default": "default",
+    "sensitivity": "medium",
+    "availability": "Explorer modules access. Project counts require a matching workspace in inventory.",
+    "dimensions": [
+      {
+        "key": "module",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "module_version"
+      },
+      {
+        "key": "module_version",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "module_version"
+      },
+      {
+        "key": "source_type",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "private",
+          "public",
+          "unknown",
+          "non_registry"
+        ]
+      },
+      {
+        "key": "version_status",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "current",
+          "outdated",
+          "prerelease",
+          "unavailable",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "project",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "module",
+          "Value": "example/network/aws"
+        },
+        {
+          "Key": "module_version",
+          "Value": "1.2.3"
+        },
+        {
+          "Key": "scope",
+          "Value": "project"
+        },
+        {
+          "Key": "source_type",
+          "Value": "private"
+        },
+        {
+          "Key": "version_status",
+          "Value": "current"
+        }
+      ],
+      "value": 42
+    }
+  },
+  {
+    "name": "hcp.terraform.module.latest_version.info",
+    "kind": "gauge",
+    "unit": "{module}",
+    "allowed_scopes": [
+      "organization"
+    ],
+    "collector": "module_usage",
+    "default": "default",
+    "sensitivity": "medium",
+    "availability": "Explorer modules access and a known stable private registry version.",
+    "dimensions": [
+      {
+        "key": "module",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "module_version"
+      },
+      {
+        "key": "module_version",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "module_version"
+      }
+    ],
+    "sample": {
+      "scope": "organization",
+      "attributes": [
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "module",
+          "Value": "example/network/aws"
+        },
+        {
+          "Key": "module_version",
+          "Value": "1.2.3"
+        },
+        {
+          "Key": "scope",
+          "Value": "organization"
+        }
+      ],
+      "value": 1
+    }
+  },
+  {
+    "name": "hcp.terraform.module.adoption.count",
+    "kind": "gauge",
+    "unit": "{workspace}",
+    "allowed_scopes": [
+      "organization",
+      "project"
+    ],
+    "collector": "module_usage",
+    "default": "default",
+    "sensitivity": "medium",
+    "availability": "Explorer modules access, a known private latest stable version and complete workspace and project joins.",
+    "dimensions": [
+      {
+        "key": "module",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "module_version"
+      },
+      {
+        "key": "adoption",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "latest",
+          "other",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "project",
+      "attributes": [
+        {
+          "Key": "adoption",
+          "Value": "latest"
+        },
+        {
+          "Key": "hcp.organization.id",
+          "Value": "org-synth001"
+        },
+        {
+          "Key": "hcp.project.id",
+          "Value": "prj-synth001"
+        },
+        {
+          "Key": "module",
+          "Value": "example/network/aws"
+        },
+        {
+          "Key": "scope",
+          "Value": "project"
         }
       ],
       "value": 42

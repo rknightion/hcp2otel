@@ -493,8 +493,30 @@
                   "agents": { "type": "boolean" },
                   "policies": { "type": "boolean" },
                   "cost_estimates": { "type": "boolean" },
+                  "registry": { "type": "boolean" },
                   "tokens": { "type": "boolean" },
                   "actor_ids": { "type": "boolean" }
+                }
+              },
+              "signals": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "snapshot_interval": { "$ref": "#/definitions/duration" },
+                  "names": { "$ref": "#/definitions/datasetSignals" },
+                  "workspace_detail": { "$ref": "#/definitions/datasetSignals" },
+                  "assessment_detail": { "$ref": "#/definitions/datasetSignals" },
+                  "module_usage": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "metrics": { "type": "boolean" },
+                      "logs": { "type": "boolean" },
+                      "include": { "type": "array", "items": { "type": "string" } },
+                      "exclude": { "type": "array", "items": { "type": "string" } },
+                      "limit": { "type": "integer", "minimum": 0 }
+                    }
+                  }
                 }
               },
               "audit": {
@@ -612,6 +634,7 @@
         "runs_initial_lookback": { "$ref": "#/definitions/duration" },
         "runs_overlap": { "$ref": "#/definitions/duration" },
         "assessments_interval": { "$ref": "#/definitions/duration" },
+        "registry_interval": { "$ref": "#/definitions/duration" },
         "agents_interval": { "$ref": "#/definitions/duration" },
         "tokens_interval": { "$ref": "#/definitions/duration" }
       }
@@ -731,6 +754,14 @@
       "type": "object",
       "additionalProperties": {
         "type": "string"
+      }
+    },
+    "datasetSignals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "metrics": { "type": "boolean" },
+        "logs": { "type": "boolean" }
       }
     },
     "duration": {

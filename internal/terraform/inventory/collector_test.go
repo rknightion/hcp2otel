@@ -45,7 +45,7 @@ func newTestClient(t *testing.T, origin, orgName string, clk *scheduler.FakeCloc
 	return c
 }
 
-func TestFixtureExplorerEnabledVsDeniedAndSandboxFallback(t *testing.T) {
+func TestFixtureExplorerEnabledVsDeniedAndMissingWorkspace(t *testing.T) {
 	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	clk := scheduler.NewFakeClock(start)
 
@@ -101,7 +101,8 @@ func TestFixtureExplorerEnabledVsDeniedAndSandboxFallback(t *testing.T) {
 
 	// Verify Explorer + workspace enrichment fields joined by immutable ID.
 	ws1 := invEnabled.Workspaces["ws-ex-01"]
-	if ws1.ProjectID != "prj-platform-01" || ws1.ExecutionMode != "remote" || ws1.Locked || ws1.TerraformVersion != "1.9.8" ||
+	if ws1.Name != "network-core" || ws1.ProjectID != "prj-platform-01" || ws1.ExecutionMode != "remote" || ws1.Locked || ws1.TerraformVersion != "1.9.8" ||
+		!ws1.AutoApplyKnown || ws1.AutoApply || ws1.LockState != "unlocked" ||
 		ws1.ResourceCount == nil || *ws1.ResourceCount != 42 || ws1.CurrentRunID != "run-ex-01" || ws1.CurrentRunStatus != "applied" ||
 		ws1.Drifted == nil || !*ws1.Drifted || ws1.AllChecksSucceeded == nil || !*ws1.AllChecksSucceeded || !ws1.AssessmentsEnabled {
 		t.Fatalf("unexpected ws-ex-01 record: %+v", ws1)
@@ -134,7 +135,7 @@ func TestFixtureExplorerEnabledVsDeniedAndSandboxFallback(t *testing.T) {
 	if invSandbox.OrganizationID != "org-sandbox-02" || len(invSandbox.Workspaces) != 1 {
 		t.Fatalf("unexpected sandbox inventory: %+v", invSandbox)
 	}
-	if wsSbx := invSandbox.Workspaces["ws-sbx-01"]; wsSbx.ResourceCount == nil || *wsSbx.ResourceCount != 3 || wsSbx.ProjectID != "prj-sbx-01" {
+	if wsSbx := invSandbox.Workspaces["ws-sbx-01"]; wsSbx.ResourceCount != nil || wsSbx.ResourceAllCount == nil || *wsSbx.ResourceAllCount != 3 || wsSbx.ProjectID != "prj-sbx-01" {
 		t.Fatalf("unexpected ws-sbx-01 record: %+v", wsSbx)
 	}
 
@@ -162,9 +163,9 @@ func TestFixtureExplorerEnabledVsDeniedAndSandboxFallback(t *testing.T) {
 		t.Fatal("expected Capabilities[explorer] = false when Explorer returns 403")
 	}
 
-	// Verify ws-ex-03 gets explicit 0 from workspaces.json when Explorer is denied.
-	if ws3Denied := invDenied.Workspaces["ws-ex-03"]; ws3Denied.ResourceCount == nil || *ws3Denied.ResourceCount != 0 {
-		t.Fatalf("expected ws-ex-03 explicit 0 under fallback, got %+v", ws3Denied.ResourceCount)
+	// The workspace-list zero is known even though RUM is unknown.
+	if ws3Denied := invDenied.Workspaces["ws-ex-03"]; ws3Denied.ResourceCount != nil || ws3Denied.ResourceAllCount == nil || *ws3Denied.ResourceAllCount != 0 {
+		t.Fatalf("expected ws-ex-03 zero total with no RUM, got %+v", ws3Denied)
 	}
 
 	// Compare published gauges between Explorer-enabled and Explorer-denied.
@@ -177,19 +178,23 @@ func TestFixtureExplorerEnabledVsDeniedAndSandboxFallback(t *testing.T) {
 		t.Fatalf("workspace.count series diverged between Explorer enabled and denied:\nenabled=%+v\ndenied=%+v", wsSeriesEnabled, wsSeriesDenied)
 	}
 
-	// Check resource.count totals at org and project scopes match (186 total; 68 platform, 118 app),
-	// and ws-ex-03 is omitted when Explorer returned null vs explicit 0 under fallback.
+	// Only the total is available without Explorer.
 	assertResourceGauge(t, rvEnabled.Gauges, "org-example-01", telemetry.ScopeOrganization, "", "", 186)
-	assertResourceGauge(t, rvDenied.Gauges, "org-example-01", telemetry.ScopeOrganization, "", "", 186)
 	assertResourceGauge(t, rvEnabled.Gauges, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", 68)
-	assertResourceGauge(t, rvDenied.Gauges, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", 68)
 	assertResourceGauge(t, rvEnabled.Gauges, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", 118)
-	assertResourceGauge(t, rvDenied.Gauges, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", 118)
+	if got := filterOrgObservations(rvDenied.Gauges, "org-example-01", telemetry.MetricResourceCount); len(got) != 0 {
+		t.Fatalf("published RUM without Explorer: %+v", got)
+	}
+	for _, rv := range []*snapshot.ReadView{rvEnabled, rvDenied} {
+		assertAllResourceGauge(t, rv.Gauges, "org-example-01", telemetry.ScopeOrganization, "", "", 186)
+		assertAllResourceGauge(t, rv.Gauges, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", 68)
+		assertAllResourceGauge(t, rv.Gauges, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", 118)
+		assertAllResourceGauge(t, rv.Gauges, "org-example-01", telemetry.ScopeWorkspace, "prj-app-02", "ws-ex-03", 0)
+	}
 
 	if hasWorkspaceMetric(rvEnabled.Gauges, telemetry.MetricResourceCount, "ws-ex-03") {
 		t.Fatal("expected ws-ex-03 with null current-rum-count to be omitted from MetricResourceCount")
 	}
-	assertResourceGauge(t, rvDenied.Gauges, "org-example-01", telemetry.ScopeWorkspace, "prj-app-02", "ws-ex-03", 0)
 
 	// Verify Provider.Snapshot immutability: mutating returned copy does not affect stored snapshot.
 	snapCopy, ok := collEnabled.Snapshot("example-org")
@@ -198,6 +203,7 @@ func TestFixtureExplorerEnabledVsDeniedAndSandboxFallback(t *testing.T) {
 	}
 	snapCopy.Projects["mutated"] = inventory.ProjectRecord{ID: "mutated"}
 	*snapCopy.Workspaces["ws-ex-01"].ResourceCount = 9999
+	*snapCopy.Workspaces["ws-ex-01"].ResourceAllCount = 8888
 	snapFresh, ok := collEnabled.Snapshot("example-org")
 	if !ok {
 		t.Fatal("expected Snapshot(example-org) on second read")
@@ -205,18 +211,18 @@ func TestFixtureExplorerEnabledVsDeniedAndSandboxFallback(t *testing.T) {
 	if _, leaked := snapFresh.Projects["mutated"]; leaked {
 		t.Fatal("mutating returned OrgInventory leaked into stored snapshot")
 	}
-	if *snapFresh.Workspaces["ws-ex-01"].ResourceCount != 42 {
-		t.Fatalf("mutating returned WorkspaceRecord pointer leaked: got %d", *snapFresh.Workspaces["ws-ex-01"].ResourceCount)
+	if *snapFresh.Workspaces["ws-ex-01"].ResourceCount != 42 || *snapFresh.Workspaces["ws-ex-01"].ResourceAllCount != 42 {
+		t.Fatal("mutating returned WorkspaceRecord pointers leaked into inventory")
 	}
 }
 
-func TestEquivalentExplorerEnabledVsDeniedProducesIdenticalMetrics(t *testing.T) {
+func TestResourceCountsKeepSeparateSourcesAcrossExplorerDenial(t *testing.T) {
 	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	clk := scheduler.NewFakeClock(start)
 
 	mock := newSyntheticInventoryServer()
 	mock.workspaces = []syntheticWorkspace{
-		{ID: "ws-1", ProjectID: "prj-a", ExecutionMode: "remote", Locked: false, ResourceCount: intPtr(10)},
+		{ID: "ws-1", ProjectID: "prj-a", ExecutionMode: "remote", Locked: false, ResourceCount: intPtr(10), Extra: map[string]any{"resource-count": 47}},
 		{ID: "ws-2", ProjectID: "prj-a", ExecutionMode: "agent", Locked: true, ResourceCount: intPtr(0)},
 		{ID: "ws-3", ProjectID: "prj-b", ExecutionMode: "local", Locked: false, ResourceCount: nil},
 	}
@@ -245,12 +251,25 @@ func TestEquivalentExplorerEnabledVsDeniedProducesIdenticalMetrics(t *testing.T)
 	rvEnabled := runOnce(false)
 	rvDenied := runOnce(true)
 
-	for _, metric := range []string{telemetry.MetricWorkspaceCount, telemetry.MetricResourceCount, telemetry.MetricCardinalityExcluded} {
+	if got := filterOrgObservations(rvDenied.Gauges, "org-synth-1", telemetry.MetricResourceCount); len(got) != 0 {
+		t.Fatalf("Explorer denied, but RUM was published: %+v", got)
+	}
+	const all = "hcp.terraform.resource.all.count"
+	for _, metric := range []string{telemetry.MetricWorkspaceCount, all, telemetry.MetricCardinalityExcluded} {
 		a := filterOrgObservations(rvEnabled.Gauges, "org-synth-1", metric)
 		b := filterOrgObservations(rvDenied.Gauges, "org-synth-1", metric)
 		if !observationsEqual(a, b) {
 			t.Fatalf("metric %s differed between Explorer enabled and denied:\nenabled=%+v\ndenied=%+v", metric, a, b)
 		}
+	}
+	if v, ok := wsValue(rvEnabled.Gauges, all, "ws-1"); !ok || v != 47 {
+		t.Fatalf("workspace total = %v (present=%v), want 47", v, ok)
+	}
+	assertResourceGauge(t, rvEnabled.Gauges, "org-synth-1", telemetry.ScopeWorkspace, "prj-a", "ws-1", 10)
+	assertAllResourceGauge(t, rvEnabled.Gauges, "org-synth-1", telemetry.ScopeOrganization, "", "", 47)
+	assertAllResourceGauge(t, rvEnabled.Gauges, "org-synth-1", telemetry.ScopeProject, "prj-a", "", 47)
+	if hasWorkspaceMetric(rvEnabled.Gauges, all, "ws-3") || hasProjectMetric(rvEnabled.Gauges, all, "prj-b") {
+		t.Fatal("unexpected total for a workspace or project with only null resource counts")
 	}
 	// Verify ws-2 explicit 0 is present, ws-3 null is omitted.
 	assertResourceGauge(t, rvEnabled.Gauges, "org-synth-1", telemetry.ScopeWorkspace, "prj-a", "ws-2", 0)
@@ -261,6 +280,85 @@ func TestEquivalentExplorerEnabledVsDeniedProducesIdenticalMetrics(t *testing.T)
 	if hasProjectMetric(rvEnabled.Gauges, telemetry.MetricResourceCount, "prj-b") {
 		t.Fatal("expected prj-b with only null resource-count workspaces to be omitted from MetricResourceCount")
 	}
+}
+
+func TestInfoGaugesTrackCurrentNamesAndOptOutIndependently(t *testing.T) {
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	mock := newSyntheticInventoryServer()
+	ts := httptest.NewServer(mock)
+	defer ts.Close()
+	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll, err := inventory.NewCollector(inventory.Config{Writer: store, Clock: clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	org := config.OrganizationConfig{Name: "synth-org", Alias: "primary-alias", ID: "org-synth-1", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.EffectiveName(), clk, 1)
+	collect := func(raw string) []telemetry.Observation {
+		t.Helper()
+		mock.setWorkspaces([]syntheticWorkspace{{
+			ID: "ws-primary", ProjectID: "prj-a", ResourceCount: intPtr(3),
+			Extra: map[string]any{"name": raw, "locked": nil, "resource-count": 11},
+		}})
+		clk.Advance(5 * time.Minute)
+		inv, err := coll.Collect(t.Context(), org, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := inv.Workspaces["ws-primary"]
+		if ws.Name != raw || ws.LockState != "unknown" || ws.AutoApplyKnown ||
+			ws.ResourceCount == nil || *ws.ResourceCount != 3 || ws.ResourceAllCount == nil || *ws.ResourceAllCount != 11 {
+			t.Fatalf("snapshot lost workspace detail: %+v", ws)
+		}
+		return store.ReadAt(clk.Now()).Gauges
+	}
+	for _, tc := range []struct{ raw, clean string }{{"test\u0001 München", "test München"}, {"renamed", "renamed"}} {
+		gauges := collect(tc.raw)
+		names := filterOrgObservations(gauges, org.ID, telemetry.MetricWorkspaceInfo)
+		if len(names) != 1 || names[0].Scope != telemetry.ScopeWorkspace || names[0].WorkspaceID != "ws-primary" ||
+			names[0].ProjectID != "prj-a" || names[0].Value != 1 || attrOf(names[0], "workspace_name") != tc.clean {
+			t.Fatalf("want one workspace with current name %q, got %+v", tc.clean, names)
+		}
+		for id, want := range map[string]string{"prj-a": "Default Project", "prj-b": "Équipe test"} {
+			if v, ok := countAt(gauges, telemetry.MetricProjectInfo, telemetry.ScopeProject, id, map[string]string{"project_name": want}); !ok || v != 1 {
+				t.Errorf("missing project info for %q with name %q", id, want)
+			}
+		}
+		if ws, project := coll.LookupNames(org.ID, "", "ws-primary"); ws != tc.clean || project != "Default Project" {
+			t.Errorf("log lookup returned (%q, %q)", ws, project)
+		}
+		if ws, project := coll.LookupNames(org.ID, "prj-b", ""); ws != "" || project != "Équipe test" {
+			t.Errorf("project-only log lookup returned (%q, %q)", ws, project)
+		}
+		if ws, project := coll.LookupNames("org-other", "prj-a", "ws-primary"); ws != "" || project != "" {
+			t.Errorf("names leaked across organisations: (%q, %q)", ws, project)
+		}
+	}
+	if names := filterOrgObservations(collect("https://invalid.example/source"), org.ID, telemetry.MetricWorkspaceInfo); len(names) != 0 {
+		t.Fatalf("unsafe name in workspace info: %+v", names)
+	}
+	if ws, _ := coll.LookupNames(org.ID, "", "ws-primary"); ws != "" {
+		t.Errorf("unsafe name returned by log lookup: %q", ws)
+	}
+	org.Signals.Names.Metrics = new(false)
+	gauges := collect("internal")
+	for _, g := range gauges {
+		if g.Instrument == telemetry.MetricWorkspaceInfo || g.Instrument == telemetry.MetricProjectInfo ||
+			attrOf(g, "workspace_name") != "" || attrOf(g, "project_name") != "" {
+			t.Fatalf("name exported after opting out: %+v", g)
+		}
+	}
+	assertAllResourceGauge(t, gauges, org.ID, telemetry.ScopeWorkspace, "prj-a", "ws-primary", 11)
+	org.Signals.Names.Metrics = new(true)
+	org.Signals.WorkspaceDetail.Metrics = new(false)
+	gauges = collect("internal")
+	if len(filterOrgObservations(gauges, org.ID, telemetry.MetricResourceAllCount)) != 0 || !hasWorkspaceMetric(gauges, telemetry.MetricWorkspaceInfo, "ws-primary") {
+		t.Fatal("workspace detail opt-out must suppress totals and preserve names")
+	}
+	assertResourceGauge(t, gauges, org.ID, telemetry.ScopeWorkspace, "prj-a", "ws-primary", 3)
 }
 
 func TestAllNullAndEmptyOrganizationResourceCounts(t *testing.T) {
@@ -292,8 +390,10 @@ func TestAllNullAndEmptyOrganizationResourceCounts(t *testing.T) {
 		t.Fatalf("Collect(all null): %v", err)
 	}
 	rvNull := store.ReadAt(start)
-	if resObs := filterOrgObservations(rvNull.Gauges, "org-synth-1", telemetry.MetricResourceCount); len(resObs) != 0 {
-		t.Fatalf("expected zero MetricResourceCount observations when all workspaces have null counts, got %+v", resObs)
+	for _, metric := range []string{telemetry.MetricResourceCount, telemetry.MetricResourceAllCount} {
+		if resObs := filterOrgObservations(rvNull.Gauges, "org-synth-1", metric); len(resObs) != 0 {
+			t.Fatalf("all workspaces have null counts, got %+v", resObs)
+		}
 	}
 	if wsObs := filterOrgObservations(rvNull.Gauges, "org-synth-1", telemetry.MetricWorkspaceCount); len(wsObs) == 0 {
 		t.Fatal("expected MetricWorkspaceCount observations even when resource counts are null")
@@ -307,9 +407,11 @@ func TestAllNullAndEmptyOrganizationResourceCounts(t *testing.T) {
 		t.Fatalf("Collect(empty): %v", err)
 	}
 	rvEmpty := store.ReadAt(t2)
-	resObs := filterOrgObservations(rvEmpty.Gauges, "org-synth-1", telemetry.MetricResourceCount)
-	if len(resObs) != 1 || resObs[0].Scope != telemetry.ScopeOrganization || resObs[0].Value != 0 {
-		t.Fatalf("expected single explicit 0 org MetricResourceCount rollup for empty org, got %+v", resObs)
+	for _, metric := range []string{telemetry.MetricResourceCount, telemetry.MetricResourceAllCount} {
+		resObs := filterOrgObservations(rvEmpty.Gauges, "org-synth-1", metric)
+		if len(resObs) != 1 || resObs[0].Scope != telemetry.ScopeOrganization || resObs[0].Value != 0 {
+			t.Fatalf("expected single explicit 0 org %s rollup for empty org, got %+v", metric, resObs)
+		}
 	}
 	wsObs := filterOrgObservations(rvEmpty.Gauges, "org-synth-1", telemetry.MetricWorkspaceCount)
 	if len(wsObs) != 1 || wsObs[0].Scope != telemetry.ScopeOrganization || wsObs[0].Value != 0 {
@@ -586,7 +688,7 @@ func TestCardinalityLimitAndExplorerSuspensionRecovery(t *testing.T) {
 	client := newTestClient(t, ts.URL, org.EffectiveName(), clk, 1)
 	ctx := context.Background()
 
-	// Tick 1: Explorer returns 403 -> suspended for 1h, fallback succeeds, admission caps workspace series at 2.
+	// Tick 1: Explorer returns 403. Admission caps workspace series at 2.
 	inv1, err := coll.Collect(ctx, org, client)
 	if err != nil {
 		t.Fatalf("Collect(tick 1): %v", err)
@@ -596,9 +698,9 @@ func TestCardinalityLimitAndExplorerSuspensionRecovery(t *testing.T) {
 	}
 	rv1 := store.ReadAt(start)
 	// Complete org & project rollups stay intact even with limit=2.
-	assertResourceGauge(t, rv1.Gauges, "org-example-01", telemetry.ScopeOrganization, "", "", 186)
-	assertResourceGauge(t, rv1.Gauges, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", 68)
-	assertResourceGauge(t, rv1.Gauges, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", 118)
+	assertAllResourceGauge(t, rv1.Gauges, "org-example-01", telemetry.ScopeOrganization, "", "", 186)
+	assertAllResourceGauge(t, rv1.Gauges, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", 68)
+	assertAllResourceGauge(t, rv1.Gauges, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", 118)
 
 	var wsScopeCount int
 	var excludedVal float64
@@ -615,6 +717,16 @@ func TestCardinalityLimitAndExplorerSuspensionRecovery(t *testing.T) {
 	}
 	if wsScopeCount != 2 || excludedVal != 3 {
 		t.Fatalf("wsScopeCount=%d excludedVal=%v, want 2 and 3", wsScopeCount, excludedVal)
+	}
+	for id, ws := range inv1.Workspaces {
+		for _, metric := range []string{telemetry.MetricWorkspaceInfo, telemetry.MetricResourceAllCount} {
+			if hasWorkspaceMetric(rv1.Gauges, metric, id) != inv1.Admission.IsAdmitted(id) {
+				t.Errorf("%s ignored workspace limit for %q", metric, id)
+			}
+		}
+		if name, project := coll.LookupNames(inv1.OrganizationID, "", id); name != ws.Name || project != inv1.Projects[ws.ProjectID].Name {
+			t.Errorf("log lookup skipped %q outside metric admission", id)
+		}
 	}
 
 	explorerHitsAfterTick1 := srv.Accounting().RouteCount("/api/v2/organizations/{organization_name}/explorer")
@@ -642,6 +754,10 @@ func TestCardinalityLimitAndExplorerSuspensionRecovery(t *testing.T) {
 	if !inv3.ExplorerAvailable {
 		t.Fatal("expected ExplorerAvailable = true after capability recheck")
 	}
+	rv3 := store.ReadAt(clk.Now())
+	assertResourceGauge(t, rv3.Gauges, "org-example-01", telemetry.ScopeOrganization, "", "", 186)
+	assertResourceGauge(t, rv3.Gauges, "org-example-01", telemetry.ScopeProject, "prj-platform-01", "", 68)
+	assertResourceGauge(t, rv3.Gauges, "org-example-01", telemetry.ScopeProject, "prj-app-02", "", 118)
 }
 
 func TestProjectsDeniedPublishesPartialCoverage(t *testing.T) {
@@ -772,6 +888,7 @@ func TestSafetyInvariantsConcurrencyAndExplorer404Fallback(t *testing.T) {
 			for range 10 {
 				if snap, ok := coll.Snapshot("primary-alias"); ok {
 					_ = len(snap.Workspaces)
+					_, _ = coll.LookupNames(snap.OrganizationID, "", "ws-ex-01")
 				}
 			}
 		}()
@@ -834,19 +951,29 @@ func hasProjectMetric(obs []telemetry.Observation, instrument, projID string) bo
 
 func assertResourceGauge(t *testing.T, obs []telemetry.Observation, orgID string, scope telemetry.Scope, projID, wsID string, want float64) {
 	t.Helper()
+	assertResourceFamily(t, obs, telemetry.MetricResourceCount, orgID, scope, projID, wsID, want)
+}
+
+func assertAllResourceGauge(t *testing.T, obs []telemetry.Observation, orgID string, scope telemetry.Scope, projID, wsID string, want float64) {
+	t.Helper()
+	assertResourceFamily(t, obs, telemetry.MetricResourceAllCount, orgID, scope, projID, wsID, want)
+}
+
+func assertResourceFamily(t *testing.T, obs []telemetry.Observation, metric, orgID string, scope telemetry.Scope, projID, wsID string, want float64) {
+	t.Helper()
 	for _, o := range obs {
-		if o.Instrument == telemetry.MetricResourceCount &&
+		if o.Instrument == metric &&
 			o.OrganizationID == orgID &&
 			o.Scope == scope &&
 			o.ProjectID == projID &&
 			o.WorkspaceID == wsID {
 			if o.Value != want {
-				t.Fatalf("resource.count (%s proj=%q ws=%q) = %v, want %v", scope, projID, wsID, o.Value, want)
+				t.Fatalf("%s (%s proj=%q ws=%q) = %v, want %v", metric, scope, projID, wsID, o.Value, want)
 			}
 			return
 		}
 	}
-	t.Fatalf("missing resource.count (%s proj=%q ws=%q)", scope, projID, wsID)
+	t.Fatalf("missing %s (%s proj=%q ws=%q)", metric, scope, projID, wsID)
 }
 
 func assertWorkspaceCountGauge(t *testing.T, obs []telemetry.Observation, orgID string, scope telemetry.Scope, projID, mode, lock string, want float64) {
@@ -951,8 +1078,8 @@ func (s *syntheticInventoryServer) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	case "/api/v2/organizations/synth-org/projects":
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
-				{"id": "prj-a", "type": "projects", "attributes": map[string]any{"name": "alpha"}},
-				{"id": "prj-b", "type": "projects", "attributes": map[string]any{"name": "beta"}},
+				{"id": "prj-a", "type": "projects", "attributes": map[string]any{"name": "Default Project"}},
+				{"id": "prj-b", "type": "projects", "attributes": map[string]any{"name": "Équipe\u0002 test"}},
 			},
 		})
 	case "/api/v2/organizations/synth-org/explorer":
@@ -968,10 +1095,13 @@ func (s *syntheticInventoryServer) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		s.mu.RUnlock()
 		rows := make([]map[string]any, 0, len(wsList))
 		for _, ws := range wsList {
+			// The Explorer reference shows a row ID distinct from the
+			// workspace external ID. The inventory join must use the latter.
 			rows = append(rows, map[string]any{
-				"id":   ws.ID,
+				"id":   "row-" + ws.ID,
 				"type": "visibility-workspace",
 				"attributes": map[string]any{
+					"external-id":                 ws.ID,
 					"current-rum-count":           ws.ResourceCount,
 					"workspace-terraform-version": "1.9.8",
 				},

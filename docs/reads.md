@@ -4,6 +4,8 @@ The [pinned go-tfe snapshot](https://github.com/hashicorp/go-tfe/blob/52de2ac93f
 
 See [the API surface classification](api-surface.md) for availability, safe fields, privilege, edition, cost and collector/exclusion decisions across all 248 GET operations and documented gaps.
 
+For module usage, also budget for two paginated reads outside this list. The [Explorer modules view](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/explorer) reports versions in use. The [organisation registry list](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/private-registry/modules) supplies stable versions for comparison. See [module permissions and filters](operator-guide.md#module-usage-by-version).
+
 To refresh, select each entry in `paths` with a `get` operation and sort by first tag then path. Review additions and removals against the collector catalogue.
 
 | First tag | GET path |

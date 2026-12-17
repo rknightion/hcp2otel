@@ -2,6 +2,8 @@
 
 `hcp2otel` runs as a single-writer exporter process. Every deployment mode keeps one active process attached to one local state directory, mounts credentials read-only, binds admin and scrape endpoints privately, and stops cleanly on `SIGTERM`.
 
+Review the [per-organisation signal settings](operator-guide.md#choose-which-details-to-export) before you start the service. The defaults include workspace and project names in metrics and logs.
+
 ## Reproducible static binaries
 
 Build statically linked Linux `amd64` and `arm64` binaries into `dist/`:

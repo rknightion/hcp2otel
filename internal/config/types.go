@@ -276,6 +276,7 @@ type OrganizationConfig struct {
 	TokenFile     string                          `yaml:"token_file,omitempty" json:"token_file,omitempty" jsonschema_description:"File path holding the Terraform API bearer token."`
 	Token         Secret                          `yaml:"-" json:"-"`
 	Collectors    OrganizationCollectorsConfig    `yaml:"collectors,omitempty" json:"collectors,omitempty" jsonschema_description:"Per-organisation collector opt-ins."`
+	Signals       SignalsConfig                   `yaml:"signals,omitempty" json:"signals,omitempty" jsonschema_description:"Per-organisation dataset outputs. Metrics and logs default to enabled where the corresponding output is configured."`
 	Audit         OrganizationAuditConfig         `yaml:"audit,omitempty" json:"audit,omitempty" jsonschema_description:"Optional organisation audit trail configuration."`
 	NativeMetrics OrganizationNativeMetricsConfig `yaml:"native_metrics,omitempty" json:"native_metrics,omitempty" jsonschema_description:"Optional HCP native metrics feed configuration."`
 	Webhook       OrganizationWebhookConfig       `yaml:"webhook,omitempty" json:"webhook,omitempty" jsonschema_description:"Optional Terraform notification webhook verification settings."`
@@ -322,7 +323,7 @@ type OrganizationCollectorsConfig struct {
 	AgentTokens         bool  `yaml:"agent_tokens,omitempty" json:"agent_tokens,omitempty" jsonschema_description:"Opt in to agent pool authentication token expiry reads when tokens is enabled (default false)."`
 	Stacks              bool  `yaml:"stacks,omitempty" json:"stacks,omitempty" jsonschema_description:"Opt in to HCP Terraform Stacks, configurations, deployment groups, runs, and steps metadata reads (default false)."`
 	StackDeployments    bool  `yaml:"stack_deployments,omitempty" json:"stack_deployments,omitempty" jsonschema_description:"Opt in to direct stack deployment and pending operator approval reads when stacks is enabled (default false)."`
-	Registry            bool  `yaml:"registry,omitempty" json:"registry,omitempty" jsonschema_description:"Opt in to private registry module/provider and Terraform version/dependency adoption reads (default false)."`
+	Registry            bool  `yaml:"registry,omitempty" json:"registry,omitempty" jsonschema_description:"Opt in to registry totals and dependency adoption (default false). Module usage is controlled separately by signals.module_usage."`
 	Governance          bool  `yaml:"governance,omitempty" json:"governance,omitempty" jsonschema_description:"Opt in to workspace governance settings, run triggers, and variable-set attachment metadata reads (default false)."`
 	RecoverableItems    bool  `yaml:"recoverable_items,omitempty" json:"recoverable_items,omitempty" jsonschema_description:"Opt in to soft-deleted recoverable items reads when governance is enabled (default false)."`
 	WorkspaceTransfers  bool  `yaml:"workspace_transfers,omitempty" json:"workspace_transfers,omitempty" jsonschema_description:"Opt in to cross-organisation workspace transfer status reads when governance is enabled (default false)."`

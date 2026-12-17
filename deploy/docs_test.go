@@ -272,6 +272,7 @@ func TestDocs_OperatorGuideCoversAllCollectors(t *testing.T) {
 		{name: "audit", signalMarker: "hcp.terraform.audit.action", yamlSwitch: "audit.enabled"},
 		{name: "nativemetrics", signalMarker: "hcp.terraform.native.", yamlSwitch: "native_metrics.enabled"},
 		{name: "stacks", signalMarker: "hcp.terraform.stack.count", yamlSwitch: "collectors.stacks"},
+		{name: "module_usage", signalMarker: "hcp.terraform.module.workspace.count", yamlSwitch: "signals.module_usage"},
 		{name: "registry", signalMarker: "hcp.terraform.registry.count", yamlSwitch: "collectors.registry"},
 		{name: "governance", signalMarker: "hcp.terraform.governance.", yamlSwitch: "collectors.governance"},
 		{name: "state", signalMarker: "hcp.terraform.state.serial", yamlSwitch: "collectors.state"},

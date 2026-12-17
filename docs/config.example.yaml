@@ -11,6 +11,21 @@ terraform:
       runs: true
       assessments: true
       agents: true
+    signals:
+      names:
+        metrics: true
+        logs: true
+      workspace_detail:
+        metrics: true
+        logs: true
+      assessment_detail:
+        metrics: true
+        logs: true
+      module_usage:
+        metrics: true
+        logs: true
+        limit: 500
+      snapshot_interval: 1h0m0s
     audit:
       api_url: https://app.terraform.io
       interval: 1m0s
@@ -30,6 +45,21 @@ terraform:
       runs: true
       assessments: true
       agents: true
+    signals:
+      names:
+        metrics: true
+        logs: true
+      workspace_detail:
+        metrics: true
+        logs: true
+      assessment_detail:
+        metrics: true
+        logs: true
+      module_usage:
+        metrics: true
+        logs: true
+        limit: 500
+      snapshot_interval: 1h0m0s
     audit:
       api_url: https://app.terraform.io
       interval: 1m0s

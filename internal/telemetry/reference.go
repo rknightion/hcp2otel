@@ -30,7 +30,9 @@ func (c *Catalogue) RenderMarkdownReference() (string, error) {
 	b.WriteString("- Every scoped observation carries `hcp.organization.id` and a mandatory `scope` label (`organization`, `project`, `workspace`, or `global`). Filter to one `scope` before summing to avoid double-counting rollups.\n")
 	fmt.Fprintf(&b, "- Workspace-scoped series admit the first %d visible workspace IDs per organization by default (configurable down to 0) in deterministic `SHA-256(org_id || 0x00 || workspace_id)` order. Organization and project rollups always stay complete, and overflow is reported via `hcp2otel.cardinality.excluded`.\n", DefaultWorkspaceLimit)
 	b.WriteString("- Histograms stay at `organization` scope and declare explicit bucket boundaries.\n")
-	b.WriteString("- Dimension values are bounded to known enumerations plus `unknown` or bounded entity IDs. Run IDs, actor IDs, free text, URLs, arbitrary tags, token identifiers, emails, IPs and raw payloads are rejected on metrics.\n")
+	b.WriteString("- Only the two inventory info gauges carry display names. They expose one current name per ID by default. Names retain spaces and Unicode, drop control characters and stop at 128 UTF-8 bytes. Disable `signals.names.metrics` if your naming scheme includes sensitive information.\n")
+	b.WriteString("- Module metrics use registry coordinates and versions. `signals.module_usage.limit` bounds their distinct pairs per organisation. Usage beyond that limit counts towards `other`.\n")
+	b.WriteString("- Keep run IDs, actor IDs, free text, URLs, arbitrary tags, token identifiers, emails, IPs and raw payloads off metrics.\n")
 	b.WriteString("- Prometheus names translate dots to underscores and append conventional unit (`_seconds`, etc.) and `_total` counter suffixes at most once. Histograms emit `_bucket`, `_sum` and `_count` series.\n\n")
 
 	b.WriteString("## Catalogue summary\n\n")
@@ -99,11 +101,12 @@ func (c *Catalogue) RenderMarkdownReference() (string, error) {
 	}
 	fmt.Fprintf(
 		&b,
-		"Worst-case Prometheus series upper bound for %d organization, %d projects, %d admitted workspaces and %d agent pools (default collectors only):\n\n",
+		"This upper bound covers the default families listed below for %d organisation, %d projects, %d admitted workspaces, %d agent pools and %d admitted module and version pairs plus overflow. A rename replaces the current info series. Historical series can remain in your backend until retention expires.\n\n",
 		profile.Organizations,
 		profile.ProjectsPerOrg,
 		profile.WorkspaceLimit,
 		profile.AgentPoolsPerOrg,
+		profile.ModulePairLimit,
 	)
 	b.WriteString("| OTLP name | Series / point | Global | Organization | Project | Workspace | Total |\n")
 	b.WriteString("| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")

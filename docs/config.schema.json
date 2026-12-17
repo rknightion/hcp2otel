@@ -85,10 +85,57 @@
         "terraform"
       ]
     },
+    "DatasetSignals": {
+      "properties": {
+        "metrics": {
+          "type": "boolean",
+          "description": "Export metrics for this dataset (default true)."
+        },
+        "logs": {
+          "type": "boolean",
+          "description": "Export logs for this dataset when OTLP logs are enabled (default true)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "Duration": {
       "type": "string",
       "pattern": "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
       "description": "Go duration string such as \"30s\", \"5m\", or \"1h\"."
+    },
+    "ModuleUsageConfig": {
+      "properties": {
+        "metrics": {
+          "type": "boolean",
+          "description": "Export module usage metrics (default true)."
+        },
+        "logs": {
+          "type": "boolean",
+          "description": "Export module usage records when OTLP logs are enabled (default true)."
+        },
+        "include": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Keep module coordinates matching any of these Go regular expressions. An empty list includes all."
+        },
+        "exclude": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Omit module coordinates matching any of these Go regular expressions, even if included."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum module and version pairs before metric overflow into other (default 500). Logs are uncapped."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     },
     "OTLPConfig": {
       "properties": {
@@ -300,7 +347,7 @@
         },
         "registry": {
           "type": "boolean",
-          "description": "Opt in to private registry module/provider and Terraform version/dependency adoption reads (default false)."
+          "description": "Opt in to registry totals and dependency adoption (default false). Module usage is controlled separately by signals.module_usage."
         },
         "governance": {
           "type": "boolean",
@@ -373,6 +420,10 @@
         "collectors": {
           "$ref": "#/$defs/OrganizationCollectorsConfig",
           "description": "Per-organisation collector opt-ins."
+        },
+        "signals": {
+          "$ref": "#/$defs/SignalsConfig",
+          "description": "Per-organisation dataset outputs. Metrics and logs default to enabled where the corresponding output is configured."
         },
         "audit": {
           "$ref": "#/$defs/OrganizationAuditConfig",
@@ -547,6 +598,32 @@
     },
     "Secret": {
       "type": "string"
+    },
+    "SignalsConfig": {
+      "properties": {
+        "names": {
+          "$ref": "#/$defs/DatasetSignals",
+          "description": "Include workspace and project names on info gauges and log records."
+        },
+        "workspace_detail": {
+          "$ref": "#/$defs/DatasetSignals",
+          "description": "Export workspace detail metrics and snapshot logs."
+        },
+        "assessment_detail": {
+          "$ref": "#/$defs/DatasetSignals",
+          "description": "Export assessment resource counts and health detail."
+        },
+        "module_usage": {
+          "$ref": "#/$defs/ModuleUsageConfig",
+          "description": "Export module usage by version from Explorer."
+        },
+        "snapshot_interval": {
+          "$ref": "#/$defs/Duration",
+          "description": "Refresh unchanged workspace and module snapshot logs on the first scan after this interval (default 1h)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     },
     "TerraformConfig": {
       "properties": {

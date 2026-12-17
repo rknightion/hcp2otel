@@ -521,21 +521,23 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 		"Hcp2OtelAgentPoolNoOnlineAgents":        false,
 		"Hcp2OtelRunsQueuedHigh":                 false,
 		"Hcp2OtelAssessmentsStale":               false,
+		"Hcp2OtelAssessmentFailuresRising":       false,
 		"Hcp2OtelWorkspaceDriftDetected":         false,
 		"Hcp2OtelTokensExpiringSoon":             false,
 		"Hcp2OtelTokensExpired":                  false,
 	}
 	domainAlerts := map[string]bool{
-		"Hcp2OtelRunFailureRateHigh":      true,
-		"Hcp2OtelRunErrorsBurst":          true,
-		"Hcp2OtelRunStuck":                true,
-		"Hcp2OtelAgentPoolSaturated":      true,
-		"Hcp2OtelAgentPoolNoOnlineAgents": true,
-		"Hcp2OtelRunsQueuedHigh":          true,
-		"Hcp2OtelAssessmentsStale":        true,
-		"Hcp2OtelWorkspaceDriftDetected":  true,
-		"Hcp2OtelTokensExpiringSoon":      true,
-		"Hcp2OtelTokensExpired":           true,
+		"Hcp2OtelRunFailureRateHigh":       true,
+		"Hcp2OtelRunErrorsBurst":           true,
+		"Hcp2OtelRunStuck":                 true,
+		"Hcp2OtelAgentPoolSaturated":       true,
+		"Hcp2OtelAgentPoolNoOnlineAgents":  true,
+		"Hcp2OtelRunsQueuedHigh":           true,
+		"Hcp2OtelAssessmentsStale":         true,
+		"Hcp2OtelAssessmentFailuresRising": true,
+		"Hcp2OtelWorkspaceDriftDetected":   true,
+		"Hcp2OtelTokensExpiringSoon":       true,
+		"Hcp2OtelTokensExpired":            true,
 	}
 
 	alertCount := 0
@@ -1021,6 +1023,7 @@ func TestObservability_DualExportPathAgreement(t *testing.T) {
 	}{
 		{telemetry.MetricWorkspaceCount, "hcp_terraform_workspace_count", "org-example-01"},
 		{telemetry.MetricResourceCount, "hcp_terraform_resource_count", "org-example-01"},
+		{telemetry.MetricResourceAllCount, "hcp_terraform_resource_all_count", "org-example-01"},
 		{telemetry.MetricRunActive, "hcp_terraform_run_active", "org-example-01"},
 		{telemetry.MetricRunCompleted, "hcp_terraform_run_completed_total", "org-example-01"},
 		{telemetry.MetricAssessmentCount, "hcp_terraform_assessment_count", "org-example-01"},
@@ -1050,7 +1053,7 @@ func TestObservability_DualExportPathAgreement(t *testing.T) {
 				break
 			}
 		}
-		if hasGov && okDurO && okDurP && otlpDur > 0 && promDur > 0 && allCoreReady && len(otlpRecv.allLogs()) > 0 {
+		if hasGov && okDurO && okDurP && otlpDur > 0 && promDur > 0 && allCoreReady && hasRunTransition(otlpRecv.allLogs()) {
 			ready = true
 			break
 		}
@@ -1097,17 +1100,18 @@ func TestObservability_DualExportPathAgreement(t *testing.T) {
 	if len(logs) == 0 {
 		t.Fatal("expected structured OTLP log records")
 	}
-	var sawRunTransition bool
-	for _, lr := range logs {
-		if lr.GetEventName() == "hcp.terraform.run.transition" {
-			if obsOTLPAttr(lr.Attributes, "hcp.organization.id") != "" && obsOTLPAttr(lr.Attributes, "action") == "run_transition" {
-				sawRunTransition = true
-			}
-		}
-	}
-	if !sawRunTransition {
+	if !hasRunTransition(logs) {
 		t.Error("expected at least one OTLP log with event_name=hcp.terraform.run.transition, hcp.organization.id, and action=run_transition")
 	}
+}
+
+func hasRunTransition(logs []*logpb.LogRecord) bool {
+	for _, lr := range logs {
+		if lr.GetEventName() == "hcp.terraform.run.transition" && obsOTLPAttr(lr.Attributes, "hcp.organization.id") != "" && obsOTLPAttr(lr.Attributes, "action") == "run_transition" {
+			return true
+		}
+	}
+	return false
 }
 
 // --- Local OTLP receiver & Prometheus scrape helpers ---

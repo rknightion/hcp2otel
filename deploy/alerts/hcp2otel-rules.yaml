@@ -363,6 +363,33 @@ groups:
           summary: "Stale workspace health assessments in {{ $labels.hcp_organization_id }}"
           description: "Organization {{ $labels.hcp_organization_id }} has {{ $value | printf \"%.0f\" }} workspaces whose health assessments are overdue/stale."
 
+      # A successful scan with no assessment_failed bucket means zero.
+      # Require a readable baseline to avoid firing on first collection.
+      - alert: Hcp2OtelAssessmentFailuresRising
+        expr: |
+          sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization",result="assessment_failed"})
+          > (
+            sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization",result="assessment_failed"} offset 30m)
+            or 0 * sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization"} offset 30m)
+          )
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="assessments",coverage="healthy"} offset 30m == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"} offset 30m
+            <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
+          )
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="assessments",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (
+            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+            <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
+          )
+        for: 15m
+        labels:
+          severity: warning
+          component: assessments
+        annotations:
+          summary: "More health assessments are failing in {{ $labels.hcp_organization_id }}"
+          description: "Assessments failed in {{ $value | printf \"%.0f\" }} workspaces. The count has exceeded its value 30m earlier for 15m."
+
       - alert: Hcp2OtelWorkspaceDriftDetected
         expr: |
           sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization",result="drifted"}) > 0

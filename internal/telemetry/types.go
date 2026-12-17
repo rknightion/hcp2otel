@@ -127,17 +127,18 @@ const (
 type CardinalityClass string
 
 const (
-	CardinalityNone      CardinalityClass = ""
-	CardinalityOrg       CardinalityClass = "organization"
-	CardinalityProject   CardinalityClass = "project"
-	CardinalityWorkspace CardinalityClass = "workspace"
-	CardinalityAgentPool CardinalityClass = "agent_pool"
+	CardinalityNone       CardinalityClass = ""
+	CardinalityOrg        CardinalityClass = "organization"
+	CardinalityProject    CardinalityClass = "project"
+	CardinalityWorkspace  CardinalityClass = "workspace"
+	CardinalityAgentPool  CardinalityClass = "agent_pool"
+	CardinalityModulePair CardinalityClass = "module_version"
 )
 
 // IsValid reports whether c is a recognized bounded cardinality class.
 func (c CardinalityClass) IsValid() bool {
 	switch c {
-	case CardinalityOrg, CardinalityProject, CardinalityWorkspace, CardinalityAgentPool:
+	case CardinalityOrg, CardinalityProject, CardinalityWorkspace, CardinalityAgentPool, CardinalityModulePair:
 		return true
 	default:
 		return false
@@ -154,6 +155,8 @@ const (
 	AttrOrganizationID = "hcp.organization.id"
 	AttrProjectID      = "hcp.project.id"
 	AttrWorkspaceID    = "hcp.workspace.id"
+	AttrWorkspaceName  = "workspace_name"
+	AttrProjectName    = "project_name"
 
 	AttrExecutionMode = "execution_mode"
 	AttrLockState     = "lock_state"
@@ -162,6 +165,7 @@ const (
 	AttrOperation     = "operation"
 	AttrSource        = "source"
 	AttrResult        = "result"
+	AttrDriftState    = "drift_state"
 	AttrPool          = "pool"
 	AttrStatus        = "status"
 	AttrEnforcement   = "enforcement"

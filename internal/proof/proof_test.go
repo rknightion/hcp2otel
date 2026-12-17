@@ -16,6 +16,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/rknightion/hcp2otel/internal/app"
 	"github.com/rknightion/hcp2otel/internal/config"
@@ -112,12 +113,12 @@ scheduler:
   requests_per_second: 500
   organization_runs_per_minute: 1000
   workers: 4
-  # Keep inventory/assessments intervals >= 30s so 3*interval stale expiry
-  # never drops gauges while a loaded -race CI runner finishes a 10k sweep.
-  inventory_interval: 30s
+  # Measure one cold sweep. Neither a replacement scan nor stale expiry
+  # should interrupt its delivery within the 100s race-build budget.
+  inventory_interval: 2m
   runs_interval: 500ms
   runs_initial_lookback: 24h
-  assessments_interval: 30s
+  assessments_interval: 2m
   agents_interval: 500ms
   tokens_interval: 500ms
 checkpoint:
@@ -148,11 +149,41 @@ webhook:
 	var lastDiag string
 	sweepDeadline := time.Now().Add(proofSweepTimeout())
 	sweepReady := false
+	seen := make(map[string]bool, 10000)
+	var logIndex, logsN, snapshotBytes int
 	for time.Now().Before(sweepDeadline) {
+		// Inspect each batch once. Repeatedly scraping and parsing thousands
+		// of time series during delivery competes with the instrumented child.
+		logs, next := otlpRecv.logsSince(logIndex)
+		logIndex = next
+		logsN += len(logs)
+		for _, lr := range logs {
+			// Inventory and assessment jobs run independently. Measure one
+			// complete record per workspace once both have published.
+			if lr.GetEventName() != workspaceEvent || OTLPAttr(lr.Attributes, "assessment_result") == "" {
+				continue
+			}
+			id := OTLPAttr(lr.Attributes, telemetry.AttrWorkspaceID)
+			if _, ok := up.workspaceByID[id]; !ok {
+				t.Fatalf("unexpected workspace snapshot ID %q", id)
+			}
+			if OTLPAttr(lr.Attributes, "action") != "workspace_snapshot" ||
+				OTLPAttr(lr.Attributes, "workspace_name") == "" || OTLPAttr(lr.Attributes, "project_name") == "" {
+				t.Fatalf("missing action or name on %s", id)
+			}
+			if !seen[id] {
+				snapshotBytes += proto.Size(lr)
+				seen[id] = true
+			}
+		}
+		if len(seen) != 10000 {
+			lastDiag = fmt.Sprintf("logs=%d unique_snapshots=%d", logsN, len(seen))
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
 		latest := otlpRecv.LatestMetrics()
 		ws, ok := SumOTLPScope(latest, telemetry.MetricWorkspaceCount, telemetry.ScopeOrganization, "org-proof-01")
 		oAsmt, oAOK := SumOTLPScope(latest, telemetry.MetricAssessmentCount, telemetry.ScopeOrganization, "org-proof-01")
-		logsN := len(otlpRecv.AllLogs())
 		spansN := len(otlpRecv.AllSpans())
 		fams, _, pErr := ScrapeProm(promURL)
 		if pErr != nil {
@@ -166,9 +197,10 @@ webhook:
 		_, otlpWSIDs := CountOTLPDataPoints(latest)
 		lastDiag = fmt.Sprintf("otlp_ws=(%v,%v) otlp_asmt=(%v,%v) logs=%d spans=%d prom_ws=(%v,%v) prom_asmt=(%v,%v) promWSIDs=%d otlpWSIDs=%d",
 			ws, ok, oAsmt, oAOK, logsN, spansN, pWS, pOK, pAsmt, pAOK, len(promWSIDs), len(otlpWSIDs))
-		if ok && ws == 10000 && oAOK && oAsmt == 10000 && logsN > 0 && spansN > 0 &&
+		if ok && ws == 10000 && oAOK && oAsmt == 10000 && logsN >= 10000 && spansN > 0 &&
 			pOK && pAOK && pWS == 10000 && pAsmt == 10000 &&
-			len(promWSIDs) == 1000 && len(otlpWSIDs) == 1000 {
+			len(promWSIDs) == 1000 && len(otlpWSIDs) == 1000 && otlpRecv.HasMetric("hcp.terraform.module.workspace.count") {
+			t.Logf("MEASUREMENT complete_workspace_snapshots: unique=%d protobuf_log_record_bytes=%d", len(seen), snapshotBytes)
 			sweepReady = true
 			break
 		}
@@ -211,6 +243,7 @@ webhook:
 	}{
 		{telemetry.MetricWorkspaceCount, "hcp_terraform_workspace_count", float64(up.ExpectedTotalWorkspaces)},
 		{telemetry.MetricResourceCount, "hcp_terraform_resource_count", float64(up.ExpectedTotalResources)},
+		{"hcp.terraform.resource.all.count", "hcp_terraform_resource_all_count", float64(up.ExpectedTotalResources + 2*up.ExpectedTotalWorkspaces)},
 		{telemetry.MetricAssessmentCount, "hcp_terraform_assessment_count", float64(up.ExpectedTotalWorkspaces)},
 		{telemetry.MetricCardinalityExcluded, "hcp2otel_cardinality_excluded", 9000},
 	} {
@@ -224,6 +257,7 @@ webhook:
 	// 2. Project-scope rollups across all 10 projects sum to all 10,000 workspaces and resources.
 	projWS := SumPromByProject(promFams, "hcp_terraform_workspace_count", "org-proof-01")
 	projRes := SumPromByProject(promFams, "hcp_terraform_resource_count", "org-proof-01")
+	projAll := SumPromByProject(promFams, "hcp_terraform_resource_all_count", "org-proof-01")
 	if len(projWS) != 10 || len(projRes) != 10 {
 		t.Fatalf("expected 10 project rollups, got ws=%d res=%d", len(projWS), len(projRes))
 	}
@@ -233,6 +267,9 @@ webhook:
 		}
 		if int(projRes[pid]) != up.ExpectedProjectResource[pid] {
 			t.Errorf("project %s resource_count = %v, want %d", pid, projRes[pid], up.ExpectedProjectResource[pid])
+		}
+		if want := up.ExpectedProjectResource[pid] + 2*wantCount; int(projAll[pid]) != want {
+			t.Errorf("project %s resource_all_count = %v, want %d", pid, projAll[pid], want)
 		}
 	}
 
@@ -246,7 +283,7 @@ webhook:
 		t.Fatalf("OTLP admitted workspace IDs = %d, want 1000", len(otlpWSIDs))
 	}
 	if promSeriesTotal > 76754 {
-		t.Fatalf("Prometheus series count %d exceeded 76,754 reference budget", promSeriesTotal)
+		t.Fatalf("Prometheus series count %d exceeded the 76,754 series regression threshold", promSeriesTotal)
 	}
 
 	// Measure observed collection lag and process RSS while running.
@@ -289,6 +326,17 @@ webhook:
 		t.Fatalf("stat checkpoint.db: %v", err)
 	}
 	reqTotal, byStatus, _ := up.RequestStats()
+	var modulePages int
+	for _, req := range up.RequestTimestamps("/explorer") {
+		if req.ExplorerType == "modules" {
+			modulePages++
+		}
+	}
+	registryPages := len(up.RequestTimestamps("/registry-modules"))
+	if modulePages != 1 || registryPages != 1 || len(up.RequestTimestamps("/registry-providers")) > 0 {
+		t.Fatalf("expected one default module scan with one page from each source and no provider reads, got Explorer=%d registry=%d", modulePages, registryPages)
+	}
+	t.Logf("MEASUREMENT default_module_scan: explorer_pages=%d registry_pages=%d", modulePages, registryPages)
 
 	metricsRaw, logsRaw, tracesRaw := otlpRecv.RawPayloads()
 	scanRes, err := ScanAllSurfaces(canaries, SurfaceData{
@@ -582,6 +630,8 @@ terraform:
       id: org-proof-01
       principal: proof-reader
       token_file: %q
+      signals:
+        snapshot_interval: 300ms
       audit:
         enabled: true
         token_file: %q
@@ -703,7 +753,13 @@ admin:
 	otlpRecv.Reset()
 	otlpRecv.SetLogsStatus(http.StatusServiceUnavailable)
 	sinkBlockStart := time.Now()
-	for i := range 12 {
+	WaitUntil(t, 8*time.Second, "workspace snapshots refused by the log receiver", func() bool {
+		otlpRecv.mu.Lock()
+		defer otlpRecv.mu.Unlock()
+		return otlpRecv.failedSnapshots > 0
+	})
+	const blockedRuns, blockedAudits = 12, 160
+	for i := range blockedRuns {
 		up.AddRun(fmt.Sprintf("run-outbox-%02d", i), "ws-proof-00001", "applied", time.Now().UTC().Add(time.Duration(i)*time.Millisecond))
 	}
 
@@ -734,7 +790,7 @@ admin:
 					if status.Drops.OutboxBytes > 65536 {
 						t.Fatalf("outbox exceeded 65536 byte cap: %d", status.Drops.OutboxBytes)
 					}
-					if ok && comp >= preOutboxCompleted+12 && status.Ready && status.Drops.OutboxBytes > 0 && status.Drops.OutboxRecords > 0 {
+					if ok && comp >= preOutboxCompleted+blockedRuns && status.Ready && status.Drops.OutboxBytes > 0 && status.Drops.OutboxRecords > 0 {
 						committedOutbox = true
 						break
 					}
@@ -749,8 +805,12 @@ admin:
 	}
 
 	// Now push enough audit events to hit the 64 KiB max_outbox_bytes cap and confirm bounded outbox.
-	for i := range 160 {
-		up.AddAuditEvent(fmt.Sprintf("aud-outbox-%03d", i), time.Now().UTC().Add(time.Duration(i)*time.Millisecond), "apply")
+	// Use full-length synthetic IDs so the first durable audit chunk alone
+	// puts the outbox under pressure, even after all startup events drain.
+	const auditID = "aud-outbox-synthetic-assessment-%03d"
+	auditTime := time.Now().UTC().Add(-time.Second)
+	for i := range blockedAudits {
+		up.AddAuditEvent(fmt.Sprintf(auditID, i), auditTime.Add(time.Duration(i)*time.Millisecond), "apply")
 	}
 	WaitUntil(t, 8*time.Second, "outbox hits bounded cap <= 65536 bytes", func() bool {
 		st, raw, err := HTTPGet(adminBase + "/status")
@@ -770,10 +830,14 @@ admin:
 		if status.Drops.OutboxBytes > 65536 {
 			t.Fatalf("outbox exceeded 65536 byte cap: %d", status.Drops.OutboxBytes)
 		}
+		if lastOutbox != status.Drops.OutboxBytes {
+			lastOutbox = status.Drops.OutboxBytes
+			t.Logf("queued %d records (%d bytes)", status.Drops.OutboxRecords, lastOutbox)
+		}
 		return status.Ready && status.Drops.OutboxBytes > 40000 && status.Drops.OutboxRecords > 0
 	})
 
-	// Recover OTLP /v1/logs sink -> verify outbox drains to 0 and all 12 queued run events arrive in order.
+	// Recover OTLP /v1/logs. Require every queued run and audit event by ID.
 	otlpRecv.SetLogsStatus(0)
 	var outboxRunOrder []int
 	WaitUntil(t, 12*time.Second, "outbox drains completely to 0 bytes after OTLP sink recovery", func() bool {
@@ -809,13 +873,18 @@ admin:
 				}
 			}
 		}
-		for i := range 12 {
+		for i := range blockedRuns {
 			if !seen[fmt.Sprintf("run:run-outbox-%02d:status:applied", i)] {
 				return false
 			}
 		}
+		for i := range blockedAudits {
+			if !seen[fmt.Sprintf(auditID, i)] {
+				return false
+			}
+		}
 		outboxRunOrder = order
-		return len(order) >= 12
+		return len(order) >= blockedRuns
 	})
 	if !slices.IsSorted(outboxRunOrder) {
 		t.Fatalf("outbox run events delivered out of order: %v", outboxRunOrder)

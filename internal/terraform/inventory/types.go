@@ -22,6 +22,7 @@ type OrgInventory struct {
 	OrganizationID    string
 	Host              string
 	CollectedAt       time.Time
+	ExpiresAt         time.Time
 	ExplorerAvailable bool
 	Projects          map[string]ProjectRecord
 	Workspaces        map[string]WorkspaceRecord
@@ -48,8 +49,7 @@ func (o OrgInventory) Clone() OrgInventory {
 }
 
 // ProjectRecord describes a visible HCP Terraform project joined by immutable ID.
-// Name is retained strictly for safe internal joins and must never be emitted as
-// a metric label.
+// Name is the upstream value and must be sanitised before export.
 type ProjectRecord struct {
 	ID   string
 	Name string
@@ -59,16 +59,20 @@ type ProjectRecord struct {
 // Explorer and workspace metadata by immutable workspace ID.
 type WorkspaceRecord struct {
 	ID                 string
+	Name               string // Exact name for Explorer joins. Sanitise before export.
 	ProjectID          string
 	ExecutionMode      string
 	Locked             bool
+	LockState          string // Distinguishes unknown from an explicitly unlocked workspace.
 	TerraformVersion   string
-	ResourceCount      *int
+	ResourceCount      *int // Explorer current-rum-count, nil when unknown.
+	ResourceAllCount   *int // Workspace resource-count, independent of Explorer.
 	CurrentRunID       string
 	CurrentRunStatus   string
 	AssessmentsEnabled bool
 	AgentPoolID        string
 	AutoApply          bool
+	AutoApplyKnown     bool // False when auto-apply is absent or null.
 	Drifted            *bool
 	AllChecksSucceeded *bool
 	UpdatedAt          time.Time
@@ -94,10 +98,8 @@ type WorkspaceRecord struct {
 // Clone returns a deep copy of w with pointer fields copied independently.
 func (w WorkspaceRecord) Clone() WorkspaceRecord {
 	out := w
-	if w.ResourceCount != nil {
-		v := *w.ResourceCount
-		out.ResourceCount = &v
-	}
+	out.ResourceCount = cloneInt(w.ResourceCount)
+	out.ResourceAllCount = cloneInt(w.ResourceAllCount)
 	if w.Drifted != nil {
 		v := *w.Drifted
 		out.Drifted = &v

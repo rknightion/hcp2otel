@@ -61,6 +61,16 @@ terraform:
         cost_estimates: true
         tokens: true
         actor_ids: true
+      signals:
+        names: {metrics: false}
+        workspace_detail: {logs: false}
+        assessment_detail: {metrics: false, logs: false}
+        snapshot_interval: 45m
+        module_usage:
+          metrics: false
+          limit: 0
+          include: ['^example/', '^sandbox/']
+          exclude: ['/retired/']
       native_metrics:
         enabled: true
         token_file: /run/secrets/native
@@ -108,6 +118,15 @@ otlp:
 	if !org0.Collectors.InventoryEnabled() || !org0.Collectors.RunsEnabled() || !org0.Collectors.AssessmentsEnabled() || !org0.Collectors.AgentsEnabled() {
 		t.Errorf("org0 default collectors should be enabled")
 	}
+	defaults := org0.Signals
+	if !defaults.Names.MetricsEnabled() || !defaults.Names.LogsEnabled() ||
+		!defaults.AssessmentDetail.MetricsEnabled() || !defaults.AssessmentDetail.LogsEnabled() ||
+		!defaults.WorkspaceDetail.MetricsEnabled() || !defaults.WorkspaceDetail.LogsEnabled() ||
+		!defaults.ModuleUsage.MetricsEnabled() || !defaults.ModuleUsage.LogsEnabled() ||
+		defaults.ModuleUsage.PairLimit() != 500 || !defaults.ModuleUsage.Matches("any/module/cloud") ||
+		defaults.SnapshotEvery() != time.Hour {
+		t.Error("expected both outputs for all datasets, all modules with 500 pairs and hourly snapshots")
+	}
 
 	org1 := cfg.Terraform.Organizations[1]
 	if org1.EffectiveName() != "sandbox-eu" {
@@ -118,6 +137,16 @@ otlp:
 	}
 	if org1.Collectors.AssessmentsEnabled() {
 		t.Errorf("org1 assessments should be false when explicitly disabled")
+	}
+	s := org1.Signals
+	if s.Names.MetricsEnabled() || !s.Names.LogsEnabled() || !s.WorkspaceDetail.MetricsEnabled() || s.WorkspaceDetail.LogsEnabled() ||
+		s.AssessmentDetail.MetricsEnabled() || s.AssessmentDetail.LogsEnabled() || s.ModuleUsage.MetricsEnabled() ||
+		!s.ModuleUsage.LogsEnabled() || s.ModuleUsage.PairLimit() != 0 || s.SnapshotEvery() != 45*time.Minute {
+		t.Error("per-organisation output overrides or explicit zero module limit lost")
+	}
+	if !s.ModuleUsage.Matches("example/network/cloud") || !s.ModuleUsage.Matches("sandbox/network/cloud") ||
+		s.ModuleUsage.Matches("example/retired/cloud") || s.ModuleUsage.Matches("third/network/cloud") {
+		t.Error("expected either include pattern to select a module unless excluded")
 	}
 	if !org1.Collectors.Policies || !org1.Collectors.CostEstimates || !org1.Collectors.Tokens || !org1.Collectors.ActorIDs {
 		t.Errorf("org1 opt-in collectors expected true")
@@ -857,6 +886,33 @@ otlp:
 				t.Fatalf("secret canary %q leaked in error message: %v", canary, err)
 			}
 		})
+	}
+}
+
+func TestLoadBytes_SignalValidation(t *testing.T) {
+	const doc = `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOKEN
+      signals: %s
+otlp: {enabled: false}
+prometheus: {enabled: true}
+`
+	opts := baseOpts(map[string]string{"TOKEN": "synthetic"}, nil)
+	for _, tc := range []struct{ signals, wantErr string }{
+		{"{names: {logs: true}, module_usage: {logs: true, metrics: false}}", ""},
+		{"{names: {log: false}}", "field log"},
+		{"{workspace_detail: {metrics: false, metrics: true}}", "metrics"},
+		{"{snapshot_interval: -1m}", "signals.snapshot_interval"},
+		{"{module_usage: {limit: -1}}", "signals.module_usage.limit"},
+		{"{module_usage: {include: ['[']}}", "signals.module_usage.include[0]"},
+		{"{module_usage: {exclude: ['^ok/', '(']}}", "signals.module_usage.exclude[1]"},
+	} {
+		_, err := config.LoadBytes(fmt.Appendf(nil, doc, tc.signals), opts)
+		if (tc.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("signals %s: got %v, expected error containing %q (empty for success)", tc.signals, err, tc.wantErr)
+		}
 	}
 }
 

@@ -67,6 +67,7 @@ type localOTLPReceiver struct {
 	traceRequests   []*collectortracepb.ExportTraceServiceRequest
 	rawPayloads     []string
 	logStatusCode   int
+	refusedRunIDs   map[string]bool
 	partialRejectN  int64
 	partialRejectMs string
 }
@@ -155,6 +156,19 @@ func (r *localOTLPReceiver) handleLogs(w http.ResponseWriter, req *http.Request)
 	if failCode == 0 {
 		r.logRequests = append(r.logRequests, &pb)
 		r.rawPayloads = append(r.rawPayloads, string(body))
+	} else {
+		for _, resource := range pb.ResourceLogs {
+			for _, scope := range resource.ScopeLogs {
+				for _, record := range scope.LogRecords {
+					if record.GetEventName() == "hcp.terraform.run.transition" {
+						if r.refusedRunIDs == nil {
+							r.refusedRunIDs = make(map[string]bool)
+						}
+						r.refusedRunIDs[otlpAttr(record.Attributes, "event.id")] = true
+					}
+				}
+			}
+		}
 	}
 	r.mu.Unlock()
 
@@ -622,7 +636,7 @@ func TestService_DualMode_TwoOrgs_ExactOTLPAndPrometheusAgreement(t *testing.T) 
 		{telemetry.MetricWorkspaceCount, "hcp_terraform_workspace_count", "org-example-01", 5},
 		{telemetry.MetricWorkspaceCount, "hcp_terraform_workspace_count", "org-sandbox-02", 1},
 		{telemetry.MetricResourceCount, "hcp_terraform_resource_count", "org-example-01", 186},
-		{telemetry.MetricResourceCount, "hcp_terraform_resource_count", "org-sandbox-02", 3},
+		{telemetry.MetricResourceAllCount, "hcp_terraform_resource_all_count", "org-sandbox-02", 3},
 		{telemetry.MetricRunActive, "hcp_terraform_run_active", "org-example-01", 1},
 		{telemetry.MetricRunCompleted, "hcp_terraform_run_completed_total", "org-example-01", 4},
 		{telemetry.MetricRunCompleted, "hcp_terraform_run_completed_total", "org-sandbox-02", 1},
@@ -647,6 +661,12 @@ func TestService_DualMode_TwoOrgs_ExactOTLPAndPrometheusAgreement(t *testing.T) 
 		}
 	}
 
+	if _, ok := sumOTLPMetricOrgScope(otlpLatest, telemetry.MetricResourceCount, "org-sandbox-02"); ok {
+		t.Error("OTLP published a workspace total as unknown RUM")
+	}
+	if _, ok := sumPromOrgScope(promFams, "hcp_terraform_resource_count", "org-sandbox-02"); ok {
+		t.Error("Prometheus published a workspace total as unknown RUM")
+	}
 	// Verify no canary tokens leaked into Prometheus exposition, /status, or OTLP payloads.
 	statusCode, statusBytes := httpGetBytes(t, svc.AdminURL()+"/status")
 	if statusCode != http.StatusOK {

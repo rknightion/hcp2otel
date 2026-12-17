@@ -1,0 +1,58 @@
+[
+  {
+    "id": "usage-net-01",
+    "type": "visibility-module",
+    "attributes": {
+      "name": "network",
+      "source": "app.terraform.io/example-org/network/aws",
+      "version": "1.0.0",
+      "workspace-count": 2,
+      "workspaces": "compute-prod, dns-global"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "usage-net-02",
+    "type": "visibility-module",
+    "attributes": {
+      "name": "network",
+      "source": "app.terraform.io/example-org/network/aws",
+      "version": "1.1.0",
+      "workspace-count": 1,
+      "workspaces": "storage-edge"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "usage-net-03",
+    "type": "visibility-module",
+    "attributes": {
+      "name": "network",
+      "source": "app.terraform.io/example-org/network/aws",
+      "version": "1.2.0",
+      "workspace-count": 1,
+      "workspaces": "network-core"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  },
+  {
+    "id": "usage-identity-01",
+    "type": "visibility-module",
+    "attributes": {
+      "name": "identity",
+      "source": "app.terraform.io/example-org/identity/aws",
+      "version": "2.0.0",
+      "workspace-count": 1,
+      "workspaces": "iam-baseline"
+    },
+    "relationships": {
+      "organization": { "data": { "id": "example-org", "type": "organizations" } }
+    }
+  }
+]

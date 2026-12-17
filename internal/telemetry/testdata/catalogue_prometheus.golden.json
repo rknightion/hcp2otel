@@ -43,11 +43,115 @@
     ]
   },
   {
+    "otlp_name": "hcp.terraform.workspace.info",
+    "family_name": "hcp_terraform_workspace_info",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_workspace_info"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "scope": "scope",
+      "workspace_name": "workspace_name"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      },
+      {
+        "Key": "workspace_name",
+        "Value": "café-dev"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.project.info",
+    "family_name": "hcp_terraform_project_info",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_project_info"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "project_name": "project_name",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "project_name",
+        "Value": "Example Project"
+      },
+      {
+        "Key": "scope",
+        "Value": "project"
+      }
+    ]
+  },
+  {
     "otlp_name": "hcp.terraform.resource.count",
     "family_name": "hcp_terraform_resource_count",
     "type": "gauge",
     "series_names": [
       "hcp_terraform_resource_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.resource.all.count",
+    "family_name": "hcp_terraform_resource_all_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_resource_all_count"
     ],
     "series_per_point": 1,
     "label_map": {
@@ -632,6 +736,44 @@
     ]
   },
   {
+    "otlp_name": "hcp.terraform.assessment.resource.count",
+    "family_name": "hcp_terraform_assessment_resource_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_assessment_resource_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "drift_state": "drift_state",
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "hcp.workspace.id": "hcp_workspace_id",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "drift_state",
+        "Value": "drifted"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "hcp_workspace_id",
+        "Value": "ws-synth001"
+      },
+      {
+        "Key": "scope",
+        "Value": "workspace"
+      }
+    ]
+  },
+  {
     "otlp_name": "hcp.terraform.agent.count",
     "family_name": "hcp_terraform_agent_count",
     "type": "gauge",
@@ -1019,6 +1161,125 @@
       {
         "Key": "scope",
         "Value": "organization"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.module.workspace.count",
+    "family_name": "hcp_terraform_module_workspace_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_module_workspace_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "module": "module",
+      "module_version": "module_version",
+      "scope": "scope",
+      "source_type": "source_type",
+      "version_status": "version_status"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "module",
+        "Value": "example/network/aws"
+      },
+      {
+        "Key": "module_version",
+        "Value": "1.2.3"
+      },
+      {
+        "Key": "scope",
+        "Value": "project"
+      },
+      {
+        "Key": "source_type",
+        "Value": "private"
+      },
+      {
+        "Key": "version_status",
+        "Value": "current"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.module.latest_version.info",
+    "family_name": "hcp_terraform_module_latest_version_info",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_module_latest_version_info"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "hcp.organization.id": "hcp_organization_id",
+      "module": "module",
+      "module_version": "module_version",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "module",
+        "Value": "example/network/aws"
+      },
+      {
+        "Key": "module_version",
+        "Value": "1.2.3"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ]
+  },
+  {
+    "otlp_name": "hcp.terraform.module.adoption.count",
+    "family_name": "hcp_terraform_module_adoption_count",
+    "type": "gauge",
+    "series_names": [
+      "hcp_terraform_module_adoption_count"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "adoption": "adoption",
+      "hcp.organization.id": "hcp_organization_id",
+      "hcp.project.id": "hcp_project_id",
+      "module": "module",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "adoption",
+        "Value": "latest"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "hcp_project_id",
+        "Value": "prj-synth001"
+      },
+      {
+        "Key": "module",
+        "Value": "example/network/aws"
+      },
+      {
+        "Key": "scope",
+        "Value": "project"
       }
     ]
   }

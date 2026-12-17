@@ -117,6 +117,7 @@ func (c *Config) ApplyDefaults() {
 		if org.Collectors.Agents == nil {
 			org.Collectors.Agents = boolPtr(true)
 		}
+		org.Signals.applyDefaults()
 
 		if org.Audit.APIURL == "" {
 			org.Audit.APIURL = org.APIURL
@@ -534,6 +535,9 @@ func (c Config) Validate() error {
 
 		// Collector sub-flag dependency checks.
 		if err := validateCollectorFlags(prefix+".collectors", org.Collectors); err != nil {
+			return err
+		}
+		if err := org.Signals.validate(prefix + ".signals"); err != nil {
 			return err
 		}
 
