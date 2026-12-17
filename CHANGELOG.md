@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.2.0](https://github.com/rknightion/hcp2otel/compare/v0.1.0...v0.2.0) (2026-12-17)
+## [0.2.0](https://github.com/rknightion/hcp2otel/releases/tag/v0.2.0) (2026-12-17)
 
 
 ### ⚠ BREAKING CHANGES

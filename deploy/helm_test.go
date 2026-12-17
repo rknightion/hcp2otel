@@ -70,11 +70,12 @@ func TestHelmChartMetadataAndSchema(t *testing.T) {
 	if meta.Name != "hcp2otel" {
 		t.Errorf("Chart.yaml name = %q, want hcp2otel", meta.Name)
 	}
-	if meta.Version != "0.1.0" {
-		t.Errorf("Chart.yaml version = %q, want 0.1.0", meta.Version)
+	wantVersion := loadManifestVersion(t, repoRoot(t))
+	if meta.Version != wantVersion {
+		t.Errorf("Chart.yaml version = %q, want %q", meta.Version, wantVersion)
 	}
-	if meta.AppVersion != "0.1.0" {
-		t.Errorf("Chart.yaml appVersion = %q, want 0.1.0", meta.AppVersion)
+	if meta.AppVersion != wantVersion {
+		t.Errorf("Chart.yaml appVersion = %q, want %q", meta.AppVersion, wantVersion)
 	}
 
 	schemaPath := filepath.Join(cdir, "values.schema.json")
