@@ -57,7 +57,7 @@ The dashboard counts `clean` as healthy. Unhealthy includes `drifted`, `assessme
 
 Use **Unhealthy workspaces by name** to compare drifted and undrifted resource counts alongside the result. Missing counts are unknown. The dashboard [joins names by ID](operator-guide.md#join-names-to-metrics) from the latest available workspace and project info series. When a name is missing, the workspace table retains the ID. Project totals include workspaces beyond the metric limit. The table and group breakdowns cover admitted workspaces only.
 
-**Group regex** takes the first capture from each workspace name. The default `([^-]+).*` groups `payments-dev` and `payments-prod` under `payments`. To group by the final suffix instead, enter `.*-([^-]+)`. A missing name or unmatched expression leaves the group empty. Expand **Project, group and result** to see how each project contributes.
+**Group regex** takes the first capture from each workspace name. The default `([^-]+).*` groups `payments-dev` and `payments-prod` under `payments`. To group by the final suffix instead, enter `.*-([^-]+)`. Enter backslashes once, as in `([a-z]+)-\d+` for `payments-42`. To match a literal backtick, use `\x60`. A missing name or unmatched expression leaves the group empty. Expand **Project, group and result** to see how each project contributes.
 
 **Latest 20 health changes** shows confirmed changes in the selected projects and time range. Open an entry to compare the previous and current results. The [first reading after a gap](operator-guide.md#read-snapshots-and-health-changes) establishes a baseline.
 

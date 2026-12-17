@@ -422,6 +422,15 @@ func TestObservability_GrafanaProvisioningAndDashboards(t *testing.T) {
 				validatePanelQueries(t, p, entries, &logQueries, &metricQueries)
 			}
 		}
+		if title == "Health and drift" {
+			// A quoted PromQL string would parse a user-entered \d as a string
+			// escape before label_replace could interpret it as an RE2 pattern.
+			const group = "${workspace_group:raw}"
+			exprs := metricQueries.String()
+			if n := strings.Count(exprs, "`"+group+"`"); n < 12 || n != strings.Count(exprs, group) {
+				t.Errorf("workspace grouping must preserve regex escapes in all label_replace calls, got %d raw strings", n)
+			}
+		}
 		for _, hint := range map[string][]string{
 			"Overview":             {"hcp_organization_id"},
 			"Health and drift":     {"drift_detected", "health_transition"},
