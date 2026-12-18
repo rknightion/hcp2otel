@@ -157,8 +157,8 @@ func TestStoreConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	if !store.StartedAt().Equal(clk.Now()) {
-		t.Fatalf("StartedAt = %v, want %v", store.StartedAt(), clk.Now())
+	if want := clk.Now().Add(time.Second); !store.StartedAt().Equal(want) {
+		t.Fatalf("StartedAt = %v, want %v", store.StartedAt(), want)
 	}
 	view := store.Read()
 	if view.Resource != res {
