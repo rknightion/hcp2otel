@@ -11,6 +11,15 @@ Public repository: keep examples and fixtures synthetic. Never commit credential
 organisation or tenant IDs, emails, hostnames or internal identifiers in any tracked file, issue
 or pull request. Run `just` with stdin from `/dev/null`.
 
+## Focused red proof
+
+Dispatch the pushed comparator and fix SHAs in parallel with the same selector. Check that the
+selected test fails as expected on the comparator and passes on the fix. Required PR checks still apply.
+
+```sh
+gh workflow run red-proof.yml --repo rknightion/hcp2otel -f ref="$sha" -f package=./internal/snapshot -f run_pattern='^TestStoreConfiguration$'
+```
+
 ## Queue
 
 - Never queue a `needs-triage` or `needs-owner` issue, or Renovate's Dependency Dashboard.
