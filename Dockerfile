@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.29
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d1bc0f00c05a24cd683dedbfc646002be4721ad993f09ea3f3188e55c2bfe319 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:c86144cee9ad7147914f483dad1b52a6442f6330eb5f092b9647d1719822990c AS builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH
