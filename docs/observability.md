@@ -101,12 +101,6 @@ Run these checks from the repository root. They use synthetic data and local lis
 # Validate PromQL syntax, rule semantics, freshness guards, and unit test scenarios
 promtool check rules deploy/alerts/hcp2otel-rules.yaml
 promtool test rules deploy/alerts/hcp2otel-rules-test.yaml
-
-# Run Go observability contract tests (dashboard, alerts, dual-mode OTLP/Prometheus parity)
-CGO_ENABLED=1 go test -race -count=1 -v ./deploy -run TestObservability
-
-# Run full repository gate
-just check </dev/null
 ```
 
 Use this disposable Docker container to check provisioning on the loopback interface. It grants anonymous admin access, so keep it local and use synthetic data only.

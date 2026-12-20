@@ -1,12 +1,12 @@
 # Kubernetes Helm chart
 
-The chart in [charts/hcp2otel](../charts/hcp2otel) deploys `hcp2otel` as a single-writer exporter on Kubernetes. It enforces one replica, `Recreate` upgrades over a dedicated `PersistentVolumeClaim`, read-only secret file mounts, hardened pod security defaults, and isolated webhook ingress.
+The chart in [charts/hcp2otel](https://github.com/rknightion/hcp2otel/tree/main/charts/hcp2otel) deploys `hcp2otel` as a single-writer exporter on Kubernetes. It enforces one replica, `Recreate` upgrades over a dedicated `PersistentVolumeClaim`, read-only secret file mounts, hardened pod security defaults, and isolated webhook ingress.
 
 ## Single-writer storage and `Recreate` upgrades
 
 `hcp2otel` stores run watermarks, pending OTLP outbox batches, and cumulative snapshot counters in `checkpoint.db` under `/var/lib/hcp2otel`, guarded by an exclusive file lock (`checkpoint.lock`). Concurrent pods sharing that directory would race on the lock and fail startup.
 
-Both [values.schema.json](../charts/hcp2otel/values.schema.json) and the chart templates enforce:
+Both [values.schema.json](https://github.com/rknightion/hcp2otel/blob/main/charts/hcp2otel/values.schema.json) and the chart templates enforce:
 
 - `replicaCount: 1` - values other than `1` are rejected, and `autoscaling` / HPA keys are forbidden.
 - `strategy.type: Recreate` - `RollingUpdate` is rejected so the old pod terminates and releases the volume before the new pod starts.
@@ -36,7 +36,7 @@ Set `otlp.resource_attributes` when your log store needs labels other than `serv
 
 ## Export profiles
 
-Three synthetic profiles live under [charts/hcp2otel/examples](../charts/hcp2otel/examples):
+Three synthetic profiles live under [charts/hcp2otel/examples](https://github.com/rknightion/hcp2otel/tree/main/charts/hcp2otel/examples):
 
 | Profile | File | Behaviour |
 | --- | --- | --- |
@@ -105,4 +105,4 @@ helm lint --strict charts/hcp2otel -f charts/hcp2otel/examples/values-metrics-on
 helm template hcp2otel charts/hcp2otel -f charts/hcp2otel/examples/values-dual.yaml
 ```
 
-The repository test suite in [deploy/helm_test.go](../deploy/helm_test.go) automates `helm lint --strict`, YAML manifest parsing, `internal/config` validation of the rendered `ConfigMap`, security and single-writer assertions, and negative validation checks.
+The repository test suite in [deploy/helm_test.go](https://github.com/rknightion/hcp2otel/blob/main/deploy/helm_test.go) automates `helm lint --strict`, YAML manifest parsing, `internal/config` validation of the rendered `ConfigMap`, security and single-writer assertions, and negative validation checks.

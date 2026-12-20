@@ -25,7 +25,7 @@ go build -trimpath -o bin/hcp2otel ./cmd/hcp2otel
 
 `--check-config` parses YAML strictly, resolves secret placeholders, checks listeners and export invariants, and exits without making network calls.
 
-Validate the clean-checkout demo configuration directly (uses synthetic placeholder files in [examples/demo](../examples/demo/README.md) containing `example-synthetic-token-placeholder`):
+Validate the clean-checkout demo configuration directly (uses synthetic placeholder files in [examples/demo](https://github.com/rknightion/hcp2otel/blob/main/examples/demo/README.md) containing `example-synthetic-token-placeholder`):
 
 ```sh
 ./bin/hcp2otel --check-config --config examples/demo/config.yaml
@@ -72,35 +72,6 @@ curl -fsS http://127.0.0.1:19464/metrics | grep -E '^(hcp_terraform_|hcp2otel_)'
 ```
 
 After 15 seconds, `--demo` flushes pending OTLP batches, closes its temporary `bbolt` state cleanly, prints an OTLP delivery summary (`metric batch(es)`, `log batch(es)`, `trace batch(es)`), and exits `0`.
-
-## 4. Run offline scale, privacy, and packaging checks
-
-Run the 10,000-workspace scale, recovery, and 5-surface privacy canary proof suite ([details](proof.md)):
-
-```sh
-CGO_ENABLED=1 go test -race -count=1 -timeout 3m -v ./internal/proof/...
-```
-
-Run documentation, schema, and clean-checkout smoke checks (`deploy/docs_test.go`), plus observability, Helm, and Compose offline checks:
-
-```sh
-CGO_ENABLED=1 go test -race -count=1 -v ./deploy -run TestDocs
-CGO_ENABLED=1 go test -race -count=1 -v ./deploy -run TestObservability
-```
-
-Optional offline chart and alert checks (when `helm` and `promtool` are installed):
-
-```sh
-helm lint --strict charts/hcp2otel -f charts/hcp2otel/examples/values-dual.yaml
-promtool check rules deploy/alerts/hcp2otel-rules.yaml
-promtool test rules deploy/alerts/hcp2otel-rules-test.yaml
-```
-
-Run the full local gate:
-
-```sh
-just check </dev/null
-```
 
 ## Next steps
 

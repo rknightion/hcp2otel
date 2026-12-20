@@ -10,6 +10,8 @@ Single-writer, strictly read-only (`GET` metadata only) exporter for **HCP Terra
 
 `hcp2otel` keeps one active writer per local `bbolt` state directory, shares rolling API rate budgets per credential principal, bounds per-workspace and per-module cardinality while preserving exact organisation and project rollups, and strips secrets, state payloads, variable values, emails and raw upstream error text across every output surface. Prometheus scrapes read published snapshots only and never call HCP Terraform upstream APIs.
 
+Full documentation is published at <https://m7kni.io/hcp2otel/>.
+
 **Before you connect an organisation**, check who can read your telemetry. Workspace and project names, module coordinates and versions are on by default. [Choose which details to export](docs/operator-guide.md#choose-which-details-to-export) to metrics and logs independently.
 
 ## Quick start
@@ -74,6 +76,8 @@ flowchart LR
 </picture>
 
 ## Documentation map
+
+The published site at <https://m7kni.io/hcp2otel/> carries the same pages as `docs/`.
 
 - **Start here**: [Offline Quick Start](docs/quickstart.md), [Operator Guide](docs/operator-guide.md) (collector permissions, rate budgets, sizing, privacy, [interpreting resource and assessment counts](docs/operator-guide.md#resource-and-assessment-counts) and recovery) and [Architecture and Design](DESIGN.md).
 - **API and signal contracts**: [read inventory](docs/reads.md), [API surface classification](docs/api-surface.md), [API evidence](docs/sources.md), [metric reference](docs/metrics.md) and [event and capacity notes](docs/events.md).
