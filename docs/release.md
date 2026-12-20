@@ -6,15 +6,15 @@
 
 Release versions are managed from a single source of truth:
 
-- [.release-please-manifest.json](../.release-please-manifest.json) tracks the current release version.
-- [release-please-config.json](../release-please-config.json) uses Conventional Commits (`release-type: go`) to update the manifest, `CHANGELOG.md`, and both `$.version` and `$.appVersion` in [charts/hcp2otel/Chart.yaml](../charts/hcp2otel/Chart.yaml).
+- [.release-please-manifest.json](https://github.com/rknightion/hcp2otel/blob/main/.release-please-manifest.json) tracks the current release version.
+- [release-please-config.json](https://github.com/rknightion/hcp2otel/blob/main/release-please-config.json) uses Conventional Commits (`release-type: go`) to update the manifest, `CHANGELOG.md`, and both `$.version` and `$.appVersion` in [charts/hcp2otel/Chart.yaml](https://github.com/rknightion/hcp2otel/blob/main/charts/hcp2otel/Chart.yaml).
 
 ## Explicit release approval workflow
 
 Release preparation and artifact publication use an intentional two-step approval flow so merging to `main` or creating a tag with `GITHUB_TOKEN` never publishes binaries, images, or charts unapproved:
 
-1. **Prepare and cut the release ([.github/workflows/release-please.yml](../.github/workflows/release-please.yml))** - self-contained workflow triggered only by `workflow_dispatch` with confirmation input `release-please` and gated by the GitHub `release` environment. Run it to open or update the release pull request, merge that pull request once ready, and re-run `release-please.yml` to tag `vX.Y.Z` and create the GitHub Release.
-2. **Explicitly publish release artifacts ([.github/workflows/release.yml](../.github/workflows/release.yml))** - because GitHub Actions suppresses automatic `release: published` workflow triggers for releases created by `GITHUB_TOKEN`, cutting a release with `release-please.yml` prints the required dispatch command in its job summary rather than publishing automatically. Run `release.yml` via `workflow_dispatch` and approve the `release` environment gate:
+1. **Prepare and cut the release ([.github/workflows/release-please.yml](https://github.com/rknightion/hcp2otel/blob/main/.github/workflows/release-please.yml))** - self-contained workflow triggered only by `workflow_dispatch` with confirmation input `release-please` and gated by the GitHub `release` environment. Run it to open or update the release pull request, merge that pull request once ready, and re-run `release-please.yml` to tag `vX.Y.Z` and create the GitHub Release.
+2. **Explicitly publish release artifacts ([.github/workflows/release.yml](https://github.com/rknightion/hcp2otel/blob/main/.github/workflows/release.yml))** - because GitHub Actions suppresses automatic `release: published` workflow triggers for releases created by `GITHUB_TOKEN`, cutting a release with `release-please.yml` prints the required dispatch command in its job summary rather than publishing automatically. Run `release.yml` via `workflow_dispatch` and approve the `release` environment gate:
 
 ```sh
 gh workflow run release.yml -f release_tag="vX.Y.Z" -f confirm=release
@@ -30,8 +30,8 @@ For release tag `v<version>` (for example `v0.1.0`), the release pipeline produc
 - **Checksums and signatures**: `hcp2otel_<version>_SHA256SUMS` and keyless Cosign Sigstore bundles (`*.sigstore.json`) signed via GitHub Actions OIDC.
 - **Software Bills of Materials (SBOMs)**: SPDX (`*.spdx.json`) and CycloneDX (`*.cdx.json`) documents generated with Syft for both binary archives and the container image, attached to the GitHub Release.
 - **SLSA build provenance**: `hcp2otel_<version>_SHA256SUMS.intoto.jsonl` attached to the GitHub Release and GitHub artifact attestations for the binary checksums and multi-arch container image.
-- **Multi-arch container image**: `ghcr.io/rknightion/hcp2otel:<version>` (`linux/amd64` and `linux/arm64`), built from [Dockerfile](../Dockerfile), scanned with Trivy, attested for build provenance, and signed with keyless Cosign.
-- **OCI Helm chart**: `oci://ghcr.io/rknightion/charts/hcp2otel:<version>` and `hcp2otel-<version>.tgz` attached to the GitHub Release, validated with `helm lint --strict`, `helm template`, and `helm package` against the selected release commit (and checked against Kubernetes API schemas by [deploy/helm_test.go](../deploy/helm_test.go)), and signed with keyless Cosign.
+- **Multi-arch container image**: `ghcr.io/rknightion/hcp2otel:<version>` (`linux/amd64` and `linux/arm64`), built from [Dockerfile](https://github.com/rknightion/hcp2otel/blob/main/Dockerfile), scanned with Trivy, attested for build provenance, and signed with keyless Cosign.
+- **OCI Helm chart**: `oci://ghcr.io/rknightion/charts/hcp2otel:<version>` and `hcp2otel-<version>.tgz` attached to the GitHub Release, validated with `helm lint --strict`, `helm template`, and `helm package` against the selected release commit (and checked against Kubernetes API schemas by [deploy/helm_test.go](https://github.com/rknightion/hcp2otel/blob/main/deploy/helm_test.go)), and signed with keyless Cosign.
 
 ## Verifying published artifacts
 

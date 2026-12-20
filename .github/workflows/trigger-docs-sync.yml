@@ -1,0 +1,39 @@
+name: Trigger Documentation Sync
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'docs.toml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: docs-sync-${{ github.repository }}
+  cancel-in-progress: true
+
+jobs:
+  trigger-sync:
+    name: trigger documentation sync
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - id: bao
+        uses: rknightion/.github/.github/actions/broker-token@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        with:
+          permission-set: docs-sync
+          role: docs-sync-hcp2otel
+          tailscale-client-id: ${{ secrets.TS_WIF_CLIENT_ID }}
+          tailscale-audience: ${{ secrets.TS_WIF_AUDIENCE }}
+      - uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
+        with:
+          token: ${{ steps.bao.outputs.token }}
+          repository: m7kni/m7kni-net-site
+          event-type: docs-update
+          client-payload: '{"repository": "hcp2otel"}'

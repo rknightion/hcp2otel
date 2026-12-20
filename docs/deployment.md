@@ -24,7 +24,7 @@ Single-architecture targets are `just build-linux-amd64` and `just build-linux-a
 
 ## Container image and Docker Compose
 
-The [Dockerfile](../Dockerfile) builds a static binary in a pinned Go builder stage and copies it into `gcr.io/distroless/static-debian12:nonroot`:
+The [Dockerfile](https://github.com/rknightion/hcp2otel/blob/main/Dockerfile) builds a static binary in a pinned Go builder stage and copies it into `gcr.io/distroless/static-debian12:nonroot`:
 
 - Runs as non-root `65532:65532`.
 - Pre-creates `/var/lib/hcp2otel` (`0750`, owned by `65532:65532`) so newly created named volumes inherit writable ownership.
@@ -37,7 +37,7 @@ Build the image locally:
 docker build -t hcp2otel:local .
 ```
 
-The synthetic Compose stack in [deploy/compose/docker-compose.yaml](../deploy/compose/docker-compose.yaml) and [deploy/compose/config.example.yaml](../deploy/compose/config.example.yaml) demonstrates the hardened runtime layout. Because standalone Docker Compose ignores `uid`, `gid`, and `mode` on file-backed secrets, set host ownership to `65532:65532` with mode `0400`:
+The synthetic Compose stack in [deploy/compose/docker-compose.yaml](https://github.com/rknightion/hcp2otel/blob/main/deploy/compose/docker-compose.yaml) and [deploy/compose/config.example.yaml](https://github.com/rknightion/hcp2otel/blob/main/deploy/compose/config.example.yaml) demonstrates the hardened runtime layout. Because standalone Docker Compose ignores `uid`, `gid`, and `mode` on file-backed secrets, set host ownership to `65532:65532` with mode `0400`:
 
 ```sh
 mkdir -p deploy/compose/secrets
@@ -52,12 +52,12 @@ Because `distroless` omits shells and HTTP clients, probe `http://127.0.0.1:8080
 
 ## Systemd host installation
 
-Install the static binary and hardened unit from [deploy/systemd/hcp2otel.service](../deploy/systemd/hcp2otel.service):
+Install the static binary and hardened unit from [deploy/systemd/hcp2otel.service](https://github.com/rknightion/hcp2otel/blob/main/deploy/systemd/hcp2otel.service):
 
 1. Copy the static binary for your host architecture to `/usr/local/bin/hcp2otel` (`chmod 0755`).
 2. Create `/etc/hcp2otel/secrets` (`chmod 0700`, owned by `root:root`) and place each token file inside with mode `0400`.
 3. Write `/etc/hcp2otel/config.yaml` with `token_file` pointing at `terraform-example-token` inside the unit's `CREDENTIALS_DIRECTORY` runtime path created by `LoadCredential`.
-4. Optionally copy [deploy/systemd/hcp2otel.env.example](../deploy/systemd/hcp2otel.env.example) to `/etc/default/hcp2otel` (`chmod 0600`).
+4. Optionally copy [deploy/systemd/hcp2otel.env.example](https://github.com/rknightion/hcp2otel/blob/main/deploy/systemd/hcp2otel.env.example) to `/etc/default/hcp2otel` (`chmod 0600`).
 5. Install `hcp2otel.service` to `/etc/systemd/system/hcp2otel.service` and enable it:
 
 ```sh

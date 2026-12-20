@@ -238,9 +238,9 @@ Then set the [dashboard log selector](observability.md#select-log-streams) to ma
 
 Ready-to-adapt synthetic profiles live under `examples/configs/`:
 
-- [OTLP-only minimal profile](../examples/configs/otlp-minimal.yaml) - default production shape pushing OTLP metrics, logs, and traces with Prometheus disabled (`prometheus.enabled: false`).
-- [Prometheus-only metrics profile](../examples/configs/prometheus-only.yaml) - pull-only mode (`otlp.enabled: false`, `prometheus.enabled: true`); disables OTLP logs and traces and rejects `audit.enabled: true`.
-- [Dual production profile](../examples/configs/dual-production.yaml) - multi-organisation OTLP (`gzip`) + Prometheus `/metrics`, opt-in YAML collectors (`policies`, `cost_estimates`, `run_details`, `tokens`, `stacks`, `registry`, `governance`, `state`, `subscriptions`, `vcs`), dedicated `audit` token, isolated `webhook` ingress, and the private `admin` status page.
+- [OTLP-only minimal profile](https://github.com/rknightion/hcp2otel/blob/main/examples/configs/otlp-minimal.yaml) - default production shape pushing OTLP metrics, logs, and traces with Prometheus disabled (`prometheus.enabled: false`).
+- [Prometheus-only metrics profile](https://github.com/rknightion/hcp2otel/blob/main/examples/configs/prometheus-only.yaml) - pull-only mode (`otlp.enabled: false`, `prometheus.enabled: true`); disables OTLP logs and traces and rejects `audit.enabled: true`.
+- [Dual production profile](https://github.com/rknightion/hcp2otel/blob/main/examples/configs/dual-production.yaml) - multi-organisation OTLP (`gzip`) + Prometheus `/metrics`, opt-in YAML collectors (`policies`, `cost_estimates`, `run_details`, `tokens`, `stacks`, `registry`, `governance`, `state`, `subscriptions`, `vcs`), dedicated `audit` token, isolated `webhook` ingress, and the private `admin` status page.
 
 Do not ingest both OTLP metrics and Prometheus scrapes into the same metrics backend without filtering, as both expose identical observations.
 
