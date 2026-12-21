@@ -103,7 +103,12 @@ func buildTraceSDKExporter(
 		if err != nil {
 			return nil, err
 		}
+		client, _, err := newHTTPClient(sig, insecure, timeout)
+		if err != nil {
+			return nil, err
+		}
 		httpOpts := []otlptracehttp.Option{
+			otlptracehttp.WithHTTPClient(client),
 			otlptracehttp.WithEndpointURL(u.String()),
 			otlptracehttp.WithTimeout(timeout),
 			otlptracehttp.WithRetry(otlptracehttp.RetryConfig{
@@ -123,10 +128,6 @@ func buildTraceSDKExporter(
 		}
 		if insecure {
 			httpOpts = append(httpOpts, otlptracehttp.WithInsecure())
-		} else if tlsCfg, err := buildTLSConfig(sig); err != nil {
-			return nil, err
-		} else if tlsCfg != nil {
-			httpOpts = append(httpOpts, otlptracehttp.WithTLSClientConfig(tlsCfg))
 		}
 		return otlptracehttp.New(ctx, httpOpts...)
 
