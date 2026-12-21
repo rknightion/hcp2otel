@@ -221,6 +221,8 @@ The workspace metric limit controls the number of individual workspaces in metri
 
 All configuration is strictly validated offline via `--check-config` against [the JSON Schema](config.schema.json) (`additionalProperties: false`, rejecting unknown keys, dual `*_env`/`*_file` secrets, duplicate org aliases/IDs/webhook paths, and conflicting listeners). Standard `OTEL_EXPORTER_OTLP_*` environment variables are honoured with explicit YAML settings taking precedence. See [the generated reference example](config.example.yaml) for every default field.
 
+OTLP/HTTP exporters do not follow redirects. A `3xx` response is an export failure, so set the endpoint to the collector's final URL.
+
 ### Resource attributes
 
 `otlp.resource_attributes` adds static attributes to the resource of OTLP metrics, logs and traces. `OTEL_RESOURCE_ATTRIBUTES` works too, and YAML wins for the same key. `hcp2otel` always sets `service.name`, `service.version` and `service.instance.id` itself: YAML may not set them, and the values in the variable are ignored. The attributes do not become Prometheus labels.

@@ -11,7 +11,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -127,36 +126,16 @@ func buildLogTransport(sig config.ResolvedOTLPSignal, signalSpecificEndpoint boo
 		if err != nil {
 			return nil, err
 		}
-		tr := &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   30 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          32,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: 1 * time.Second,
-		}
-		if !isInsecure {
-			tlsCfg, err := buildTLSConfig(sig)
-			if err != nil {
-				return nil, err
-			}
-			if tlsCfg != nil {
-				tr.TLSClientConfig = tlsCfg
-			}
+		client, tr, err := newHTTPClient(sig, isInsecure, timeout)
+		if err != nil {
+			return nil, err
 		}
 		return &httpLogTransport{
 			endpoint:    u.String(),
 			headers:     headers,
 			compression: comp,
-			client: &http.Client{
-				Transport: tr,
-				Timeout:   timeout,
-			},
-			transport: tr,
+			client:      client,
+			transport:   tr,
 		}, nil
 
 	case "grpc":

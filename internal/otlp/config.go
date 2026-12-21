@@ -6,10 +6,13 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -144,6 +147,42 @@ func buildTLSConfig(sig config.ResolvedOTLPSignal) (*tls.Config, error) {
 	}
 
 	return tlsCfg, nil
+}
+
+// newHTTPClient builds the client used by every OTLP/HTTP exporter. It never
+// follows redirects, so requests and their headers go only to the configured
+// endpoint; a 3xx response is an export failure.
+//
+// The SDK exporters ignore their own TLS and timeout options when given a
+// client, so both are applied here.
+func newHTTPClient(sig config.ResolvedOTLPSignal, insecure bool, timeout time.Duration) (*http.Client, *http.Transport, error) {
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	if !insecure {
+		tlsCfg, err := buildTLSConfig(sig)
+		if err != nil {
+			return nil, nil, err
+		}
+		tr.TLSClientConfig = tlsCfg
+	}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return client, tr, nil
 }
 
 func validateProtocolAndCompression(sig config.ResolvedOTLPSignal) (string, string, error) {

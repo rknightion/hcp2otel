@@ -109,7 +109,12 @@ func buildMetricSDKExporter(
 		if err != nil {
 			return nil, err
 		}
+		client, _, err := newHTTPClient(sig, insecure, timeout)
+		if err != nil {
+			return nil, err
+		}
 		httpOpts := []otlpmetrichttp.Option{
+			otlpmetrichttp.WithHTTPClient(client),
 			otlpmetrichttp.WithEndpointURL(u.String()),
 			otlpmetrichttp.WithTimeout(timeout),
 			otlpmetrichttp.WithRetry(otlpmetrichttp.RetryConfig{
@@ -129,10 +134,6 @@ func buildMetricSDKExporter(
 		}
 		if insecure {
 			httpOpts = append(httpOpts, otlpmetrichttp.WithInsecure())
-		} else if tlsCfg, err := buildTLSConfig(sig); err != nil {
-			return nil, err
-		} else if tlsCfg != nil {
-			httpOpts = append(httpOpts, otlpmetrichttp.WithTLSClientConfig(tlsCfg))
 		}
 		return otlpmetrichttp.New(ctx, httpOpts...)
 
