@@ -573,7 +573,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max(hcp2otel_collection_age_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
+                        "expr": "time() - min(io_m7kni_exporter_collector_last_success_timestamp_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
                         "editorMode": "code",
                         "legendFormat": "max age",
                         "instant": true,
@@ -620,7 +620,7 @@
         "spec": {
           "id": 10,
           "title": "Records dropped in 5m",
-          "description": "Increase across exporter drops. A missing counter has no sample.",
+          "description": "Logs, data points and spans that will not be sent again. No data means no export has failed.",
           "links": [{"title": "Open Exporter", "url": "/d/hcp2otel/hcp-terraform?${__all_variables}&from=${__from}&to=${__to}&dtab=exporter", "targetBlank": false}],
           "data": {
             "kind": "QueryGroup",
@@ -637,7 +637,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum(increase(hcp2otel_export_dropped_total{scope=~\"global|organization\"}[5m]))",
+                        "expr": "sum(increase(otel_sdk_exporter_log_exported_total{scope=\"global\",error_type!=\"\",error_type!~\"timeout|unavailable|rejected\"}[5m]) or increase(otel_sdk_exporter_metric_data_point_exported_total{scope=\"global\",error_type!=\"\"}[5m]) or increase(otel_sdk_exporter_span_exported_total{scope=\"global\",error_type!=\"\"}[5m]))",
                         "editorMode": "code",
                         "legendFormat": "dropped",
                         "instant": true,
@@ -2264,7 +2264,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max(hcp2otel_collection_age_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\",io_m7kni_exporter_collector_name=\"assessments\"})",
+                        "expr": "time() - min(io_m7kni_exporter_collector_last_success_timestamp_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\",io_m7kni_exporter_collector_name=\"assessments\"})",
                         "editorMode": "code",
                         "legendFormat": "collector age",
                         "instant": true,
@@ -7192,7 +7192,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "count(count by (service_instance_id) (target_info{service_name=\"hcp2otel\"} or hcp2otel_target_info{service_name=\"hcp2otel\"}))",
+                        "expr": "count(count by (service_instance_id) (target_info{service_name=\"hcp2otel\"}))",
                         "editorMode": "code",
                         "legendFormat": "instances",
                         "instant": true,
@@ -7321,7 +7321,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max(hcp2otel_collection_age_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
+                        "expr": "time() - min(io_m7kni_exporter_collector_last_success_timestamp_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
                         "editorMode": "code",
                         "legendFormat": "max age",
                         "instant": true,
@@ -7367,7 +7367,7 @@
         "spec": {
           "id": 108,
           "title": "Records dropped in 5m",
-          "description": "Increase in the dropped record counter across all signals.",
+          "description": "Logs, data points and spans that will not be sent again. No data means no export has failed.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -7384,7 +7384,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum(increase(hcp2otel_export_dropped_total{scope=~\"global|organization\"}[5m]))",
+                        "expr": "sum(increase(otel_sdk_exporter_log_exported_total{scope=\"global\",error_type!=\"\",error_type!~\"timeout|unavailable|rejected\"}[5m]) or increase(otel_sdk_exporter_metric_data_point_exported_total{scope=\"global\",error_type!=\"\"}[5m]) or increase(otel_sdk_exporter_span_exported_total{scope=\"global\",error_type!=\"\"}[5m]))",
                         "editorMode": "code",
                         "legendFormat": "dropped",
                         "instant": true,
@@ -7449,7 +7449,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max by (io_m7kni_exporter_collector_name) (hcp2otel_collection_age_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
+                        "expr": "time() - min by (io_m7kni_exporter_collector_name) (io_m7kni_exporter_collector_last_success_timestamp_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
                         "editorMode": "code",
                         "legendFormat": "{{io_m7kni_exporter_collector_name}}",
                         "instant": false,
@@ -7567,8 +7567,8 @@
         "kind": "Panel",
         "spec": {
           "id": 111,
-          "title": "Export Dropped Records by Signal & Reason",
-          "description": "Dropped records per second across all exporters by signal and reason.",
+          "title": "Records Lost by Exporter & Reason",
+          "description": "Records that no exporter will send again, per second by exporter type and reason.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -7585,9 +7585,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum by (signal, reason) (rate(hcp2otel_export_dropped_total{scope=~\"global|organization\"}[5m]))",
+                        "expr": "sum by (otel_component_type, error_type) (rate(otel_sdk_exporter_log_exported_total{scope=\"global\",error_type!=\"\",error_type!~\"timeout|unavailable|rejected\"}[5m])) or sum by (otel_component_type, error_type) (rate(otel_sdk_exporter_metric_data_point_exported_total{scope=\"global\",error_type!=\"\"}[5m])) or sum by (otel_component_type, error_type) (rate(otel_sdk_exporter_span_exported_total{scope=\"global\",error_type!=\"\"}[5m]))",
                         "editorMode": "code",
-                        "legendFormat": "{{signal}} / {{reason}}",
+                        "legendFormat": "{{otel_component_type}} / {{error_type}}",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -7629,7 +7629,7 @@
         "spec": {
           "id": 112,
           "title": "Failed Log Deliveries by Reason",
-          "description": "Log batches refused by the receiver per second. Repeated rejection needs investigation.",
+          "description": "Log records per second that the receiver did not accept and that wait for another attempt. Repeated rejection needs investigation.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -7646,9 +7646,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum by (signal, reason) (rate(hcp2otel_export_failed_total{scope=~\"global|organization\"}[5m]))",
+                        "expr": "sum by (error_type) (rate(otel_sdk_exporter_log_exported_total{scope=\"global\",error_type=~\"timeout|unavailable|rejected\"}[5m]))",
                         "editorMode": "code",
-                        "legendFormat": "{{signal}} / {{reason}}",
+                        "legendFormat": "{{error_type}}",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -8006,8 +8006,8 @@
         "kind": "Panel",
         "spec": {
           "id": 116,
-          "title": "Upstream HTTP Request Rate by Route & Status Class",
-          "description": "Requests per second by API route and status class. Global reads have no organisation identity.",
+          "title": "Upstream HTTP Request Rate by Route & Status",
+          "description": "Requests per second by API route and status code. An empty status means that no response arrived. Global reads have no organisation identity.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -8024,9 +8024,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum by (route_template, status_class) (rate(hcp2otel_request_count_total{scope=\"organization\",hcp_organization_id=~\"$organization\"}[5m]))",
+                        "expr": "sum by (route_template, http_response_status_code) (rate(http_client_request_duration_seconds_count{scope=\"organization\",hcp_organization_id=~\"$organization\"}[5m]))",
                         "editorMode": "code",
-                        "legendFormat": "{{route_template}} ({{status_class}})",
+                        "legendFormat": "{{route_template}} ({{http_response_status_code}})",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -8045,9 +8045,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum by (route_template, status_class) (rate(hcp2otel_request_count_total{scope=\"global\"}[5m]))",
+                        "expr": "sum by (route_template, http_response_status_code) (rate(http_client_request_duration_seconds_count{scope=\"global\",route_template!=\"\"}[5m]))",
                         "editorMode": "code",
-                        "legendFormat": "global {{route_template}} ({{status_class}})",
+                        "legendFormat": "global {{route_template}} ({{http_response_status_code}})",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -8091,9 +8091,9 @@
                     "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]
                   },
                   {"matcher": {"id": "byRegexp", "options": "/\\(429\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
-                  {"matcher": {"id": "byRegexp", "options": "/\\((4xx|5xx|error)\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]},
-                  {"matcher": {"id": "byRegexp", "options": "/\\(2xx\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]},
-                  {"matcher": {"id": "byRegexp", "options": "/\\(3xx\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]}
+                  {"matcher": {"id": "byRegexp", "options": "/\\((4([013-9][0-9]|2[0-8])|5[0-9]{2}|[a-z]+)?\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]},
+                  {"matcher": {"id": "byRegexp", "options": "/\\(2[0-9]{2}\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]},
+                  {"matcher": {"id": "byRegexp", "options": "/\\(3[0-9]{2}\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]}
                 ]
               }
             }
@@ -8104,7 +8104,7 @@
         "kind": "Panel",
         "spec": {
           "id": 117,
-          "title": "Upstream Rate-Limit (429) & Error (5xx/error) Rate",
+          "title": "Upstream Rate-Limit (429) & Error Rate",
           "description": "Rate-limited requests and server or transport errors per second over five minutes.",
           "links": [],
           "data": {
@@ -8122,9 +8122,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum by (route_template, status_class) (rate(hcp2otel_request_count_total{scope=~\"global|organization\",status_class=~\"429|5xx|error\"}[5m]))",
+                        "expr": "sum by (route_template, error_type) (rate(http_client_request_duration_seconds_count{scope=~\"global|organization\",route_template!=\"\",error_type=~\"429|5..|[a-z]+\"}[5m]))",
                         "editorMode": "code",
-                        "legendFormat": "{{route_template}} ({{status_class}})",
+                        "legendFormat": "{{route_template}} ({{error_type}})",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -8168,7 +8168,7 @@
                     "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]
                   },
                   {"matcher": {"id": "byRegexp", "options": "/\\(429\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
-                  {"matcher": {"id": "byRegexp", "options": "/\\((4xx|5xx|error)\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]}
+                  {"matcher": {"id": "byRegexp", "options": "/\\((4([013-9][0-9]|2[0-8])|5[0-9]{2}|[a-z]+)?\\)$/i"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]}
                 ]
               }
             }

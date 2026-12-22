@@ -241,7 +241,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 
 	budgetOpts := []schedule.BudgetOption{
 		schedule.WithBudgetClock(so.clock),
-		schedule.WithCounterWriter(snapStore),
+		schedule.WithRequestRecorder(snapStore),
 		schedule.WithCatalogue(cat),
 	}
 	if len(extraOverrides) > 0 {

@@ -124,6 +124,7 @@ func (c *Catalogue) RenderMarkdownReference() (string, error) {
 		)
 	}
 	fmt.Fprintf(&b, "| **Total** | | | | | | **%d** |\n", report.TotalSeries)
+	fmt.Fprintf(&b, "\nThe bound for `%s` assumes that every route returns every registered status code. In practice each route has 17 series for each outcome it has had, and most routes only ever return `200`.\n", MetricRequestDuration)
 
 	return b.String(), nil
 }

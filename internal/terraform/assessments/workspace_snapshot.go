@@ -9,6 +9,7 @@ import (
 
 	"github.com/rknightion/hcp2otel/internal/otlp"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
 )
@@ -33,16 +34,16 @@ func WorkspaceSnapshots(inv inventory.OrgInventory, health OrgAssessments, inclu
 		ws := inv.Workspaces[id]
 		attrs := workspaceAttributes(ws)
 		if wa, ok := health.Workspaces[id]; ok && includeHealth {
-			attrs["assessment_result"] = wa.Result.TelemetryValue()
-			putCount(attrs, "resources_drifted", wa.ResourcesDrifted)
-			putCount(attrs, "resources_undrifted", wa.ResourcesUndrifted)
-			putCount(attrs, "checks_passed", wa.ChecksPassed)
-			putCount(attrs, "checks_failed", wa.ChecksFailed)
-			putCount(attrs, "checks_errored", wa.ChecksErrored)
-			putCount(attrs, "checks_unknown", wa.ChecksUnknown)
+			attrs[telemetry.AttrAssessmentResult] = wa.Result.TelemetryValue()
+			putCount(attrs, telemetry.AttrResourcesDrifted, wa.ResourcesDrifted)
+			putCount(attrs, telemetry.AttrResourcesUndrifted, wa.ResourcesUndrifted)
+			putCount(attrs, telemetry.AttrChecksPassed, wa.ChecksPassed)
+			putCount(attrs, telemetry.AttrChecksFailed, wa.ChecksFailed)
+			putCount(attrs, telemetry.AttrChecksErrored, wa.ChecksErrored)
+			putCount(attrs, telemetry.AttrChecksUnknown, wa.ChecksUnknown)
 		}
 		events = append(events, otlp.LogEvent{
-			EventName:      "hcp.terraform.workspace.snapshot",
+			EventName:      semconv.TerraformWorkspaceSnapshotEvent,
 			Body:           "Workspace snapshot",
 			Action:         "workspace_snapshot",
 			OrganizationID: inv.OrganizationID,
@@ -55,44 +56,42 @@ func WorkspaceSnapshots(inv inventory.OrgInventory, health OrgAssessments, inclu
 }
 
 func workspaceAttributes(ws inventory.WorkspaceRecord) map[string]string {
-	attrs := map[string]string{"vcs_provider": ws.VCSProviderKind()}
+	attrs := map[string]string{telemetry.AttrVCSProvider: ws.VCSProviderKind()}
 	if slices.Contains(telemetry.ExecutionModes, ws.ExecutionMode) {
-		attrs["execution_mode"] = ws.ExecutionMode
+		attrs[telemetry.AttrExecutionMode] = ws.ExecutionMode
 	}
-	if ws.LockState == "locked" || ws.LockState == "unlocked" {
-		attrs["locked"] = strconv.FormatBool(ws.LockState == "locked")
+	if ws.LockState == telemetry.AttrLocked || ws.LockState == "unlocked" {
+		attrs[telemetry.AttrLocked] = strconv.FormatBool(ws.LockState == telemetry.AttrLocked)
 	}
 	if ws.AutoApplyKnown {
-		attrs["auto_apply"] = strconv.FormatBool(ws.AutoApply)
+		attrs[string(semconv.AutoApplyKey)] = strconv.FormatBool(ws.AutoApply)
 	}
 	if v := strings.TrimSpace(ws.TerraformVersion); versionSetting.MatchString(v) && telemetry.SafeName(v) == v {
-		attrs["terraform_version"] = v
+		attrs[telemetry.AttrTerraformVersion] = v
 	}
 	// Preserve the specific status (including terminal outcomes), using the
 	// runs collector's recognised statuses to exclude arbitrary upstream text.
 	status := strings.ToLower(strings.TrimSpace(ws.CurrentRunStatus))
 	if runs.ActivePhaseForStatus(status) != telemetry.ValueUnknown || slices.Contains(telemetry.ActiveRunPhases, status) {
-		attrs["current_run_status"] = status
+		attrs[telemetry.AttrCurrentRunStatus] = status
 	}
 	if !ws.LatestChangeAt.IsZero() {
-		attrs["latest_change_at"] = ws.LatestChangeAt.UTC().Format(time.RFC3339Nano)
+		attrs[telemetry.AttrLatestChangeAt] = ws.LatestChangeAt.UTC().Format(time.RFC3339Nano)
 	}
-	putCount(attrs, "resource_count", ws.ResourceAllCount)
-	putCount(attrs, "current_rum_count", ws.ResourceCount)
-	putCount(attrs, "run_failures", ws.RunFailures)
-	putCount(attrs, "policy_check_failures", ws.PolicyCheckFailures)
-	putCount(attrs, "kpi_runs", ws.KPIRuns)
+	putCount(attrs, telemetry.AttrResourceCount, ws.ResourceAllCount)
+	putCount(attrs, telemetry.AttrCurrentRUMCount, ws.ResourceCount)
+	putCount(attrs, telemetry.AttrRunFailures, ws.RunFailures)
+	putCount(attrs, telemetry.AttrPolicyCheckFailures, ws.PolicyCheckFailures)
+	putCount(attrs, telemetry.AttrKPIRuns, ws.KPIRuns)
 	if ws.PlanDurationAverage != nil {
-		attrs["plan_duration_average_seconds"] = strconv.FormatFloat(ws.PlanDurationAverage.Seconds(), 'f', -1, 64)
+		attrs[telemetry.AttrPlanDurationAverageSeconds] = strconv.FormatFloat(ws.PlanDurationAverage.Seconds(), 'f', -1, 64)
 	}
 	if ws.ApplyDurationAverage != nil {
-		attrs["apply_duration_average_seconds"] = strconv.FormatFloat(ws.ApplyDurationAverage.Seconds(), 'f', -1, 64)
+		attrs[telemetry.AttrApplyDurationAverageSeconds] = strconv.FormatFloat(ws.ApplyDurationAverage.Seconds(), 'f', -1, 64)
 	}
-	// The _enabled suffix distinguishes these flags from forbidden state
-	// and plan payload keys when the OTLP exporter sanitises the record.
 	for _, key := range telemetry.WorkspaceSettings {
 		if enabled, ok := ws.Settings[key]; ok && key != telemetry.ValueUnknown {
-			attrs["setting_"+strings.TrimSuffix(key, "_enabled")+"_enabled"] = strconv.FormatBool(enabled)
+			attrs[telemetry.WorkspaceSettingLogAttr(key)] = strconv.FormatBool(enabled)
 		}
 	}
 	return attrs

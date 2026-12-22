@@ -916,34 +916,6 @@
     ]
   },
   {
-    "otlp_name": "hcp2otel.collection.age",
-    "family_name": "hcp2otel_collection_age_seconds",
-    "type": "gauge",
-    "series_names": [
-      "hcp2otel_collection_age_seconds"
-    ],
-    "series_per_point": 1,
-    "label_map": {
-      "hcp.organization.id": "hcp_organization_id",
-      "io.m7kni.exporter.collector.name": "io_m7kni_exporter_collector_name",
-      "scope": "scope"
-    },
-    "sample_labels": [
-      {
-        "Key": "hcp_organization_id",
-        "Value": "org-synth001"
-      },
-      {
-        "Key": "io_m7kni_exporter_collector_name",
-        "Value": "inventory"
-      },
-      {
-        "Key": "scope",
-        "Value": "organization"
-      }
-    ]
-  },
-  {
     "otlp_name": "io.m7kni.exporter.collector.last_success.timestamp",
     "family_name": "io_m7kni_exporter_collector_last_success_timestamp_seconds",
     "type": "gauge",
@@ -1120,23 +1092,41 @@
     ]
   },
   {
-    "otlp_name": "hcp2otel.request.count",
-    "family_name": "hcp2otel_request_count_total",
-    "type": "counter",
+    "otlp_name": "http.client.request.duration",
+    "family_name": "http_client_request_duration_seconds",
+    "type": "histogram",
     "series_names": [
-      "hcp2otel_request_count_total"
+      "http_client_request_duration_seconds_bucket",
+      "http_client_request_duration_seconds_sum",
+      "http_client_request_duration_seconds_count"
     ],
-    "series_per_point": 1,
+    "series_per_point": 17,
     "label_map": {
+      "error.type": "error_type",
       "hcp.organization.id": "hcp_organization_id",
+      "http.request.method": "http_request_method",
+      "http.response.status_code": "http_response_status_code",
       "route_template": "route_template",
       "scope": "scope",
-      "status_class": "status_class"
+      "server.address": "server_address",
+      "server.port": "server_port"
     },
     "sample_labels": [
       {
+        "Key": "error_type",
+        "Value": "400"
+      },
+      {
         "Key": "hcp_organization_id",
         "Value": "org-synth001"
+      },
+      {
+        "Key": "http_request_method",
+        "Value": "GET"
+      },
+      {
+        "Key": "http_response_status_code",
+        "Value": "200"
       },
       {
         "Key": "route_template",
@@ -1147,74 +1137,113 @@
         "Value": "organization"
       },
       {
-        "Key": "status_class",
-        "Value": "2xx"
+        "Key": "server_address",
+        "Value": "apool-synth001"
+      },
+      {
+        "Key": "server_port",
+        "Value": "apool-synth001"
       }
+    ],
+    "cumulative_counts": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      3
     ]
   },
   {
-    "otlp_name": "hcp2otel.export.dropped",
-    "family_name": "hcp2otel_export_dropped_total",
+    "otlp_name": "otel.sdk.exporter.log.exported",
+    "family_name": "otel_sdk_exporter_log_exported_total",
     "type": "counter",
     "series_names": [
-      "hcp2otel_export_dropped_total"
+      "otel_sdk_exporter_log_exported_total"
     ],
     "series_per_point": 1,
     "label_map": {
-      "hcp.organization.id": "hcp_organization_id",
-      "reason": "reason",
-      "scope": "scope",
-      "signal": "signal"
+      "error.type": "error_type",
+      "otel.component.type": "otel_component_type",
+      "scope": "scope"
     },
     "sample_labels": [
       {
-        "Key": "hcp_organization_id",
-        "Value": "org-synth001"
-      },
-      {
-        "Key": "reason",
-        "Value": "queue_full"
-      },
-      {
-        "Key": "scope",
-        "Value": "organization"
-      },
-      {
-        "Key": "signal",
-        "Value": "metrics"
-      }
-    ]
-  },
-  {
-    "otlp_name": "hcp2otel.export.failed",
-    "family_name": "hcp2otel_export_failed_total",
-    "type": "counter",
-    "series_names": [
-      "hcp2otel_export_failed_total"
-    ],
-    "series_per_point": 1,
-    "label_map": {
-      "hcp.organization.id": "hcp_organization_id",
-      "reason": "reason",
-      "scope": "scope",
-      "signal": "signal"
-    },
-    "sample_labels": [
-      {
-        "Key": "hcp_organization_id",
-        "Value": "org-synth001"
-      },
-      {
-        "Key": "reason",
+        "Key": "error_type",
         "Value": "timeout"
       },
       {
-        "Key": "scope",
-        "Value": "organization"
+        "Key": "otel_component_type",
+        "Value": "otlp_http_log_exporter"
       },
       {
-        "Key": "signal",
-        "Value": "metrics"
+        "Key": "scope",
+        "Value": "global"
+      }
+    ]
+  },
+  {
+    "otlp_name": "otel.sdk.exporter.metric_data_point.exported",
+    "family_name": "otel_sdk_exporter_metric_data_point_exported_total",
+    "type": "counter",
+    "series_names": [
+      "otel_sdk_exporter_metric_data_point_exported_total"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "error.type": "error_type",
+      "otel.component.type": "otel_component_type",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "error_type",
+        "Value": "timeout"
+      },
+      {
+        "Key": "otel_component_type",
+        "Value": "otlp_http_metric_exporter"
+      },
+      {
+        "Key": "scope",
+        "Value": "global"
+      }
+    ]
+  },
+  {
+    "otlp_name": "otel.sdk.exporter.span.exported",
+    "family_name": "otel_sdk_exporter_span_exported_total",
+    "type": "counter",
+    "series_names": [
+      "otel_sdk_exporter_span_exported_total"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "error.type": "error_type",
+      "otel.component.type": "otel_component_type",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "error_type",
+        "Value": "timeout"
+      },
+      {
+        "Key": "otel_component_type",
+        "Value": "otlp_http_span_exporter"
+      },
+      {
+        "Key": "scope",
+        "Value": "global"
       }
     ]
   },

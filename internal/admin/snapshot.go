@@ -427,6 +427,13 @@ func buildBudgetSummary(bs *scheduler.BudgetStats, now time.Time) BudgetSummary 
 	return summary
 }
 
+// exportedSignals names the signal each exporter metric counts.
+var exportedSignals = map[string]string{
+	telemetry.MetricLogsExported:       "logs",
+	telemetry.MetricDataPointsExported: "metrics",
+	telemetry.MetricSpansExported:      "traces",
+}
+
 func extractDropsAndExportFailures(
 	view *snapshot.ReadView,
 	outboxBytes int64,
@@ -452,20 +459,17 @@ func extractDropsAndExportFailures(
 
 	var lastFailureAt time.Time
 	for _, cp := range view.Counters {
-		dropped := cp.Observation.Instrument == telemetry.MetricExportDropped
-		if !dropped && cp.Observation.Instrument != telemetry.MetricExportFailed {
+		sig, ok := exportedSignals[cp.Observation.Instrument]
+		if !ok {
 			continue
 		}
+		errorType := attrValue(cp.Observation.Attributes, telemetry.AttrErrorType)
 		count := safeUint64(cp.Observation.Value)
-		if count == 0 {
+		if errorType == "" || count == 0 {
 			continue
 		}
-		sig := attrValue(cp.Observation.Attributes, telemetry.AttrSignal)
-		if sig == "" {
-			sig = telemetry.ValueUnknown
-		}
-		rawReason := attrValue(cp.Observation.Attributes, telemetry.AttrReason)
-		fc := classifyDropReason(rawReason)
+		fc := classifyExportError(errorType)
+		dropped := sig != "logs" || !slices.Contains(telemetry.RetainedLogErrorTypes, errorType)
 
 		if dropped {
 			drops.ExportDroppedTotal += count
@@ -477,7 +481,7 @@ func extractDropsAndExportFailures(
 			})
 		}
 
-		if fc != FailureNone && rawReason != "cardinality_limit" {
+		if fc != FailureNone {
 			failures.TotalFailures += count
 			if failures.LastFailureClass == FailureNone ||
 				cp.UpdatedAt.After(lastFailureAt) ||
@@ -600,8 +604,8 @@ func classifyErrorText(raw string) FailureClass {
 	}
 }
 
-func classifyDropReason(raw string) FailureClass {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+func classifyExportError(errorType string) FailureClass {
+	switch errorType {
 	case "queue_full":
 		return FailureQueueFull
 	case "timeout":
@@ -612,14 +616,10 @@ func classifyDropReason(raw string) FailureClass {
 		return FailureRejected
 	case "partial_rejection":
 		return FailurePartialRejection
-	case "outbox_full":
-		return FailureOutboxFull
 	case "invalid":
 		return FailureInvalid
 	case "shutdown":
 		return FailureShutdown
-	case "cardinality_limit":
-		return FailureClass("cardinality_limit")
 	default:
 		return FailureUnknown
 	}

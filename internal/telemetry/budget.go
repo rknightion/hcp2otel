@@ -1,6 +1,9 @@
 package telemetry
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // BudgetProfile describes the deployment shape used to bound worst-case time
 // series counts across the catalogue.
@@ -110,7 +113,13 @@ func (c *Catalogue) EstimateSeries(profile BudgetProfile) (SeriesBudgetReport, e
 func dimensionCardinality(inst Instrument, profile BudgetProfile) (int, error) {
 	combos := 1
 	countedModulePairs := false
+	hasResponseStatus := slices.ContainsFunc(inst.Dimensions, func(d DimensionSpec) bool { return d.Key == AttrResponseStatus })
 	for _, d := range inst.Dimensions {
+		// The response status decides error.type, except for the few requests that
+		// fail without an error status.
+		if hasResponseStatus && d.Key == AttrErrorType {
+			continue
+		}
 		var values int
 		switch d.Kind {
 		case DimensionEnum:
@@ -132,6 +141,8 @@ func dimensionCardinality(inst Instrument, profile BudgetProfile) (int, error) {
 				values = profile.WorkspaceLimit
 			case CardinalityAgentPool:
 				values = profile.AgentPoolsPerOrg
+			case CardinalityAPIHost:
+				continue
 			case CardinalityModulePair:
 				// Module and version share one limit and one overflow bucket.
 				if countedModulePairs {

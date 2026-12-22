@@ -5,7 +5,7 @@
 //   - Every metric family, series suffix (_total, _bucket, _sum, _count), and
 //     label name is derived from internal/telemetry.Catalogue via
 //     PrometheusTranslation and SanitizePrometheusLabel.
-//   - Resource identity is exported on hcp2otel_target_info (= 1) with
+//   - Resource identity is exported on target_info (= 1) with
 //     service_name, service_version, and service_instance_id labels.
 //   - NewCollector and NewServer enforce telemetry.CheckPrometheusCollisions
 //     and register into a dedicated prometheus.Registry (never

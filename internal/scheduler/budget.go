@@ -127,10 +127,10 @@ func (o BudgetOverride) matches(source, route string) bool {
 	return true
 }
 
-// CounterWriter records cumulative counter observations (for example
-// hcp2otel.request.count). *snapshot.Store and snapshot.Writer implement it.
-type CounterWriter interface {
-	AddCounter(obs telemetry.Observation) error
+// RequestRecorder records request durations. *snapshot.Store and
+// snapshot.Writer implement it.
+type RequestRecorder interface {
+	RecordHistogramSample(base telemetry.Observation, sample float64) error
 }
 
 // BudgetConfig configures a rolling Budget.
@@ -150,9 +150,9 @@ type BudgetConfig struct {
 	DefaultPause time.Duration
 	// Clock supplies time and timers (defaults to SystemClock{}).
 	Clock Clock
-	// CounterWriter optionally increments hcp2otel.request.count on Observe.
-	CounterWriter CounterWriter
-	// Catalogue optionally normalizes route_template and status_class enums
+	// RequestRecorder optionally records http.client.request.duration on Observe.
+	RequestRecorder RequestRecorder
+	// Catalogue optionally normalizes the enum attributes of that metric
 	// (defaults to telemetry.DefaultCatalogue()).
 	Catalogue *telemetry.Catalogue
 }
@@ -177,8 +177,14 @@ type RequestOutcome struct {
 	Source         string
 	RouteTemplate  string
 	PathTemplate   string
-	StatusClass    string
-	StatusCode     int
+	Method         string
+	// ServerAddress and ServerPort name the API host the request went to.
+	ServerAddress string
+	ServerPort    string
+	// StatusCode is 0 when no response arrived.
+	StatusCode int
+	// ErrorType is empty when the request succeeded.
+	ErrorType      string
 	RateLimited    bool
 	RetryAfter     time.Duration
 	RateLimitReset time.Time
@@ -284,11 +290,8 @@ type Budget struct {
 	overrides       []BudgetOverride
 	defaultPause    time.Duration
 	clock           Clock
-	counterWriter   CounterWriter
-	routeDim        telemetry.DimensionSpec
-	hasRouteDim     bool
-	statusDim       telemetry.DimensionSpec
-	hasStatusDim    bool
+	requestRecorder RequestRecorder
+	requestDims     map[string]telemetry.DimensionSpec
 
 	mu      sync.Mutex
 	buckets map[string]*rollingBucket
@@ -347,18 +350,10 @@ func NewBudget(cfg BudgetConfig) (*Budget, error) {
 		cat = telemetry.DefaultCatalogue()
 	}
 
-	var routeDim, statusDim telemetry.DimensionSpec
-	var hasRouteDim, hasStatusDim bool
-	if inst, ok := cat.Lookup(telemetry.MetricRequestCount); ok {
+	requestDims := make(map[string]telemetry.DimensionSpec)
+	if inst, ok := cat.Lookup(telemetry.MetricRequestDuration); ok {
 		for _, d := range inst.Dimensions {
-			switch d.Key {
-			case telemetry.AttrRouteTemplate:
-				routeDim = d
-				hasRouteDim = true
-			case telemetry.AttrStatusClass:
-				statusDim = d
-				hasStatusDim = true
-			}
+			requestDims[d.Key] = d
 		}
 	}
 
@@ -368,11 +363,8 @@ func NewBudget(cfg BudgetConfig) (*Budget, error) {
 		overrides:       overrides,
 		defaultPause:    defaultPause,
 		clock:           clk,
-		counterWriter:   cfg.CounterWriter,
-		routeDim:        routeDim,
-		hasRouteDim:     hasRouteDim,
-		statusDim:       statusDim,
-		hasStatusDim:    hasStatusDim,
+		requestRecorder: cfg.RequestRecorder,
+		requestDims:     requestDims,
 		buckets:         make(map[string]*rollingBucket),
 		groups:          make(map[string]*fairGroup),
 	}, nil
@@ -453,8 +445,8 @@ func (b *Budget) Acquire(ctx context.Context, req BudgetRequest) error {
 // Observe records the outcome of one completed HTTP attempt. When
 // outcome.RateLimited is true, the affected rolling bucket(s) are paused until
 // Retry-After or X-RateLimit-Reset elapses across all callers sharing those
-// buckets. When a CounterWriter is configured, Observe increments
-// hcp2otel.request.count with bounded route_template and status_class enums.
+// buckets. When a RequestRecorder is configured, Observe records the attempt in
+// http.client.request.duration.
 func (b *Budget) Observe(_ context.Context, outcome RequestOutcome) {
 	now := b.clock.Now().UTC()
 
@@ -478,8 +470,8 @@ func (b *Budget) Observe(_ context.Context, outcome RequestOutcome) {
 		b.mu.Unlock()
 	}
 
-	if b.counterWriter != nil {
-		b.recordRequestCounter(outcome, now)
+	if b.requestRecorder != nil {
+		b.recordRequest(outcome, now)
 	}
 }
 
@@ -515,41 +507,30 @@ func (b *Budget) Stats() BudgetStats {
 	}
 }
 
-func (b *Budget) recordRequestCounter(outcome RequestOutcome, now time.Time) {
-	routeVal := telemetry.ValueUnknown
-	if b.hasRouteDim {
-		routeVal = b.routeDim.Normalize(outcome.RouteTemplate)
-	} else if trimmed := strings.TrimSpace(outcome.RouteTemplate); trimmed != "" {
-		routeVal = trimmed
+func (b *Budget) recordRequest(outcome RequestOutcome, now time.Time) {
+	var attrs []telemetry.Attribute
+	add := func(key, value string) {
+		if dim, ok := b.requestDims[key]; ok && (value != "" || dim.Required) {
+			attrs = append(attrs, telemetry.Attribute{Key: key, Value: dim.Normalize(value)})
+		}
 	}
+	add(telemetry.AttrRouteTemplate, outcome.RouteTemplate)
+	add(telemetry.AttrRequestMethod, outcome.Method)
+	add(telemetry.AttrServerAddress, outcome.ServerAddress)
+	add(telemetry.AttrServerPort, outcome.ServerPort)
+	add(telemetry.AttrResponseStatus, telemetry.ResponseStatusCode(outcome.StatusCode))
+	add(telemetry.AttrErrorType, outcome.ErrorType)
 
-	statusVal := telemetry.ValueUnknown
-	if b.hasStatusDim {
-		statusVal = b.statusDim.Normalize(outcome.StatusClass)
-	} else if trimmed := strings.TrimSpace(outcome.StatusClass); trimmed != "" {
-		statusVal = trimmed
-	}
-
-	// Only the immutable organisation ID may label the counter. The configured
+	// Only the immutable organisation ID may label the series. The configured
 	// organisation name is never a substitute: until the ID is known the
-	// request is counted at global scope with no organisation label.
+	// request is recorded at global scope with no organisation label.
 	orgID := strings.TrimSpace(outcome.OrganizationID)
-
-	obs := telemetry.Observation{
-		Instrument: telemetry.MetricRequestCount,
-		Scope:      telemetry.ScopeGlobal,
-		Attributes: []telemetry.Attribute{
-			{Key: telemetry.AttrRouteTemplate, Value: routeVal},
-			{Key: telemetry.AttrStatusClass, Value: statusVal},
-		},
-		Value:      1,
-		ObservedAt: now,
+	scope := telemetry.ScopeOrganization
+	if orgID == "" || telemetry.ValidateSafeValue(orgID) != nil {
+		scope, orgID = telemetry.ScopeGlobal, ""
 	}
-	if orgID != "" && telemetry.ValidateSafeValue(orgID) == nil {
-		obs.Scope = telemetry.ScopeOrganization
-		obs.OrganizationID = orgID
-	}
-	_ = b.counterWriter.AddCounter(obs)
+	base := telemetry.NewHistogram(telemetry.MetricRequestDuration, scope, orgID, nil, attrs...).WithObservedAt(now)
+	_ = b.requestRecorder.RecordHistogramSample(base, outcome.Duration.Seconds())
 }
 
 func (b *Budget) resolveBucketsLocked(principalRaw, orgRaw, sourceRaw, routeRaw string) (buckets []*rollingBucket, groupKey, orgKey string) {

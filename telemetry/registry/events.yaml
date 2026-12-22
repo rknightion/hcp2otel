@@ -1,0 +1,421 @@
+# Log records hcp2otel emits. The name is the event name of the OTLP log record. An attribute that is not
+# required is left out when HCP Terraform does not report it.
+groups:
+  - id: event.hcp.terraform.run.transition
+    type: event
+    name: hcp.terraform.run.transition
+    stability: development
+    brief: "A run changed status."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: run_id
+        requirement_level: required
+      - ref: status
+        requirement_level: required
+      - ref: operation
+        requirement_level: required
+      - ref: speculative
+        requirement_level: required
+      - ref: is_destroy
+        requirement_level: required
+      - ref: phase
+        requirement_level: recommended
+      - ref: outcome
+        requirement_level: recommended
+      - ref: source
+        requirement_level: recommended
+      - ref: trigger_reason
+        requirement_level: recommended
+  - id: event.hcp.terraform.plan.status
+    type: event
+    name: hcp.terraform.plan.status
+    stability: development
+    brief: "A plan changed status."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: outcome
+        requirement_level: required
+      - ref: entity_type
+        requirement_level: required
+      - ref: plan_id
+        requirement_level: required
+      - ref: status
+        requirement_level: required
+      - ref: run_id
+        requirement_level: recommended
+      - ref: has_changes
+        requirement_level: recommended
+      - ref: resource_additions
+        requirement_level: recommended
+      - ref: resource_changes
+        requirement_level: recommended
+      - ref: resource_destructions
+        requirement_level: recommended
+      - ref: resource_imports
+        requirement_level: recommended
+  - id: event.hcp.terraform.apply.status
+    type: event
+    name: hcp.terraform.apply.status
+    stability: development
+    brief: "An apply changed status."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: outcome
+        requirement_level: required
+      - ref: entity_type
+        requirement_level: required
+      - ref: apply_id
+        requirement_level: required
+      - ref: status
+        requirement_level: required
+      - ref: run_id
+        requirement_level: recommended
+      - ref: resource_additions
+        requirement_level: recommended
+      - ref: resource_changes
+        requirement_level: recommended
+      - ref: resource_destructions
+        requirement_level: recommended
+      - ref: resource_imports
+        requirement_level: recommended
+  - id: event.hcp.terraform.configuration_version.status
+    type: event
+    name: hcp.terraform.configuration_version.status
+    stability: development
+    brief: "A configuration version changed status."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: outcome
+        requirement_level: required
+      - ref: entity_type
+        requirement_level: required
+      - ref: configuration_version_id
+        requirement_level: required
+      - ref: status
+        requirement_level: required
+      - ref: source
+        requirement_level: required
+      - ref: run_id
+        requirement_level: recommended
+      - ref: speculative
+        requirement_level: recommended
+      - ref: auto_queue_runs
+        requirement_level: recommended
+      - ref: failure_reason
+        requirement_level: recommended
+  - id: event.hcp.terraform.policy.decision
+    type: event
+    name: hcp.terraform.policy.decision
+    stability: development
+    brief: "A policy check or policy evaluation reached a result."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: outcome
+        requirement_level: required
+      - ref: enforcement
+        requirement_level: required
+      - ref: result
+        requirement_level: required
+      - ref: policy_kind
+        requirement_level: required
+      - ref: stage
+        requirement_level: required
+      - ref: run_id
+        requirement_level: recommended
+  - id: event.hcp.terraform.task.outcome
+    type: event
+    name: hcp.terraform.task.outcome
+    stability: development
+    brief: "A run task stage or run task result reached a status."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: outcome
+        requirement_level: required
+      - ref: resource_type
+        requirement_level: required
+      - ref: stage
+        requirement_level: required
+      - ref: status
+        requirement_level: required
+      - ref: enforcement
+        requirement_level: recommended
+      - ref: run_id
+        requirement_level: recommended
+  - id: event.hcp.terraform.assessment.drift_transition
+    type: event
+    name: hcp.terraform.assessment.drift_transition
+    stability: development
+    brief: "A workspace started or stopped drifting, or its drift became unknown."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: outcome
+        requirement_level: required
+      - ref: previous_result
+        requirement_level: required
+      - ref: current_result
+        requirement_level: required
+      - ref: assessment_id
+        requirement_level: recommended
+      - ref: resources_drifted
+        requirement_level: recommended
+  - id: event.hcp.terraform.assessment.health_transition
+    type: event
+    name: hcp.terraform.assessment.health_transition
+    stability: development
+    brief: "The assessment result of a workspace changed."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: outcome
+        requirement_level: required
+      - ref: previous_result
+        requirement_level: required
+      - ref: current_result
+        requirement_level: required
+      - ref: assessment_id
+        requirement_level: recommended
+      - ref: resources_drifted
+        requirement_level: recommended
+      - ref: resources_undrifted
+        requirement_level: recommended
+  - id: event.hcp.terraform.workspace.snapshot
+    type: event
+    name: hcp.terraform.workspace.snapshot
+    stability: development
+    brief: "Current settings, counts and assessment result of a workspace."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: vcs_provider
+        requirement_level: required
+      - ref: execution_mode
+        requirement_level: recommended
+      - ref: locked
+        requirement_level: recommended
+      - ref: auto_apply
+        requirement_level: recommended
+      - ref: terraform_version
+        requirement_level: recommended
+      - ref: current_run_status
+        requirement_level: recommended
+      - ref: latest_change_at
+        requirement_level: recommended
+      - ref: resource_count
+        requirement_level: recommended
+      - ref: current_rum_count
+        requirement_level: recommended
+      - ref: run_failures
+        requirement_level: recommended
+      - ref: policy_check_failures
+        requirement_level: recommended
+      - ref: kpi_runs
+        requirement_level: recommended
+      - ref: plan_duration_average_seconds
+        requirement_level: recommended
+      - ref: apply_duration_average_seconds
+        requirement_level: recommended
+      - ref: assessment_result
+        requirement_level: recommended
+      - ref: resources_drifted
+        requirement_level: recommended
+      - ref: resources_undrifted
+        requirement_level: recommended
+      - ref: checks_passed
+        requirement_level: recommended
+      - ref: checks_failed
+        requirement_level: recommended
+      - ref: checks_errored
+        requirement_level: recommended
+      - ref: checks_unknown
+        requirement_level: recommended
+      - ref: setting_queue_all_runs_enabled
+        requirement_level: recommended
+      - ref: setting_speculative_enabled
+        requirement_level: recommended
+      - ref: setting_global_remote_state_enabled
+        requirement_level: recommended
+      - ref: setting_project_remote_state_enabled
+        requirement_level: recommended
+      - ref: setting_allow_destroy_plan_enabled
+        requirement_level: recommended
+      - ref: setting_file_triggers_enabled
+        requirement_level: recommended
+      - ref: setting_auto_apply_run_trigger_enabled
+        requirement_level: recommended
+      - ref: setting_auto_destroy_scheduled_enabled
+        requirement_level: recommended
+  - id: event.hcp.terraform.module.usage
+    type: event
+    name: hcp.terraform.module.usage
+    stability: development
+    brief: "A module version a workspace uses."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: module
+        requirement_level: required
+      - ref: module_version
+        requirement_level: required
+      - ref: source_type
+        requirement_level: required
+      - ref: version_status
+        requirement_level: required
+  - id: event.hcp.terraform.audit.action
+    type: event
+    name: hcp.terraform.audit.action
+    stability: development
+    brief: "An entry of the organisation audit trail."
+    attributes:
+      - ref: event.id
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: recommended
+      - ref: hcp.workspace.id
+        requirement_level: recommended
+      - ref: workspace_name
+        requirement_level: recommended
+      - ref: project_name
+        requirement_level: recommended
+      - ref: action
+        requirement_level: required
+      - ref: resource.type
+        requirement_level: required
+      - ref: resource.id
+        requirement_level: recommended
+      - ref: audit.type
+        requirement_level: recommended
+      - ref: audit.version
+        requirement_level: recommended
+      - ref: auth.type
+        requirement_level: recommended
+      - ref: actor_id
+        requirement_level: opt_in

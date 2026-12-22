@@ -39,14 +39,14 @@ type serverOptions struct {
 type ServerOption func(*serverOptions)
 
 // WithServerResource overrides the OpenTelemetry resource identity reported on
-// hcp2otel_target_info.
+// target_info.
 func WithServerResource(res telemetry.Resource) ServerOption {
 	return func(o *serverOptions) {
 		o.collectorOpts = append(o.collectorOpts, WithResource(res))
 	}
 }
 
-// WithServerTargetInfo controls whether hcp2otel_target_info is emitted.
+// WithServerTargetInfo controls whether target_info is emitted.
 func WithServerTargetInfo(enabled bool) ServerOption {
 	return func(o *serverOptions) {
 		o.collectorOpts = append(o.collectorOpts, WithTargetInfo(enabled))

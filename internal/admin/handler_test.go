@@ -121,22 +121,22 @@ func TestHandler_PartialFailure_HTMLAndJSON_RedactionAndXSS(t *testing.T) {
 
 	// 3. Seed export drops and cardinality exclusions.
 	if err := snapStore.AddCounter(telemetry.NewCounter(
-		telemetry.MetricExportDropped,
+		telemetry.MetricLogsExported,
 		telemetry.ScopeGlobal,
 		"",
 		7,
-		telemetry.Attribute{Key: telemetry.AttrSignal, Value: "logs"},
-		telemetry.Attribute{Key: telemetry.AttrReason, Value: "partial_rejection"},
+		telemetry.Attribute{Key: telemetry.AttrComponentType, Value: "otlp_http_log_exporter"},
+		telemetry.Attribute{Key: telemetry.AttrErrorType, Value: "partial_rejection"},
 	)); err != nil {
 		t.Fatalf("AddCounter export dropped logs: %v", err)
 	}
 	if err := snapStore.AddCounter(telemetry.NewCounter(
-		telemetry.MetricExportDropped,
+		telemetry.MetricDataPointsExported,
 		telemetry.ScopeGlobal,
 		"",
 		3,
-		telemetry.Attribute{Key: telemetry.AttrSignal, Value: "metrics"},
-		telemetry.Attribute{Key: telemetry.AttrReason, Value: "timeout"},
+		telemetry.Attribute{Key: telemetry.AttrComponentType, Value: "otlp_http_metric_exporter"},
+		telemetry.Attribute{Key: telemetry.AttrErrorType, Value: "timeout"},
 	)); err != nil {
 		t.Fatalf("AddCounter export dropped metrics: %v", err)
 	}
@@ -571,12 +571,12 @@ func TestHandler_ExportFailures_SelectsLatestByUpdatedAt(t *testing.T) {
 	// Record an older failure whose signal ("logs") and failure class
 	// ("partial_rejection") sort earlier than the subsequent failure.
 	if err := snapStore.AddCounter(telemetry.NewCounter(
-		telemetry.MetricExportDropped,
+		telemetry.MetricLogsExported,
 		telemetry.ScopeGlobal,
 		"",
 		2,
-		telemetry.Attribute{Key: telemetry.AttrSignal, Value: "logs"},
-		telemetry.Attribute{Key: telemetry.AttrReason, Value: "partial_rejection"},
+		telemetry.Attribute{Key: telemetry.AttrComponentType, Value: "otlp_http_log_exporter"},
+		telemetry.Attribute{Key: telemetry.AttrErrorType, Value: "partial_rejection"},
 	)); err != nil {
 		t.Fatalf("AddCounter older failure: %v", err)
 	}
@@ -584,12 +584,12 @@ func TestHandler_ExportFailures_SelectsLatestByUpdatedAt(t *testing.T) {
 	// Advance clock and record a newer failure with alphabetically later class ("timeout").
 	clk.Advance(4 * time.Minute)
 	if err := snapStore.AddCounter(telemetry.NewCounter(
-		telemetry.MetricExportDropped,
+		telemetry.MetricDataPointsExported,
 		telemetry.ScopeGlobal,
 		"",
 		5,
-		telemetry.Attribute{Key: telemetry.AttrSignal, Value: "metrics"},
-		telemetry.Attribute{Key: telemetry.AttrReason, Value: "timeout"},
+		telemetry.Attribute{Key: telemetry.AttrComponentType, Value: "otlp_http_metric_exporter"},
+		telemetry.Attribute{Key: telemetry.AttrErrorType, Value: "timeout"},
 	)); err != nil {
 		t.Fatalf("AddCounter newer failure: %v", err)
 	}
@@ -638,21 +638,22 @@ func TestHandler_ExportFailures_SelectsLatestByUpdatedAt(t *testing.T) {
 		t.Fatalf("snapshot.NewStore tie: %v", err)
 	}
 	for _, tc := range []struct {
-		signal string
-		reason string
+		instrument    string
+		componentType string
+		errorType     string
 	}{
-		{signal: "metrics", reason: "timeout"},
-		{signal: "logs", reason: "partial_rejection"},
+		{telemetry.MetricDataPointsExported, "otlp_http_metric_exporter", "timeout"},
+		{telemetry.MetricLogsExported, "otlp_http_log_exporter", "partial_rejection"},
 	} {
 		if err := tieSnap.AddCounter(telemetry.NewCounter(
-			telemetry.MetricExportDropped,
+			tc.instrument,
 			telemetry.ScopeGlobal,
 			"",
 			1,
-			telemetry.Attribute{Key: telemetry.AttrSignal, Value: tc.signal},
-			telemetry.Attribute{Key: telemetry.AttrReason, Value: tc.reason},
+			telemetry.Attribute{Key: telemetry.AttrComponentType, Value: tc.componentType},
+			telemetry.Attribute{Key: telemetry.AttrErrorType, Value: tc.errorType},
 		)); err != nil {
-			t.Fatalf("AddCounter tie %s/%s: %v", tc.signal, tc.reason, err)
+			t.Fatalf("AddCounter tie %s/%s: %v", tc.instrument, tc.errorType, err)
 		}
 	}
 	tieReport := admin.BuildStatusReport(admin.Config{

@@ -1381,65 +1381,6 @@
     }
   },
   {
-    "name": "hcp2otel.collection.age",
-    "kind": "gauge",
-    "unit": "s",
-    "allowed_scopes": [
-      "organization"
-    ],
-    "collector": "exporter",
-    "default": "always",
-    "sensitivity": "low",
-    "availability": "Always emitted by hcp2otel.",
-    "dimensions": [
-      {
-        "key": "io.m7kni.exporter.collector.name",
-        "kind": "enum",
-        "required": true,
-        "allowed_values": [
-          "inventory",
-          "runs",
-          "assessments",
-          "agents",
-          "policy",
-          "tokens",
-          "cost",
-          "audit",
-          "native_metrics",
-          "state",
-          "stacks",
-          "registry",
-          "module_usage",
-          "governance",
-          "rundetail",
-          "run_details",
-          "subscription",
-          "vcs",
-          "webhooks",
-          "unknown"
-        ]
-      }
-    ],
-    "sample": {
-      "scope": "organization",
-      "attributes": [
-        {
-          "Key": "hcp.organization.id",
-          "Value": "org-synth001"
-        },
-        {
-          "Key": "io.m7kni.exporter.collector.name",
-          "Value": "inventory"
-        },
-        {
-          "Key": "scope",
-          "Value": "organization"
-        }
-      ],
-      "value": 42
-    }
-  },
-  {
     "name": "io.m7kni.exporter.collector.last_success.timestamp",
     "kind": "gauge",
     "unit": "s",
@@ -1837,9 +1778,9 @@
     }
   },
   {
-    "name": "hcp2otel.request.count",
-    "kind": "counter",
-    "unit": "{request}",
+    "name": "http.client.request.duration",
+    "kind": "histogram",
+    "unit": "s",
     "allowed_scopes": [
       "global",
       "organization"
@@ -1847,7 +1788,23 @@
     "collector": "exporter",
     "default": "always",
     "sensitivity": "low",
-    "availability": "Always emitted by hcp2otel.",
+    "availability": "One sample per attempt, retries included. The scope is global until the organisation ID is known.",
+    "buckets": [
+      0.005,
+      0.01,
+      0.025,
+      0.05,
+      0.075,
+      0.1,
+      0.25,
+      0.5,
+      0.75,
+      1,
+      2.5,
+      5,
+      7.5,
+      10
+    ],
     "dimensions": [
       {
         "key": "route_template",
@@ -1892,16 +1849,140 @@
         ]
       },
       {
-        "key": "status_class",
+        "key": "http.request.method",
         "kind": "enum",
         "required": true,
         "allowed_values": [
-          "2xx",
-          "3xx",
-          "4xx",
+          "GET",
+          "unknown"
+        ]
+      },
+      {
+        "key": "server.address",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "api_host"
+      },
+      {
+        "key": "server.port",
+        "kind": "bounded_entity",
+        "required": true,
+        "cardinality_class": "api_host"
+      },
+      {
+        "key": "http.response.status_code",
+        "kind": "enum",
+        "required": false,
+        "allowed_values": [
+          "200",
+          "201",
+          "202",
+          "203",
+          "204",
+          "205",
+          "206",
+          "207",
+          "208",
+          "226",
+          "300",
+          "301",
+          "302",
+          "303",
+          "304",
+          "305",
+          "307",
+          "308",
+          "400",
+          "401",
+          "402",
+          "403",
+          "404",
+          "405",
+          "406",
+          "407",
+          "408",
+          "409",
+          "410",
+          "411",
+          "412",
+          "413",
+          "414",
+          "415",
+          "416",
+          "417",
+          "418",
+          "421",
+          "422",
+          "423",
+          "424",
+          "425",
+          "426",
+          "428",
           "429",
-          "5xx",
-          "error",
+          "431",
+          "451",
+          "500",
+          "501",
+          "502",
+          "503",
+          "504",
+          "505",
+          "506",
+          "507",
+          "508",
+          "510",
+          "511",
+          "unknown"
+        ]
+      },
+      {
+        "key": "error.type",
+        "kind": "enum",
+        "required": false,
+        "allowed_values": [
+          "400",
+          "401",
+          "402",
+          "403",
+          "404",
+          "405",
+          "406",
+          "407",
+          "408",
+          "409",
+          "410",
+          "411",
+          "412",
+          "413",
+          "414",
+          "415",
+          "416",
+          "417",
+          "418",
+          "421",
+          "422",
+          "423",
+          "424",
+          "425",
+          "426",
+          "428",
+          "429",
+          "431",
+          "451",
+          "500",
+          "501",
+          "502",
+          "503",
+          "504",
+          "505",
+          "506",
+          "507",
+          "508",
+          "510",
+          "511",
+          "transient",
+          "malformed",
+          "canceled",
           "unknown"
         ]
       }
@@ -1910,8 +1991,20 @@
       "scope": "organization",
       "attributes": [
         {
+          "Key": "error.type",
+          "Value": "400"
+        },
+        {
           "Key": "hcp.organization.id",
           "Value": "org-synth001"
+        },
+        {
+          "Key": "http.request.method",
+          "Value": "GET"
+        },
+        {
+          "Key": "http.response.status_code",
+          "Value": "200"
         },
         {
           "Key": "route_template",
@@ -1922,131 +2015,201 @@
           "Value": "organization"
         },
         {
-          "Key": "status_class",
-          "Value": "2xx"
+          "Key": "server.address",
+          "Value": "apool-synth001"
+        },
+        {
+          "Key": "server.port",
+          "Value": "apool-synth001"
         }
       ],
-      "value": 7
+      "histogram_sum": 4047.5,
+      "histogram_count": 3,
+      "bucket_counts": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        2
+      ]
     }
   },
   {
-    "name": "hcp2otel.export.dropped",
+    "name": "otel.sdk.exporter.log.exported",
     "kind": "counter",
-    "unit": "{record}",
+    "unit": "{log_record}",
     "allowed_scopes": [
-      "global",
-      "organization"
+      "global"
     ],
     "collector": "exporter",
     "default": "always",
     "sensitivity": "low",
-    "availability": "Always emitted by hcp2otel.",
+    "availability": "Emitted when OTLP logs are on. Records kept for another attempt count again when it finishes.",
     "dimensions": [
       {
-        "key": "signal",
+        "key": "otel.component.type",
         "kind": "enum",
         "required": true,
         "allowed_values": [
-          "metrics",
-          "logs",
-          "traces",
+          "otlp_http_log_exporter",
+          "otlp_grpc_log_exporter",
           "unknown"
         ]
       },
       {
-        "key": "reason",
+        "key": "error.type",
         "kind": "enum",
-        "required": true,
+        "required": false,
         "allowed_values": [
-          "queue_full",
           "timeout",
+          "unavailable",
           "rejected",
           "partial_rejection",
-          "outbox_full",
+          "queue_full",
           "invalid",
-          "cardinality_limit",
           "shutdown",
           "unknown"
         ]
       }
     ],
     "sample": {
-      "scope": "organization",
+      "scope": "global",
       "attributes": [
         {
-          "Key": "hcp.organization.id",
-          "Value": "org-synth001"
+          "Key": "error.type",
+          "Value": "timeout"
         },
         {
-          "Key": "reason",
-          "Value": "queue_full"
+          "Key": "otel.component.type",
+          "Value": "otlp_http_log_exporter"
         },
         {
           "Key": "scope",
-          "Value": "organization"
-        },
-        {
-          "Key": "signal",
-          "Value": "metrics"
+          "Value": "global"
         }
       ],
       "value": 7
     }
   },
   {
-    "name": "hcp2otel.export.failed",
+    "name": "otel.sdk.exporter.metric_data_point.exported",
     "kind": "counter",
-    "unit": "{batch}",
+    "unit": "{data_point}",
     "allowed_scopes": [
-      "global",
-      "organization"
+      "global"
     ],
     "collector": "exporter",
     "default": "always",
     "sensitivity": "low",
-    "availability": "Always emitted by hcp2otel.",
+    "availability": "Emitted when OTLP metrics are on.",
     "dimensions": [
       {
-        "key": "signal",
+        "key": "otel.component.type",
         "kind": "enum",
         "required": true,
         "allowed_values": [
-          "metrics",
-          "logs",
-          "traces",
+          "otlp_http_metric_exporter",
+          "otlp_grpc_metric_exporter",
           "unknown"
         ]
       },
       {
-        "key": "reason",
+        "key": "error.type",
         "kind": "enum",
-        "required": true,
+        "required": false,
         "allowed_values": [
           "timeout",
           "unavailable",
           "rejected",
+          "partial_rejection",
+          "queue_full",
+          "invalid",
+          "shutdown",
           "unknown"
         ]
       }
     ],
     "sample": {
-      "scope": "organization",
+      "scope": "global",
       "attributes": [
         {
-          "Key": "hcp.organization.id",
-          "Value": "org-synth001"
-        },
-        {
-          "Key": "reason",
+          "Key": "error.type",
           "Value": "timeout"
         },
         {
-          "Key": "scope",
-          "Value": "organization"
+          "Key": "otel.component.type",
+          "Value": "otlp_http_metric_exporter"
         },
         {
-          "Key": "signal",
-          "Value": "metrics"
+          "Key": "scope",
+          "Value": "global"
+        }
+      ],
+      "value": 7
+    }
+  },
+  {
+    "name": "otel.sdk.exporter.span.exported",
+    "kind": "counter",
+    "unit": "{span}",
+    "allowed_scopes": [
+      "global"
+    ],
+    "collector": "exporter",
+    "default": "always",
+    "sensitivity": "low",
+    "availability": "Emitted when self tracing is on.",
+    "dimensions": [
+      {
+        "key": "otel.component.type",
+        "kind": "enum",
+        "required": true,
+        "allowed_values": [
+          "otlp_http_span_exporter",
+          "otlp_grpc_span_exporter",
+          "unknown"
+        ]
+      },
+      {
+        "key": "error.type",
+        "kind": "enum",
+        "required": false,
+        "allowed_values": [
+          "timeout",
+          "unavailable",
+          "rejected",
+          "partial_rejection",
+          "queue_full",
+          "invalid",
+          "shutdown",
+          "unknown"
+        ]
+      }
+    ],
+    "sample": {
+      "scope": "global",
+      "attributes": [
+        {
+          "Key": "error.type",
+          "Value": "timeout"
+        },
+        {
+          "Key": "otel.component.type",
+          "Value": "otlp_http_span_exporter"
+        },
+        {
+          "Key": "scope",
+          "Value": "global"
         }
       ],
       "value": 7

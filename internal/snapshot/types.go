@@ -217,7 +217,7 @@ type CumulativeState struct {
 //
 // Gauges contains all active (non-expired) partition gauges merged with
 // synthesized collector freshness and coverage gauges
-// (hcp2otel.collection.age, io.m7kni.exporter.collector.last_success.timestamp and
+// (io.m7kni.exporter.collector.last_success.timestamp and
 // hcp2otel.collection.status), deterministically sorted and deduplicated.
 type ReadView struct {
 	GeneratedAt time.Time
@@ -317,7 +317,7 @@ func compareObservation(a, b telemetry.Observation) int {
 
 func isReservedFreshnessInstrument(name string) bool {
 	switch name {
-	case telemetry.MetricCollectionAge, telemetry.MetricCollectionLastSuccess, telemetry.MetricCollectionStatus, telemetry.MetricCollectionFailure:
+	case telemetry.MetricCollectionLastSuccess, telemetry.MetricCollectionStatus, telemetry.MetricCollectionFailure:
 		return true
 	default:
 		return false

@@ -130,12 +130,12 @@ func TestObservationValidationAndForbiddenAttributes(t *testing.T) {
 		{
 			name: "global scope with org id",
 			obs: telemetry.NewCounter(
-				telemetry.MetricExportDropped,
+				telemetry.MetricLogsExported,
 				telemetry.ScopeGlobal,
 				"org-1",
 				1,
-				telemetry.Attribute{Key: telemetry.AttrSignal, Value: "metrics"},
-				telemetry.Attribute{Key: telemetry.AttrReason, Value: "timeout"},
+				telemetry.Attribute{Key: telemetry.AttrComponentType, Value: "otlp_http_log_exporter"},
+				telemetry.Attribute{Key: telemetry.AttrErrorType, Value: "timeout"},
 			),
 			want: telemetry.ErrInvalidScope,
 		},
@@ -242,12 +242,11 @@ func TestObservationValidationAndForbiddenAttributes(t *testing.T) {
 		{
 			name: "negative counter value",
 			obs: telemetry.NewCounter(
-				telemetry.MetricRequestCount,
+				telemetry.MetricLogsExported,
 				telemetry.ScopeGlobal,
 				"",
 				-1,
-				telemetry.Attribute{Key: telemetry.AttrRouteTemplate, Value: "organizations_runs"},
-				telemetry.Attribute{Key: telemetry.AttrStatusClass, Value: "2xx"},
+				telemetry.Attribute{Key: telemetry.AttrComponentType, Value: "otlp_http_log_exporter"},
 			),
 			want: telemetry.ErrInvalidValue,
 		},

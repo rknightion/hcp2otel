@@ -17,8 +17,8 @@ func TestTranslateMetricNameSuffixRules(t *testing.T) {
 		{"hcp.terraform.workspace.count", telemetry.KindGauge, "{workspace}", "hcp_terraform_workspace_count"},
 		{"hcp.terraform.run.completed", telemetry.KindCounter, "{run}", "hcp_terraform_run_completed_total"},
 		{"hcp.terraform.run.duration", telemetry.KindHistogram, "s", "hcp_terraform_run_duration_seconds"},
-		{"hcp2otel.collection.age", telemetry.KindGauge, "s", "hcp2otel_collection_age_seconds"},
-		{"hcp2otel.request.count", telemetry.KindCounter, "{request}", "hcp2otel_request_count_total"},
+		{"http.client.request.duration", telemetry.KindHistogram, "s", "http_client_request_duration_seconds"},
+		{"otel.sdk.exporter.log.exported", telemetry.KindCounter, "{log_record}", "otel_sdk_exporter_log_exported_total"},
 		{"hcp.terraform.cost.delta", telemetry.KindGauge, "{currency}", "hcp_terraform_cost_delta"},
 		// Idempotent suffix rules: do not duplicate _seconds or _total.
 		{"hcp.example.latency.seconds", telemetry.KindGauge, "s", "hcp_example_latency_seconds"},

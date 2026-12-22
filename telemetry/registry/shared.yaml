@@ -1,9 +1,15 @@
-# The names every exporter uses to report on itself, from the shared registry in rknightion/.github.
-# See the dependency in manifest.yaml.
+# Metric names defined elsewhere, from the dependencies in manifest.yaml. The io.m7kni.exporter names
+# are the ones every exporter uses to report on itself, from the shared registry in rknightion/.github.
+# The others are OpenTelemetry semantic conventions. hcp2otel adds scope and hcp.organization.id to all
+# of them, and route_template to http.client.request.duration.
 imports:
   metrics:
+    - http.client.request.duration
     - io.m7kni.exporter.collector.last_success.timestamp
     - io.m7kni.exporter.collector.duration
     - io.m7kni.exporter.collector.errors
+    - otel.sdk.exporter.log.exported
+    - otel.sdk.exporter.metric_data_point.exported
+    - otel.sdk.exporter.span.exported
   attribute_groups:
     - registry.io.m7kni.exporter

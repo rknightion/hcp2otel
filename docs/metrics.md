@@ -53,15 +53,15 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | `hcp.terraform.policy.count` | `hcp_terraform_policy_count` | gauge | `{check}` | `organization`, `project`, `workspace` | `policy` | opt-in | low | Free (limited), Standard or Premium (run read permission). |
 | `hcp.terraform.token.count` | `hcp_terraform_token_count` | gauge | `{token}` | `organization` | `tokens` | opt-in | medium | Organization token or explicit team token read grant. |
 | `hcp.terraform.cost.delta` | `hcp_terraform_cost_delta` | gauge | `{currency}` | `organization`, `project`, `workspace` | `cost` | opt-in | medium | Standard or Premium with cost estimation enabled (run read permission). |
-| `hcp2otel.collection.age` | `hcp2otel_collection_age_seconds` | gauge | `s` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `io.m7kni.exporter.collector.last_success.timestamp` | `io_m7kni_exporter_collector_last_success_timestamp_seconds` | gauge | `s` | `organization` | `exporter` | always | low | Emitted once the collector has succeeded. A missing series means it never has. |
 | `io.m7kni.exporter.collector.duration` | `io_m7kni_exporter_collector_duration_seconds` | histogram | `s` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. The scope is global until the organisation ID is known. |
 | `io.m7kni.exporter.collector.errors` | `io_m7kni_exporter_collector_errors_total` | counter | `{error}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. The scope is global until the organisation ID is known. |
 | `hcp2otel.collection.status` | `hcp2otel_collection_status` | gauge | `{collector}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.collection.failure` | `hcp2otel_collection_failure` | gauge | `{collector}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
-| `hcp2otel.request.count` | `hcp2otel_request_count_total` | counter | `{request}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
-| `hcp2otel.export.dropped` | `hcp2otel_export_dropped_total` | counter | `{record}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
-| `hcp2otel.export.failed` | `hcp2otel_export_failed_total` | counter | `{batch}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
+| `http.client.request.duration` | `http_client_request_duration_seconds` | histogram | `s` | `global`, `organization` | `exporter` | always | low | One sample per attempt, retries included. The scope is global until the organisation ID is known. |
+| `otel.sdk.exporter.log.exported` | `otel_sdk_exporter_log_exported_total` | counter | `{log_record}` | `global` | `exporter` | always | low | Emitted when OTLP logs are on. Records kept for another attempt count again when it finishes. |
+| `otel.sdk.exporter.metric_data_point.exported` | `otel_sdk_exporter_metric_data_point_exported_total` | counter | `{data_point}` | `global` | `exporter` | always | low | Emitted when OTLP metrics are on. |
+| `otel.sdk.exporter.span.exported` | `otel_sdk_exporter_span_exported_total` | counter | `{span}` | `global` | `exporter` | always | low | Emitted when self tracing is on. |
 | `hcp2otel.cardinality.excluded` | `hcp2otel_cardinality_excluded` | gauge | `{entity}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp.terraform.module.workspace.count` | `hcp_terraform_module_workspace_count` | gauge | `{workspace}` | `organization`, `project` | `module_usage` | default | medium | Explorer modules access. Project counts require a matching workspace in inventory. |
 | `hcp.terraform.module.latest_version.info` | `hcp_terraform_module_latest_version_info` | gauge | `{module}` | `organization` | `module_usage` | default | medium | Explorer modules access and a known stable private registry version. |
@@ -397,19 +397,6 @@ Aggregate monthly cost estimate delta when cost estimation is enabled and curren
 - **Extra dimensions**:
   - `currency` (Prometheus: `currency`): ISO-4217 currency code. Allowed values: `USD`, `EUR`, `GBP`, `CAD`, `AUD`, `JPY`, `CHF`, `SEK`, `NOK`, `DKK`, `SGD`, `NZD`, `unknown`.
 
-### `hcp2otel.collection.age`
-
-Elapsed seconds since the last complete successful collection for a collector.
-
-- **Prometheus family**: `hcp2otel_collection_age_seconds` (series: `hcp2otel_collection_age_seconds`)
-- **Type and unit**: `gauge`, unit `s`
-- **Allowed scopes**: `organization`
-- **Collector**: `exporter` (always)
-- **Sensitivity**: `low`
-- **Availability**: Always emitted by hcp2otel.
-- **Extra dimensions**:
-  - `io.m7kni.exporter.collector.name` (Prometheus: `io_m7kni_exporter_collector_name`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
-
 ### `io.m7kni.exporter.collector.last_success.timestamp`
 
 Unix time at which the collector last finished a collection without failing.
@@ -480,47 +467,66 @@ Scheduler failure class of the last collector run (1 for the active class, 0 oth
   - `io.m7kni.exporter.collector.name` (Prometheus: `io_m7kni_exporter_collector_name`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
   - `failure_class` (Prometheus: `failure_class`): Scheduler failure class of the collector's last run. Allowed values: `none`, `transient`, `rate_limited`, `denied`, `canceled`, `permanent`, `unavailable`, `unknown`.
 
-### `hcp2otel.request.count`
+### `http.client.request.duration`
 
-Cumulative count of upstream HTTP requests by bounded route template and status class.
+Duration of HTTP client requests.
 
-- **Prometheus family**: `hcp2otel_request_count_total` (series: `hcp2otel_request_count_total`)
-- **Type and unit**: `counter`, unit `{request}`
+- **Prometheus family**: `http_client_request_duration_seconds` (series: `http_client_request_duration_seconds_bucket`, `http_client_request_duration_seconds_sum`, `http_client_request_duration_seconds_count`)
+- **Type and unit**: `histogram`, unit `s`
 - **Allowed scopes**: `global`, `organization`
 - **Collector**: `exporter` (always)
 - **Sensitivity**: `low`
-- **Availability**: Always emitted by hcp2otel.
+- **Availability**: One sample per attempt, retries included. The scope is global until the organisation ID is known.
+- **Buckets (`s`)**: `0.005`, `0.01`, `0.025`, `0.05`, `0.075`, `0.1`, `0.25`, `0.5`, `0.75`, `1`, `2.5`, `5`, `7.5`, `10` (`17` Prometheus series per label set including `+Inf`, `_sum` and `_count`)
 - **Extra dimensions**:
   - `route_template` (Prometheus: `route_template`): Bounded upstream API route template (never a raw URL). Allowed values: `explorer_workspaces`, `organizations_workspaces`, `organizations_projects`, `organizations_runs`, `workspace_runs`, `run_detail`, `assessment_result`, `policy_checks`, `cost_estimate`, `agent_pools`, `agents`, `team_tokens`, `audit_trail`, `native_metrics`, `organizations`, `teams`, `plans`, `applies`, `configuration_versions`, `task_stages`, `state_versions`, `stacks`, `registry`, `notification_configurations`, `run_triggers`, `variable_sets`, `subscriptions`, `vcs`, `recoverable_items`, `workspace_transfers`, `hyok`, `organization_memberships`, `run_tasks`, `team_projects`, `unknown`.
-  - `status_class` (Prometheus: `status_class`): Bounded HTTP response status class or transport outcome. Allowed values: `2xx`, `3xx`, `4xx`, `429`, `5xx`, `error`, `unknown`.
+  - `http.request.method` (Prometheus: `http_request_method`): HTTP method. Every request to HCP Terraform is a GET. Allowed values: `GET`, `unknown`.
+  - `server.address` (Prometheus: `server_address`): Host of the HCP Terraform API, from api_url. Bounded entity (`api_host`).
+  - `server.port` (Prometheus: `server_port`): Port of the HCP Terraform API. Bounded entity (`api_host`).
+  - `http.response.status_code` (Prometheus: `http_response_status_code`): HTTP response status code. Absent when no response arrived. Allowed values: `200`, `201`, `202`, `203`, `204`, `205`, `206`, `207`, `208`, `226`, `300`, `301`, `302`, `303`, `304`, `305`, `307`, `308`, `400`, `401`, `402`, `403`, `404`, `405`, `406`, `407`, `408`, `409`, `410`, `411`, `412`, `413`, `414`, `415`, `416`, `417`, `418`, `421`, `422`, `423`, `424`, `425`, `426`, `428`, `429`, `431`, `451`, `500`, `501`, `502`, `503`, `504`, `505`, `506`, `507`, `508`, `510`, `511`, `unknown`.
+  - `error.type` (Prometheus: `error_type`): Status code of an error response, or the failure class. Absent when the request succeeded. Allowed values: `400`, `401`, `402`, `403`, `404`, `405`, `406`, `407`, `408`, `409`, `410`, `411`, `412`, `413`, `414`, `415`, `416`, `417`, `418`, `421`, `422`, `423`, `424`, `425`, `426`, `428`, `429`, `431`, `451`, `500`, `501`, `502`, `503`, `504`, `505`, `506`, `507`, `508`, `510`, `511`, `transient`, `malformed`, `canceled`, `unknown`.
 
-### `hcp2otel.export.dropped`
+### `otel.sdk.exporter.log.exported`
 
-Cumulative count of telemetry records dropped or parked during export.
+The number of log records for which the export has finished, either successful or failed.
 
-- **Prometheus family**: `hcp2otel_export_dropped_total` (series: `hcp2otel_export_dropped_total`)
-- **Type and unit**: `counter`, unit `{record}`
-- **Allowed scopes**: `global`, `organization`
+- **Prometheus family**: `otel_sdk_exporter_log_exported_total` (series: `otel_sdk_exporter_log_exported_total`)
+- **Type and unit**: `counter`, unit `{log_record}`
+- **Allowed scopes**: `global`
 - **Collector**: `exporter` (always)
 - **Sensitivity**: `low`
-- **Availability**: Always emitted by hcp2otel.
+- **Availability**: Emitted when OTLP logs are on. Records kept for another attempt count again when it finishes.
 - **Extra dimensions**:
-  - `signal` (Prometheus: `signal`): Affected OpenTelemetry signal. Allowed values: `metrics`, `logs`, `traces`, `unknown`.
-  - `reason` (Prometheus: `reason`): Bounded drop or rejection reason. Allowed values: `queue_full`, `timeout`, `rejected`, `partial_rejection`, `outbox_full`, `invalid`, `cardinality_limit`, `shutdown`, `unknown`.
+  - `otel.component.type` (Prometheus: `otel_component_type`): OpenTelemetry type of the exporter. Allowed values: `otlp_http_log_exporter`, `otlp_grpc_log_exporter`, `unknown`.
+  - `error.type` (Prometheus: `error_type`): Why the export failed. Absent when it succeeded. Allowed values: `timeout`, `unavailable`, `rejected`, `partial_rejection`, `queue_full`, `invalid`, `shutdown`, `unknown`.
 
-### `hcp2otel.export.failed`
+### `otel.sdk.exporter.metric_data_point.exported`
 
-Cumulative count of log batches that the OTLP receiver did not accept and that stay queued for another attempt. Not counted as dropped.
+The number of metric data points for which the export has finished, either successful or failed.
 
-- **Prometheus family**: `hcp2otel_export_failed_total` (series: `hcp2otel_export_failed_total`)
-- **Type and unit**: `counter`, unit `{batch}`
-- **Allowed scopes**: `global`, `organization`
+- **Prometheus family**: `otel_sdk_exporter_metric_data_point_exported_total` (series: `otel_sdk_exporter_metric_data_point_exported_total`)
+- **Type and unit**: `counter`, unit `{data_point}`
+- **Allowed scopes**: `global`
 - **Collector**: `exporter` (always)
 - **Sensitivity**: `low`
-- **Availability**: Always emitted by hcp2otel.
+- **Availability**: Emitted when OTLP metrics are on.
 - **Extra dimensions**:
-  - `signal` (Prometheus: `signal`): Affected OpenTelemetry signal. Allowed values: `metrics`, `logs`, `traces`, `unknown`.
-  - `reason` (Prometheus: `reason`): Bounded failure reason. Allowed values: `timeout`, `unavailable`, `rejected`, `unknown`.
+  - `otel.component.type` (Prometheus: `otel_component_type`): OpenTelemetry type of the exporter. Allowed values: `otlp_http_metric_exporter`, `otlp_grpc_metric_exporter`, `unknown`.
+  - `error.type` (Prometheus: `error_type`): Why the export failed. Absent when it succeeded. Allowed values: `timeout`, `unavailable`, `rejected`, `partial_rejection`, `queue_full`, `invalid`, `shutdown`, `unknown`.
+
+### `otel.sdk.exporter.span.exported`
+
+The number of spans for which the export has finished, either successful or failed.
+
+- **Prometheus family**: `otel_sdk_exporter_span_exported_total` (series: `otel_sdk_exporter_span_exported_total`)
+- **Type and unit**: `counter`, unit `{span}`
+- **Allowed scopes**: `global`
+- **Collector**: `exporter` (always)
+- **Sensitivity**: `low`
+- **Availability**: Emitted when self tracing is on.
+- **Extra dimensions**:
+  - `otel.component.type` (Prometheus: `otel_component_type`): OpenTelemetry type of the exporter. Allowed values: `otlp_http_span_exporter`, `otlp_grpc_span_exporter`, `unknown`.
+  - `error.type` (Prometheus: `error_type`): Why the export failed. Absent when it succeeded. Allowed values: `timeout`, `unavailable`, `rejected`, `partial_rejection`, `queue_full`, `invalid`, `shutdown`, `unknown`.
 
 ### `hcp2otel.cardinality.excluded`
 
@@ -607,17 +613,19 @@ This upper bound covers the default families listed below for 1 organisation, 10
 | `hcp.terraform.assessment.count` | 1 | 0 | 8 | 80 | 8000 | 8088 |
 | `hcp.terraform.assessment.resource.count` | 1 | 0 | 3 | 30 | 3000 | 3033 |
 | `hcp.terraform.agent.count` | 1 | 0 | 25 | 0 | 0 | 25 |
-| `hcp2otel.collection.age` | 1 | 0 | 20 | 0 | 0 | 20 |
 | `io.m7kni.exporter.collector.last_success.timestamp` | 1 | 0 | 20 | 0 | 0 | 20 |
 | `io.m7kni.exporter.collector.duration` | 14 | 2240 | 2240 | 0 | 0 | 4480 |
 | `io.m7kni.exporter.collector.errors` | 1 | 140 | 140 | 0 | 0 | 280 |
 | `hcp2otel.collection.status` | 1 | 0 | 120 | 0 | 0 | 120 |
 | `hcp2otel.collection.failure` | 1 | 0 | 160 | 0 | 0 | 160 |
-| `hcp2otel.request.count` | 1 | 245 | 245 | 0 | 0 | 490 |
-| `hcp2otel.export.dropped` | 1 | 36 | 36 | 0 | 0 | 72 |
-| `hcp2otel.export.failed` | 1 | 16 | 16 | 0 | 0 | 32 |
+| `http.client.request.duration` | 17 | 71400 | 71400 | 0 | 0 | 142800 |
+| `otel.sdk.exporter.log.exported` | 1 | 27 | 0 | 0 | 0 | 27 |
+| `otel.sdk.exporter.metric_data_point.exported` | 1 | 27 | 0 | 0 | 0 | 27 |
+| `otel.sdk.exporter.span.exported` | 1 | 27 | 0 | 0 | 0 | 27 |
 | `hcp2otel.cardinality.excluded` | 1 | 0 | 5 | 0 | 0 | 5 |
 | `hcp.terraform.module.workspace.count` | 1 | 0 | 10020 | 100200 | 0 | 110220 |
 | `hcp.terraform.module.latest_version.info` | 1 | 0 | 501 | 0 | 0 | 501 |
 | `hcp.terraform.module.adoption.count` | 1 | 0 | 1503 | 15030 | 0 | 16533 |
-| **Total** | | | | | | **248297** |
+| **Total** | | | | | | **390564** |
+
+The bound for `http.client.request.duration` assumes that every route returns every registered status code. In practice each route has 17 series for each outcome it has had, and most routes only ever return `200`.

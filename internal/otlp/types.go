@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/rknightion/hcp2otel/internal/config"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 )
@@ -40,8 +44,8 @@ var (
 	ErrInvalidEvent    = errors.New("invalid log event")
 )
 
-// CounterWriter records cumulative hcp2otel.export.dropped deltas into the
-// shared snapshot store without blocking scrapes.
+// CounterWriter records the otel.sdk.exporter counters into the shared snapshot
+// store without blocking scrapes.
 type CounterWriter interface {
 	AddCounter(obs telemetry.Observation) error
 }
@@ -158,7 +162,8 @@ func WithCatalogue(cat *telemetry.Catalogue) Option {
 }
 
 // WithCounterWriter wires a [CounterWriter] (typically *snapshot.Store) to
-// receive hcp2otel.export.dropped and hcp2otel.export.failed increments.
+// receive the otel.sdk.exporter counters. The SDK exporters used here do not
+// record them.
 func WithCounterWriter(w CounterWriter) Option {
 	return func(o *pipelineOptions) {
 		o.counterWriter = w
@@ -327,26 +332,66 @@ func (r LogExportResult) Acknowledged() bool {
 	return r.Status == LogDeliveryAccepted && r.RejectedCount == 0 && r.ErrorMessage == ""
 }
 
-func recordDrop(w CounterWriter, signal, reason string, count int64) {
-	recordExportCounter(w, telemetry.MetricExportDropped, signal, reason, count)
+// exportCounter counts the records of one signal whose export has finished, as
+// the otel.sdk.exporter metrics define it: a success carries no error.type, and
+// a batch counts once, after its retries. A record lost in the queue of the
+// exporter counts as failed.
+type exportCounter struct {
+	writer        CounterWriter
+	instrument    string
+	componentType string
 }
 
-// recordFailure counts one failed delivery of a batch that the caller keeps.
-func recordFailure(w CounterWriter, signal, reason string) {
-	recordExportCounter(w, telemetry.MetricExportFailed, signal, reason, 1)
+func newExportCounter(w CounterWriter, instrument string, sig config.ResolvedOTLPSignal, httpType, grpcType attribute.KeyValue) exportCounter {
+	componentType := httpType
+	if sig.Protocol == "grpc" {
+		componentType = grpcType
+	}
+	return exportCounter{writer: w, instrument: instrument, componentType: componentType.Value.AsString()}
 }
 
-func recordExportCounter(w CounterWriter, instrument, signal, reason string, count int64) {
-	if w == nil || count <= 0 {
+func (c exportCounter) succeeded(count int) {
+	c.add(count)
+}
+
+func (c exportCounter) failed(errorType string, count int) {
+	c.add(count, telemetry.Attribute{Key: telemetry.AttrErrorType, Value: errorType})
+}
+
+// partiallyRejected counts a batch the receiver took without rejected of its
+// records. A receiver may also send a warning and reject nothing.
+func (c exportCounter) partiallyRejected(submitted int, rejected int64) {
+	lost := int(min(max(rejected, 0), int64(submitted)))
+	c.failed("partial_rejection", lost)
+	c.succeeded(submitted - lost)
+}
+
+// finished counts a batch sent with one of the SDK exporters.
+func (c exportCounter) finished(submitted int, err error, shuttingDown bool) {
+	var rejected int64
+	switch reason := dropReasonFromError(err); {
+	case err == nil:
+		c.succeeded(submitted)
+	case shuttingDown:
+		c.failed("shutdown", submitted)
+	case reason == "partial_rejection":
+		if m := sdkPartialSuccess.FindStringSubmatch(err.Error()); m != nil {
+			rejected, _ = strconv.ParseInt(m[1], 10, 64)
+		}
+		c.partiallyRejected(submitted, rejected)
+	default:
+		c.failed(reason, submitted)
+	}
+}
+
+// sdkPartialSuccess finds the rejected count in the partial success error of the
+// SDK exporters, whose type is internal to them.
+var sdkPartialSuccess = regexp.MustCompile(`\((\d+) [a-z ]+ rejected\)`)
+
+func (c exportCounter) add(count int, attrs ...telemetry.Attribute) {
+	if c.writer == nil || count <= 0 {
 		return
 	}
-	obs := telemetry.NewCounter(
-		instrument,
-		telemetry.ScopeGlobal,
-		"",
-		float64(count),
-		telemetry.Attribute{Key: telemetry.AttrSignal, Value: signal},
-		telemetry.Attribute{Key: telemetry.AttrReason, Value: reason},
-	)
-	_ = w.AddCounter(obs)
+	attrs = append(attrs, telemetry.Attribute{Key: telemetry.AttrComponentType, Value: c.componentType})
+	_ = c.writer.AddCounter(telemetry.NewCounter(c.instrument, telemetry.ScopeGlobal, "", float64(count), attrs...))
 }

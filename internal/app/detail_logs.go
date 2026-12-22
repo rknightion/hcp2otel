@@ -16,6 +16,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/assessments"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/registry"
 )
 
 // Resolve names at delivery, including for records replayed from the durable
@@ -212,7 +213,7 @@ func (s *snapshotStream) send(ctx context.Context, d *detailLogs, build func(tim
 			}
 		}
 		ev := d.withNames(record)
-		key := detailKey{ev.OrganizationID, ev.WorkspaceID, ev.Attributes["module"], ev.Attributes["module_version"], ev.Attributes["source_type"]}
+		key := detailKey{ev.OrganizationID, ev.WorkspaceID, ev.Attributes[registry.AttrModule], ev.Attributes[registry.AttrModuleVersion], ev.Attributes[registry.AttrSourceType]}
 		// JSON sorts the attribute keys. Ignore scan times and delivery IDs.
 		content, err := json.Marshal(ev.Attributes)
 		if err != nil {

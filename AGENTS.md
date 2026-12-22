@@ -48,5 +48,5 @@ Keep Terraform types in the Terraform adapter. A scrape reads published data and
 
 Run `just check` before submitting a change. Keep the formatting check in step with new Go packages.
 
-Metric and attribute names come from `telemetry/registry`. Edit the registry, run `just semconv` and use the
+Metric, log event and attribute names come from `telemetry/registry`. Edit the registry, run `just semconv` and use the
 constants in `internal/telemetry/semconv`. CI runs `just semconv-check`, which needs Docker.
