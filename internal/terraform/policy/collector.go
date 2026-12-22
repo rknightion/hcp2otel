@@ -19,6 +19,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
@@ -2322,7 +2323,7 @@ func (c *Collector) buildPolicyDecisionEvent(eventID string, chk PolicyCheckReco
 			AttrStage:                    chk.Stage,
 		}
 		if chk.RunID != "" {
-			attrs["run_id"] = chk.RunID
+			attrs[telemetry.AttrRunID] = chk.RunID
 		}
 		if chk.ProjectID != "" {
 			attrs[telemetry.AttrProjectID] = chk.ProjectID
@@ -2361,13 +2362,13 @@ func (c *Collector) buildTaskStageEvent(eventID string, stage TaskStageRecord, o
 	var outbox *checkpoint.OutboxPayload
 	if c.emitDecisionLogs {
 		attrs := map[string]string{
-			telemetry.AttrOrganizationID: stage.OrganizationID,
-			AttrStage:                    stage.Stage,
-			telemetry.AttrStatus:         stage.Status,
-			"resource_type":              "task_stage",
+			telemetry.AttrOrganizationID:    stage.OrganizationID,
+			AttrStage:                       stage.Stage,
+			telemetry.AttrStatus:            stage.Status,
+			string(semconv.ResourceTypeKey): "task_stage",
 		}
 		if stage.RunID != "" {
-			attrs["run_id"] = stage.RunID
+			attrs[telemetry.AttrRunID] = stage.RunID
 		}
 		if stage.ProjectID != "" {
 			attrs[telemetry.AttrProjectID] = stage.ProjectID
@@ -2401,14 +2402,14 @@ func (c *Collector) buildTaskResultEvent(eventID string, res TaskResultRecord, o
 	var outbox *checkpoint.OutboxPayload
 	if c.emitDecisionLogs {
 		attrs := map[string]string{
-			telemetry.AttrOrganizationID: res.OrganizationID,
-			AttrStage:                    res.Stage,
-			telemetry.AttrEnforcement:    res.Enforcement,
-			telemetry.AttrStatus:         res.Status,
-			"resource_type":              "task_result",
+			telemetry.AttrOrganizationID:    res.OrganizationID,
+			AttrStage:                       res.Stage,
+			telemetry.AttrEnforcement:       res.Enforcement,
+			telemetry.AttrStatus:            res.Status,
+			string(semconv.ResourceTypeKey): "task_result",
 		}
 		if res.RunID != "" {
-			attrs["run_id"] = res.RunID
+			attrs[telemetry.AttrRunID] = res.RunID
 		}
 		if res.ProjectID != "" {
 			attrs[telemetry.AttrProjectID] = res.ProjectID

@@ -3,8 +3,13 @@ package telemetry
 import (
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+
+	"go.opentelemetry.io/otel/attribute"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
@@ -36,15 +41,15 @@ const (
 	MetricPolicyCount             = semconv.TerraformPolicyCountName
 	MetricTokenCount              = semconv.TerraformTokenCountName
 	MetricCostDelta               = semconv.TerraformCostDeltaName
-	MetricCollectionAge           = semconv.Hcp2otelCollectionAgeName
 	MetricCollectionLastSuccess   = semconv.IoM7kniExporterCollectorLastSuccessTimestampName
 	MetricCollectionDuration      = semconv.IoM7kniExporterCollectorDurationName
 	MetricCollectionErrors        = semconv.IoM7kniExporterCollectorErrorsName
 	MetricCollectionStatus        = semconv.Hcp2otelCollectionStatusName
 	MetricCollectionFailure       = semconv.Hcp2otelCollectionFailureName
-	MetricRequestCount            = semconv.Hcp2otelRequestCountName
-	MetricExportDropped           = semconv.Hcp2otelExportDroppedName
-	MetricExportFailed            = semconv.Hcp2otelExportFailedName
+	MetricRequestDuration         = semconv.HTTPClientRequestDurationName
+	MetricLogsExported            = semconv.OtelSdkExporterLogExportedName
+	MetricDataPointsExported      = semconv.OtelSdkExporterMetricDataPointExportedName
+	MetricSpansExported           = semconv.OtelSdkExporterSpanExportedName
 	MetricCardinalityExcluded     = semconv.Hcp2otelCardinalityExcludedName
 )
 
@@ -259,24 +264,33 @@ var (
 
 	StatusClasses = []string{"2xx", "3xx", "4xx", "429", "5xx", "error", ValueUnknown}
 
-	ExportSignals = []string{"metrics", "logs", "traces", ValueUnknown}
+	RequestMethods = []string{http.MethodGet, ValueUnknown}
 
-	DropReasons = []string{
-		"queue_full",
-		"timeout",
-		"rejected",
-		"partial_rejection",
-		"outbox_full",
-		"invalid",
-		"cardinality_limit",
-		"shutdown",
-		ValueUnknown,
-	}
+	// ResponseStatusCodes are the registered HTTP status codes a response can end
+	// with. See ResponseStatusCode for the others.
+	ResponseStatusCodes = append(registeredStatusCodes(http.StatusOK), ValueUnknown)
 
-	// ExportFailureReasons classify failed deliveries whose records are kept for
-	// a later attempt. "rejected" will not succeed until the receiver or the
-	// configuration changes; the others may clear on their own.
-	ExportFailureReasons = []string{"timeout", "unavailable", "rejected", ValueUnknown}
+	// RequestErrorTypes are the error.type values of a request: the status code of
+	// an error response, or the failure class when there was none.
+	RequestErrorTypes = append(registeredStatusCodes(http.StatusBadRequest), "transient", "malformed", "canceled", ValueUnknown)
+
+	// RequestDurationBuckets are the boundaries the OpenTelemetry HTTP metric
+	// conventions give, in seconds.
+	RequestDurationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10}
+
+	LogExporterTypes    = componentTypes(otelsemconv.OTelComponentTypeOtlpHTTPLogExporter, otelsemconv.OTelComponentTypeOtlpGRPCLogExporter)
+	MetricExporterTypes = componentTypes(otelsemconv.OTelComponentTypeOtlpHTTPMetricExporter, otelsemconv.OTelComponentTypeOtlpGRPCMetricExporter)
+	SpanExporterTypes   = componentTypes(otelsemconv.OTelComponentTypeOtlpHTTPSpanExporter, otelsemconv.OTelComponentTypeOtlpGRPCSpanExporter)
+
+	// ExportErrorTypes are the error.type values of the exporter metrics. On log
+	// records RetainedLogErrorTypes mean the exporter keeps them for another
+	// attempt. Everything else is lost, or parked in the outbox.
+	ExportErrorTypes = append(slices.Clone(RetainedLogErrorTypes), "partial_rejection", "queue_full", "invalid", "shutdown", ValueUnknown)
+
+	// RetainedLogErrorTypes classify failed deliveries whose log records are kept.
+	// "rejected" will not succeed until the receiver or the configuration
+	// changes. The others may clear on their own.
+	RetainedLogErrorTypes = []string{"timeout", "unavailable", "rejected"}
 
 	EntityTypes = []string{"workspace", "project", "agent_pool", "module_version", ValueUnknown}
 
@@ -732,6 +746,39 @@ func validateDimensionSpec(instName string, dim DimensionSpec) error {
 	return nil
 }
 
+// ResponseStatusCode returns the metric value for an HTTP status code. A code that
+// is not registered counts as the x00 code of its class, which is how RFC 9110
+// section 15 tells a client to treat it. Zero, for no response, returns "".
+func ResponseStatusCode(code int) string {
+	switch {
+	case code == 0:
+		return ""
+	case code < http.StatusOK || code > 599:
+		return ValueUnknown
+	case http.StatusText(code) == "":
+		code = code / 100 * 100
+	}
+	return strconv.Itoa(code)
+}
+
+func registeredStatusCodes(from int) []string {
+	var out []string
+	for code := from; code <= 599; code++ {
+		if http.StatusText(code) != "" {
+			out = append(out, strconv.Itoa(code))
+		}
+	}
+	return out
+}
+
+func componentTypes(types ...attribute.KeyValue) []string {
+	out := make([]string, 0, len(types)+1)
+	for _, t := range types {
+		out = append(out, t.Value.AsString())
+	}
+	return append(out, ValueUnknown)
+}
+
 func terraformVersionMinors() []string {
 	var out []string
 	for minor := 11; minor <= 15; minor++ {
@@ -783,6 +830,7 @@ func defaultInstruments() []Instrument {
 	orgProjWS := []Scope{ScopeOrganization, ScopeProject, ScopeWorkspace}
 	orgOnly := []Scope{ScopeOrganization}
 	globalOrOrg := []Scope{ScopeGlobal, ScopeOrganization}
+	globalOnly := []Scope{ScopeGlobal}
 
 	return []Instrument{
 		{
@@ -1231,26 +1279,6 @@ func defaultInstruments() []Instrument {
 			Sensitivity:  SensitivityMedium,
 		},
 		{
-			Name:          MetricCollectionAge,
-			Description:   semconv.Hcp2otelCollectionAgeDescription,
-			Kind:          KindGauge,
-			Unit:          semconv.Hcp2otelCollectionAgeUnit,
-			AllowedScopes: orgOnly,
-			Dimensions: []DimensionSpec{
-				{
-					Key:           AttrCollector,
-					Description:   "Collector stream name.",
-					Kind:          DimensionEnum,
-					AllowedValues: CollectorNames,
-					Required:      true,
-				},
-			},
-			Collector:    "exporter",
-			Default:      DefaultAlways,
-			Availability: "Always emitted by hcp2otel.",
-			Sensitivity:  SensitivityLow,
-		},
-		{
 			Name:          MetricCollectionLastSuccess,
 			Description:   semconv.IoM7kniExporterCollectorLastSuccessTimestampDescription,
 			Kind:          KindGauge,
@@ -1380,10 +1408,10 @@ func defaultInstruments() []Instrument {
 			Sensitivity:  SensitivityLow,
 		},
 		{
-			Name:          MetricRequestCount,
-			Description:   semconv.Hcp2otelRequestCountDescription,
-			Kind:          KindCounter,
-			Unit:          semconv.Hcp2otelRequestCountUnit,
+			Name:          MetricRequestDuration,
+			Description:   semconv.HTTPClientRequestDurationDescription,
+			Kind:          KindHistogram,
+			Unit:          semconv.HTTPClientRequestDurationUnit,
 			AllowedScopes: globalOrOrg,
 			Dimensions: []DimensionSpec{
 				{
@@ -1394,70 +1422,126 @@ func defaultInstruments() []Instrument {
 					Required:      true,
 				},
 				{
-					Key:           AttrStatusClass,
-					Description:   "Bounded HTTP response status class or transport outcome.",
+					Key:           AttrRequestMethod,
+					Description:   "HTTP method. Every request to HCP Terraform is a GET.",
 					Kind:          DimensionEnum,
-					AllowedValues: StatusClasses,
+					AllowedValues: RequestMethods,
 					Required:      true,
 				},
+				{
+					Key:              AttrServerAddress,
+					Description:      "Host of the HCP Terraform API, from api_url.",
+					Kind:             DimensionBoundedEntity,
+					CardinalityClass: CardinalityAPIHost,
+					Required:         true,
+				},
+				{
+					Key:              AttrServerPort,
+					Description:      "Port of the HCP Terraform API.",
+					Kind:             DimensionBoundedEntity,
+					CardinalityClass: CardinalityAPIHost,
+					Required:         true,
+				},
+				{
+					Key:           AttrResponseStatus,
+					Description:   "HTTP response status code. Absent when no response arrived.",
+					Kind:          DimensionEnum,
+					AllowedValues: ResponseStatusCodes,
+					Required:      false,
+				},
+				{
+					Key:           AttrErrorType,
+					Description:   "Status code of an error response, or the failure class. Absent when the request succeeded.",
+					Kind:          DimensionEnum,
+					AllowedValues: RequestErrorTypes,
+					Required:      false,
+				},
 			},
+			Buckets:      RequestDurationBuckets,
 			Collector:    "exporter",
 			Default:      DefaultAlways,
-			Availability: "Always emitted by hcp2otel.",
+			Availability: "One sample per attempt, retries included. The scope is global until the organisation ID is known.",
 			Sensitivity:  SensitivityLow,
 		},
 		{
-			Name:          MetricExportDropped,
-			Description:   semconv.Hcp2otelExportDroppedDescription,
+			Name:          MetricLogsExported,
+			Description:   semconv.OtelSdkExporterLogExportedDescription,
 			Kind:          KindCounter,
-			Unit:          semconv.Hcp2otelExportDroppedUnit,
-			AllowedScopes: globalOrOrg,
+			Unit:          semconv.OtelSdkExporterLogExportedUnit,
+			AllowedScopes: globalOnly,
 			Dimensions: []DimensionSpec{
 				{
-					Key:           AttrSignal,
-					Description:   "Affected OpenTelemetry signal.",
+					Key:           AttrComponentType,
+					Description:   "OpenTelemetry type of the exporter.",
 					Kind:          DimensionEnum,
-					AllowedValues: ExportSignals,
+					AllowedValues: LogExporterTypes,
 					Required:      true,
 				},
 				{
-					Key:           AttrReason,
-					Description:   "Bounded drop or rejection reason.",
+					Key:           AttrErrorType,
+					Description:   "Why the export failed. Absent when it succeeded.",
 					Kind:          DimensionEnum,
-					AllowedValues: DropReasons,
-					Required:      true,
+					AllowedValues: ExportErrorTypes,
+					Required:      false,
 				},
 			},
 			Collector:    "exporter",
 			Default:      DefaultAlways,
-			Availability: "Always emitted by hcp2otel.",
+			Availability: "Emitted when OTLP logs are on. Records kept for another attempt count again when it finishes.",
 			Sensitivity:  SensitivityLow,
 		},
 		{
-			Name:          MetricExportFailed,
-			Description:   semconv.Hcp2otelExportFailedDescription,
+			Name:          MetricDataPointsExported,
+			Description:   semconv.OtelSdkExporterMetricDataPointExportedDescription,
 			Kind:          KindCounter,
-			Unit:          semconv.Hcp2otelExportFailedUnit,
-			AllowedScopes: globalOrOrg,
+			Unit:          semconv.OtelSdkExporterMetricDataPointExportedUnit,
+			AllowedScopes: globalOnly,
 			Dimensions: []DimensionSpec{
 				{
-					Key:           AttrSignal,
-					Description:   "Affected OpenTelemetry signal.",
+					Key:           AttrComponentType,
+					Description:   "OpenTelemetry type of the exporter.",
 					Kind:          DimensionEnum,
-					AllowedValues: ExportSignals,
+					AllowedValues: MetricExporterTypes,
 					Required:      true,
 				},
 				{
-					Key:           AttrReason,
-					Description:   "Bounded failure reason.",
+					Key:           AttrErrorType,
+					Description:   "Why the export failed. Absent when it succeeded.",
 					Kind:          DimensionEnum,
-					AllowedValues: ExportFailureReasons,
-					Required:      true,
+					AllowedValues: ExportErrorTypes,
+					Required:      false,
 				},
 			},
 			Collector:    "exporter",
 			Default:      DefaultAlways,
-			Availability: "Always emitted by hcp2otel.",
+			Availability: "Emitted when OTLP metrics are on.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricSpansExported,
+			Description:   semconv.OtelSdkExporterSpanExportedDescription,
+			Kind:          KindCounter,
+			Unit:          semconv.OtelSdkExporterSpanExportedUnit,
+			AllowedScopes: globalOnly,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrComponentType,
+					Description:   "OpenTelemetry type of the exporter.",
+					Kind:          DimensionEnum,
+					AllowedValues: SpanExporterTypes,
+					Required:      true,
+				},
+				{
+					Key:           AttrErrorType,
+					Description:   "Why the export failed. Absent when it succeeded.",
+					Kind:          DimensionEnum,
+					AllowedValues: ExportErrorTypes,
+					Required:      false,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Emitted when self tracing is on.",
 			Sensitivity:  SensitivityLow,
 		},
 		{

@@ -946,14 +946,6 @@ const (
 	Hcp2otelCardinalityExcludedDescription = "Number of visible entities omitted from entity-scoped series due to the configured cardinality limit while preserved in higher rollups."
 )
 
-// Hcp2otelCollectionAge is the gauge hcp2otel.collection.age: Elapsed seconds since the last complete successful collection for a collector.
-// Attributes: hcp.organization.id, io.m7kni.exporter.collector.name, scope.
-const (
-	Hcp2otelCollectionAgeName        = "hcp2otel.collection.age"
-	Hcp2otelCollectionAgeUnit        = "s"
-	Hcp2otelCollectionAgeDescription = "Elapsed seconds since the last complete successful collection for a collector."
-)
-
 // Hcp2otelCollectionFailure is the gauge hcp2otel.collection.failure: Scheduler failure class of the last collector run (1 for the active class, 0 otherwise); unavailable marks a stable capability answer such as a feature the plan does not offer.
 // Attributes: failure_class, hcp.organization.id, io.m7kni.exporter.collector.name, scope.
 const (
@@ -970,38 +962,6 @@ const (
 	Hcp2otelCollectionStatusDescription = "Collector coverage state indicator (1 for the active state, 0 otherwise)."
 )
 
-// Hcp2otelExportDropped is the counter hcp2otel.export.dropped: Cumulative count of telemetry records dropped or parked during export.
-// Attributes: hcp.organization.id, reason, scope, signal.
-const (
-	Hcp2otelExportDroppedName        = "hcp2otel.export.dropped"
-	Hcp2otelExportDroppedUnit        = "{record}"
-	Hcp2otelExportDroppedDescription = "Cumulative count of telemetry records dropped or parked during export."
-)
-
-// Hcp2otelExportFailed is the counter hcp2otel.export.failed: Cumulative count of log batches that the OTLP receiver did not accept and that stay queued for another attempt. Not counted as dropped.
-// Attributes: hcp.organization.id, reason, scope, signal.
-const (
-	Hcp2otelExportFailedName        = "hcp2otel.export.failed"
-	Hcp2otelExportFailedUnit        = "{batch}"
-	Hcp2otelExportFailedDescription = "Cumulative count of log batches that the OTLP receiver did not accept and that stay queued for another attempt. Not counted as dropped."
-)
-
-// Hcp2otelRequestCount is the counter hcp2otel.request.count: Cumulative count of upstream HTTP requests by bounded route template and status class.
-// Attributes: hcp.organization.id, route_template, scope, status_class.
-const (
-	Hcp2otelRequestCountName        = "hcp2otel.request.count"
-	Hcp2otelRequestCountUnit        = "{request}"
-	Hcp2otelRequestCountDescription = "Cumulative count of upstream HTTP requests by bounded route template and status class."
-)
-
-// Hcp2otelTargetInfo is the gauge hcp2otel.target.info: Resource identity of the exporter process. The value is 1.
-// Attributes: service.instance.id, service.name, service.version.
-const (
-	Hcp2otelTargetInfoName        = "hcp2otel.target.info"
-	Hcp2otelTargetInfoUnit        = "1"
-	Hcp2otelTargetInfoDescription = "Resource identity of the exporter process. The value is 1."
-)
-
 // Hcp2otelWebhookDeliveryCount is the counter hcp2otel.webhook.delivery.count: Cumulative count of inbound HCP Terraform webhook deliveries by outcome and bounded reason.
 // Attributes: hcp.organization.id, outcome, reason, scope.
 const (
@@ -1016,6 +976,14 @@ const (
 	Hcp2otelWebhookReconcileCountName        = "hcp2otel.webhook.reconcile.count"
 	Hcp2otelWebhookReconcileCountUnit        = "{reconcile}"
 	Hcp2otelWebhookReconcileCountDescription = "Cumulative count of asynchronous webhook-triggered polling hint reconciliations by hint kind and outcome."
+)
+
+// HTTPClientRequestDuration is the histogram http.client.request.duration: Duration of HTTP client requests.
+// Attributes: error.type, http.request.method, http.response.status_code, network.protocol.name, network.protocol.version, server.address, server.port, url.scheme, url.template.
+const (
+	HTTPClientRequestDurationName        = "http.client.request.duration"
+	HTTPClientRequestDurationUnit        = "s"
+	HTTPClientRequestDurationDescription = "Duration of HTTP client requests."
 )
 
 // IoM7kniExporterCollectorDuration is the histogram io.m7kni.exporter.collector.duration: Time one collection took, whether it succeeded or failed.
@@ -1040,4 +1008,36 @@ const (
 	IoM7kniExporterCollectorLastSuccessTimestampName        = "io.m7kni.exporter.collector.last_success.timestamp"
 	IoM7kniExporterCollectorLastSuccessTimestampUnit        = "s"
 	IoM7kniExporterCollectorLastSuccessTimestampDescription = "Unix time at which the collector last finished a collection without failing."
+)
+
+// OtelSdkExporterLogExported is the counter otel.sdk.exporter.log.exported: The number of log records for which the export has finished, either successful or failed.
+// Attributes: error.type, otel.component.name, otel.component.type, server.address, server.port.
+const (
+	OtelSdkExporterLogExportedName        = "otel.sdk.exporter.log.exported"
+	OtelSdkExporterLogExportedUnit        = "{log_record}"
+	OtelSdkExporterLogExportedDescription = "The number of log records for which the export has finished, either successful or failed."
+)
+
+// OtelSdkExporterMetricDataPointExported is the counter otel.sdk.exporter.metric_data_point.exported: The number of metric data points for which the export has finished, either successful or failed.
+// Attributes: error.type, otel.component.name, otel.component.type, server.address, server.port.
+const (
+	OtelSdkExporterMetricDataPointExportedName        = "otel.sdk.exporter.metric_data_point.exported"
+	OtelSdkExporterMetricDataPointExportedUnit        = "{data_point}"
+	OtelSdkExporterMetricDataPointExportedDescription = "The number of metric data points for which the export has finished, either successful or failed."
+)
+
+// OtelSdkExporterSpanExported is the counter otel.sdk.exporter.span.exported: The number of spans for which the export has finished, either successful or failed.
+// Attributes: error.type, otel.component.name, otel.component.type, server.address, server.port.
+const (
+	OtelSdkExporterSpanExportedName        = "otel.sdk.exporter.span.exported"
+	OtelSdkExporterSpanExportedUnit        = "{span}"
+	OtelSdkExporterSpanExportedDescription = "The number of spans for which the export has finished, either successful or failed."
+)
+
+// TargetInfo is the gauge target.info: Resource identity of the exporter process. The value is 1.
+// Attributes: service.instance.id, service.name, service.version.
+const (
+	TargetInfoName        = "target.info"
+	TargetInfoUnit        = "1"
+	TargetInfoDescription = "Resource identity of the exporter process. The value is 1."
 )

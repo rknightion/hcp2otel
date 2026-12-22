@@ -18,16 +18,20 @@ const (
 	maxAuditTokenLen = 64
 	maxAuditIDLen    = 128
 
-	attrOrgID        = "organization_id"
-	attrWorkspaceID  = "workspace_id"
-	attrProjectID    = "project_id"
-	attrAction       = "action"
-	attrActorID      = "actor_id"
-	attrAuditType    = "audit.type"
-	attrAuditVersion = "audit.version"
-	attrAuthType     = "auth.type"
-	attrResourceType = "resource.type"
-	attrResourceID   = "resource.id"
+	// The IDs and the actor become fields of the log event, so these keys only
+	// name them in the outbox. Changing one would lose the value in records
+	// already waiting there.
+	attrOrgID       = "organization_id"
+	attrWorkspaceID = "workspace_id"
+	attrProjectID   = "project_id"
+	attrAction      = "action"
+	attrActorID     = "actor_id"
+
+	attrAuditType    = telemetry.AttrAuditType
+	attrAuditVersion = telemetry.AttrAuditVersion
+	attrAuthType     = telemetry.AttrAuthType
+	attrResourceType = telemetry.AttrAuditedResourceType
+	attrResourceID   = telemetry.AttrAuditedResourceID
 )
 
 // rawAuditAuth decodes only the narrow allowlisted metadata fields from

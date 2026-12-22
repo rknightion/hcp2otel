@@ -38,7 +38,7 @@ func (t trackingRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 //  2. Organisation runs reads never exceed the rolling per-org runs/min limit.
 //  3. HTTP 429 Retry-After pauses the shared principal across both orgs.
 //  4. HTTP 403 suspends denied reads until the capability recheck interval.
-//  5. hcp2otel.request.count matches all wire requests (pages + retries + errors).
+//  5. http.client.request.duration counts all wire requests (pages + retries + errors).
 func TestTwoOrganizationsSharedPrincipalEndToEnd(t *testing.T) {
 	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	clk := scheduler.NewFakeClock(start)
@@ -87,7 +87,7 @@ func TestTwoOrganizationsSharedPrincipalEndToEnd(t *testing.T) {
 			OrganizationRunsPerMinute: 2, // tight per-org runs/min limit
 		},
 		schedule.WithBudgetClock(clk),
-		schedule.WithCounterWriter(store),
+		schedule.WithRequestRecorder(store),
 	)
 	if err != nil {
 		t.Fatalf("NewBudgetFromConfig: %v", err)
@@ -401,16 +401,16 @@ func TestTwoOrganizationsSharedPrincipalEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Proof 4: hcp2otel.request.count in snapshot.Store equals total wire requests.
+	// Proof 4: http.client.request.duration in snapshot.Store counts every wire request.
 	rv := store.Read()
-	var totalMetric float64
-	for _, cp := range rv.Counters {
-		if cp.Observation.Instrument == telemetry.MetricRequestCount {
-			totalMetric += cp.Observation.Value
+	var totalMetric uint64
+	for _, h := range rv.Histograms {
+		if h.Observation.Instrument == telemetry.MetricRequestDuration {
+			totalMetric += h.Observation.Histogram.Count
 		}
 	}
 	if int(totalMetric) != acct.Total {
-		t.Fatalf("hcp2otel.request.count sum = %.0f, want wire total %d", totalMetric, acct.Total)
+		t.Fatalf("http.client.request.duration count = %d, want wire total %d", totalMetric, acct.Total)
 	}
 
 	// Avoid unused sync import if not needed; verify Stats() is safe under concurrent reads.

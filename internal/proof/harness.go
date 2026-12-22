@@ -290,6 +290,8 @@ func SumPromScope(fams map[string]*dto.MetricFamily, family string, scope teleme
 			sum += m.GetGauge().GetValue()
 		case dto.MetricType_COUNTER:
 			sum += m.GetCounter().GetValue()
+		case dto.MetricType_HISTOGRAM:
+			sum += float64(m.GetHistogram().GetSampleCount())
 		}
 	}
 	return sum, found

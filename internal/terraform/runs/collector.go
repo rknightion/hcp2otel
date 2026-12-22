@@ -2252,11 +2252,11 @@ func completedCounterKey(outcome, operation string) string {
 func buildTransitionOutboxPayload(eventID string, rec RunRecord, observedAt time.Time) checkpoint.OutboxPayload {
 	attrs := map[string]string{
 		telemetry.AttrOrganizationID: rec.OrganizationID,
-		"run_id":                     rec.ID,
-		"status":                     rec.Status,
+		telemetry.AttrRunID:          rec.ID,
+		telemetry.AttrStatus:         rec.Status,
 		telemetry.AttrOperation:      rec.Operation,
-		"speculative":                strconv.FormatBool(rec.PlanOnly),
-		"is_destroy":                 strconv.FormatBool(rec.IsDestroy),
+		telemetry.AttrSpeculative:    strconv.FormatBool(rec.PlanOnly),
+		telemetry.AttrIsDestroy:      strconv.FormatBool(rec.IsDestroy),
 	}
 	if rec.ProjectID != "" {
 		attrs[telemetry.AttrProjectID] = rec.ProjectID
@@ -2271,10 +2271,10 @@ func buildTransitionOutboxPayload(eventID string, rec RunRecord, observedAt time
 		attrs[telemetry.AttrPhase] = rec.ActivePhase
 	}
 	if rec.Source != "" {
-		attrs["source"] = rec.Source
+		attrs[telemetry.AttrSource] = rec.Source
 	}
 	if rec.TriggerReason != "" {
-		attrs["trigger_reason"] = rec.TriggerReason
+		attrs[telemetry.AttrTriggerReason] = rec.TriggerReason
 	}
 	return checkpoint.OutboxPayload{
 		EventID:      eventID,

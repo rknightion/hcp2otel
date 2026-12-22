@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	collectorlogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logpb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -52,7 +53,7 @@ type LogExporter struct {
 	transport     logTransport
 	resource      telemetry.Resource
 	resourceAttrs []telemetry.Attribute
-	counterWriter CounterWriter
+	exported      exportCounter
 	timeout       time.Duration
 	retry         RetryPolicy
 	clock         func() time.Time
@@ -99,14 +100,15 @@ func NewLogExporter(
 		transport:     transport,
 		resource:      res,
 		resourceAttrs: cfg.resourceAttrs,
-		counterWriter: cfg.counterWriter,
-		timeout:       effectiveTimeout(sig.Timeout),
-		retry:         cfg.retryPolicy.normalized(),
-		clock:         cfg.clock,
-		batchSize:     max(1, cfg.logsBatchSize),
-		queue:         newBoundedQueue[LogEvent](cfg.logsQueueItems, cfg.logsQueueBytes),
-		workerCancel:  workerCancel,
-		done:          make(chan struct{}),
+		exported: newExportCounter(cfg.counterWriter, telemetry.MetricLogsExported, sig,
+			otelsemconv.OTelComponentTypeOtlpHTTPLogExporter, otelsemconv.OTelComponentTypeOtlpGRPCLogExporter),
+		timeout:      effectiveTimeout(sig.Timeout),
+		retry:        cfg.retryPolicy.normalized(),
+		clock:        cfg.clock,
+		batchSize:    max(1, cfg.logsBatchSize),
+		queue:        newBoundedQueue[LogEvent](cfg.logsQueueItems, cfg.logsQueueBytes),
+		workerCancel: workerCancel,
+		done:         make(chan struct{}),
 	}
 	go l.runWorker(workerCtx)
 	return l, nil
@@ -178,10 +180,9 @@ func buildLogTransport(sig config.ResolvedOTLPSignal, signalSpecificEndpoint boo
 //
 // Callers backing a durable outbox must only acknowledge/retire pending records
 // when result.Acknowledged() is true. Partial rejections return a
-// [*PartialRejectionError] and increment hcp2otel.export.dropped with
-// reason=partial_rejection. Other delivery failures return an error without
-// acknowledgement so the outbox retains the batch, and increment
-// hcp2otel.export.failed.
+// [*PartialRejectionError]. Other delivery failures return an error without
+// acknowledgement so the outbox retains the batch. Both count in
+// otel.sdk.exporter.log.exported, where error.type tells them apart.
 func (l *LogExporter) ExportLogs(ctx context.Context, events []LogEvent) (LogExportResult, error) {
 	if len(events) == 0 {
 		return LogExportResult{Status: LogDeliveryAccepted}, nil
@@ -199,7 +200,7 @@ func (l *LogExporter) ExportLogs(ctx context.Context, events []LogEvent) (LogExp
 	for i, ev := range events {
 		clean, err := SanitizeLogEvent(ev, now)
 		if err != nil {
-			recordDrop(l.counterWriter, "logs", "invalid", int64(len(events)))
+			l.exported.failed("invalid", len(events))
 			return LogExportResult{
 				Status:    LogDeliveryFailed,
 				Submitted: len(events),
@@ -209,10 +210,10 @@ func (l *LogExporter) ExportLogs(ctx context.Context, events []LogEvent) (LogExp
 	}
 
 	res, err := l.sendSanitizedBatch(ctx, sanitized)
-	// Partial rejections are already counted as drops, and a canceled caller is
-	// not a delivery failure.
+	// sendSanitizedBatch counts what the receiver answered, and a canceled caller
+	// is not a delivery failure.
 	if err != nil && res.Status == LogDeliveryFailed && !errors.Is(ctx.Err(), context.Canceled) {
-		recordFailure(l.counterWriter, "logs", exportFailureReason(err))
+		l.exported.failed(exportFailureReason(err), len(sanitized))
 	}
 	return res, err
 }
@@ -244,8 +245,7 @@ func (l *LogExporter) sendSanitizedBatch(ctx context.Context, sanitized []LogEve
 					accepted -= int(rejected)
 				}
 			}
-			dropCount := max(int64(1), rejected)
-			recordDrop(l.counterWriter, "logs", "partial_rejection", dropCount)
+			l.exported.partiallyRejected(len(sanitized), rejected)
 			partialErr := &PartialRejectionError{
 				Signal:        "logs",
 				Submitted:     len(sanitized),
@@ -262,6 +262,7 @@ func (l *LogExporter) sendSanitizedBatch(ctx context.Context, sanitized []LogEve
 		}
 	}
 
+	l.exported.succeeded(len(sanitized))
 	return LogExportResult{
 		Status:    LogDeliveryAccepted,
 		Submitted: len(sanitized),
@@ -270,12 +271,12 @@ func (l *LogExporter) sendSanitizedBatch(ctx context.Context, sanitized []LogEve
 }
 
 // TryEnqueueLog places a single event onto the bounded non-durable log buffer
-// without blocking. Drops with hcp2otel.export.dropped (reason=queue_full) when
-// the queue is full.
+// without blocking. A full queue drops the event, which counts as a failed export
+// with error.type queue_full.
 func (l *LogExporter) TryEnqueueLog(ev LogEvent) error {
 	clean, err := SanitizeLogEvent(ev, l.clock().UTC())
 	if err != nil {
-		recordDrop(l.counterWriter, "logs", "invalid", 1)
+		l.exported.failed("invalid", 1)
 		return err
 	}
 	if err := l.queue.tryPush(clean, estimateLogEventBytes(clean)); err != nil {
@@ -283,7 +284,7 @@ func (l *LogExporter) TryEnqueueLog(ev LogEvent) error {
 		if errors.Is(err, ErrShuttingDown) {
 			reason = "shutdown"
 		}
-		recordDrop(l.counterWriter, "logs", reason, 1)
+		l.exported.failed(reason, 1)
 		return err
 	}
 	return nil
@@ -294,7 +295,7 @@ func (l *LogExporter) TryEnqueueLog(ev LogEvent) error {
 func (l *LogExporter) EnqueueLog(ctx context.Context, ev LogEvent) error {
 	clean, err := SanitizeLogEvent(ev, l.clock().UTC())
 	if err != nil {
-		recordDrop(l.counterWriter, "logs", "invalid", 1)
+		l.exported.failed("invalid", 1)
 		return err
 	}
 	if err := l.queue.pushWait(ctx, clean, estimateLogEventBytes(clean)); err != nil {
@@ -304,7 +305,7 @@ func (l *LogExporter) EnqueueLog(ctx context.Context, ev LogEvent) error {
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			reason = "timeout"
 		}
-		recordDrop(l.counterWriter, "logs", reason, 1)
+		l.exported.failed(reason, 1)
 		return err
 	}
 	return nil
@@ -353,26 +354,26 @@ func (l *LogExporter) runWorker(workerCtx context.Context) {
 		}
 		exportCtx := l.effectiveWorkerContext(workerCtx)
 		if exportCtx.Err() != nil {
-			recordDrop(l.counterWriter, "logs", "shutdown", int64(len(batch)))
+			l.exported.failed("shutdown", len(batch))
 			l.queue.markCompleted(uint64(len(batch)))
 			continue
 		}
 		if _, err := l.sendSanitizedBatch(exportCtx, batch); err != nil {
-			// Partial rejections already recorded drop counts in sendSanitizedBatch.
+			// sendSanitizedBatch has counted a partial rejection.
 			var partial *PartialRejectionError
 			if !errors.As(err, &partial) {
 				reason := dropReasonFromError(err)
 				if errors.Is(exportCtx.Err(), context.DeadlineExceeded) || errors.Is(exportCtx.Err(), context.Canceled) {
 					reason = "shutdown"
 				}
-				recordDrop(l.counterWriter, "logs", reason, int64(len(batch)))
+				l.exported.failed(reason, len(batch))
 			}
 		}
 		l.queue.markCompleted(uint64(len(batch)))
 
 		if l.effectiveWorkerContext(workerCtx).Err() != nil {
 			if rem := l.queue.drainRemaining(); len(rem) > 0 {
-				recordDrop(l.counterWriter, "logs", "shutdown", int64(len(rem)))
+				l.exported.failed("shutdown", len(rem))
 			}
 			return
 		}
@@ -461,7 +462,7 @@ func buildExportLogsRequest(res telemetry.Resource, resourceAttrs []telemetry.At
 
 		attrs := make([]telemetry.Attribute, 0, len(ev.Attributes)+7)
 		attrs = append(attrs,
-			telemetry.Attribute{Key: "event.id", Value: ev.EventID},
+			telemetry.Attribute{Key: telemetry.AttrEventID, Value: ev.EventID},
 			telemetry.Attribute{Key: telemetry.AttrOrganizationID, Value: ev.OrganizationID},
 		)
 		if ev.ProjectID != "" {
@@ -474,10 +475,10 @@ func buildExportLogsRequest(res telemetry.Resource, resourceAttrs []telemetry.At
 			attrs = append(attrs, telemetry.Attribute{Key: telemetry.AttrOutcome, Value: ev.Outcome})
 		}
 		if ev.Action != "" {
-			attrs = append(attrs, telemetry.Attribute{Key: "action", Value: ev.Action})
+			attrs = append(attrs, telemetry.Attribute{Key: telemetry.AttrAction, Value: ev.Action})
 		}
 		if ev.AllowActorIDs && ev.ActorID != "" {
-			attrs = append(attrs, telemetry.Attribute{Key: "actor_id", Value: ev.ActorID})
+			attrs = append(attrs, telemetry.Attribute{Key: telemetry.AttrActorID, Value: ev.ActorID})
 		}
 		for k, v := range ev.Attributes {
 			attrs = append(attrs, telemetry.Attribute{Key: k, Value: v})

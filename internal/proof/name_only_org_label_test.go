@@ -31,7 +31,7 @@ var nameOnlyCollectorFamilies = []string{
 // The first inventory scan therefore fails and no collector can learn the
 // immutable ID. The configured name must not appear as any
 // hcp_organization_id label value or as an organization_id field on /status.
-// The failures stay visible through the global-scope request counters and the
+// The failures stay visible through the global-scope request series and the
 // scheduler job summaries, and after the upstream recovers every family
 // publishes under the immutable ID.
 func TestProof_InProcess_NameOnlyOrganisationNeverLeaksNameAsID(t *testing.T) {
@@ -137,16 +137,16 @@ func TestProof_InProcess_NameOnlyOrganisationNeverLeaksNameAsID(t *testing.T) {
 	}
 	assertNameNeverAnID(t, orgName, fams, raw, doc)
 
-	// ...and through the global-scope request counters, which carry no
+	// ...and through the global-scope request series, which carry no
 	// organisation label while the ID is unknown.
 	var failedGlobal bool
-	for _, m := range fams["hcp2otel_request_count_total"].GetMetric() {
-		if PromLabel(m, "scope") == string(telemetry.ScopeGlobal) && strings.HasPrefix(PromLabel(m, "status_class"), "5") {
+	for _, m := range fams["http_client_request_duration_seconds"].GetMetric() {
+		if PromLabel(m, "scope") == string(telemetry.ScopeGlobal) && strings.HasPrefix(PromLabel(m, "http_response_status_code"), "5") {
 			failedGlobal = true
 		}
 	}
 	if !failedGlobal {
-		t.Errorf("no global-scope 5xx request counter series: the failed organisation read is invisible\n%s", raw)
+		t.Errorf("no global-scope 5xx request series series: the failed organisation read is invisible\n%s", raw)
 	}
 
 	// Recovery: once the upstream answers, every family publishes under the

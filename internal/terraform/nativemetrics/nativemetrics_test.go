@@ -443,7 +443,7 @@ func TestSchedulerAndPromExporterZeroUpstreamOnConcurrentScrapes(t *testing.T) {
 			OrganizationRunsPerMinute: 20,
 		},
 		schedule.WithBudgetClock(clk),
-		schedule.WithCounterWriter(store),
+		schedule.WithRequestRecorder(store),
 		schedule.WithCatalogue(cat),
 	)
 	if err != nil {
@@ -906,8 +906,8 @@ func TestFaultCoverageRetentionSourceAgeAndOTLPBuild(t *testing.T) {
 	}
 
 	view := store.ReadAt(start)
-	// hcp2otel.collection.age for native_metrics must reflect the 120s source sample age.
-	assertHasCollectionAge(t, view, nativemetrics.CollectorName, 120)
+	// The last success of native_metrics must be the source sample time, 120s ago.
+	assertLastSuccessAge(t, view, nativemetrics.CollectorName, 120)
 
 	// Verify OTLP BuildResourceMetrics accepts all native metrics cleanly.
 	rm, points, err := otlp.BuildResourceMetrics(view, res, cat)
@@ -1403,17 +1403,17 @@ func TestWorkspaceCounterChurnPrunesEvictedWorkspacesAndKeepsRollups(t *testing.
 	assertHasCounterScope(t, view2, nativemetrics.MetricNativeVCSIngressRequests, telemetry.ScopeProject, "prj-2", "", 4)
 }
 
-func assertHasCollectionAge(t *testing.T, view *snapshot.ReadView, collector string, wantSeconds float64) {
+func assertLastSuccessAge(t *testing.T, view *snapshot.ReadView, collector string, wantSeconds float64) {
 	t.Helper()
 	for _, g := range view.Gauges {
-		if g.Instrument == telemetry.MetricCollectionAge && attrsMatch(g.Attributes, []telemetry.Attribute{{Key: telemetry.AttrCollector, Value: collector}}) {
-			if g.Value != wantSeconds {
-				t.Fatalf("collection.age(%s) = %v, want %v", collector, g.Value, wantSeconds)
+		if g.Instrument == telemetry.MetricCollectionLastSuccess && attrsMatch(g.Attributes, []telemetry.Attribute{{Key: telemetry.AttrCollector, Value: collector}}) {
+			if age := view.GeneratedAt.Sub(time.Unix(int64(g.Value), 0)).Seconds(); age != wantSeconds {
+				t.Fatalf("last success of %s is %vs ago, want %vs", collector, age, wantSeconds)
 			}
 			return
 		}
 	}
-	t.Fatalf("collection.age(%s) not found", collector)
+	t.Fatalf("last success of %s not found", collector)
 }
 
 func assertCollectionStatus(t *testing.T, view *snapshot.ReadView, collector string, want snapshot.Coverage) {

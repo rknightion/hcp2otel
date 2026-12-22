@@ -162,6 +162,9 @@ type RequestEvent struct {
 	AuthScope      AuthScope
 	RouteTemplate  string
 	PathTemplate   string
+	Method         string
+	ServerAddress  string
+	ServerPort     string
 	StatusClass    string
 	StatusCode     int
 	ErrorClass     ErrorClass
@@ -1084,6 +1087,8 @@ func (b *baseClient) canceledDuringBackoff(route RouteMatch, attempts int, err e
 
 func (b *baseClient) observe(ctx context.Context, event RequestEvent) {
 	if b.observer != nil {
+		event.Method = http.MethodGet
+		event.ServerAddress, event.ServerPort = canonicalHostPort(b.origin.Scheme, b.origin.Host)
 		b.observer.ObserveRequest(ctx, event)
 	}
 }

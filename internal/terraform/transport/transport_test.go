@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -257,15 +258,20 @@ func TestFixtureIntegrationAllScopes(t *testing.T) {
 
 	cat := telemetry.DefaultCatalogue()
 	for i, ev := range events {
-		obsMetric := telemetry.Observation{
-			Instrument:     telemetry.MetricRequestCount,
-			Scope:          telemetry.ScopeOrganization,
-			OrganizationID: "org-example-01",
-			Value:          1,
-			Attributes: []telemetry.Attribute{
-				{Key: telemetry.AttrRouteTemplate, Value: ev.RouteTemplate},
-				{Key: telemetry.AttrStatusClass, Value: ev.StatusClass},
-			},
+		attrs := []telemetry.Attribute{
+			{Key: telemetry.AttrRouteTemplate, Value: ev.RouteTemplate},
+			{Key: telemetry.AttrRequestMethod, Value: ev.Method},
+			{Key: telemetry.AttrServerAddress, Value: ev.ServerAddress},
+			{Key: telemetry.AttrServerPort, Value: ev.ServerPort},
+			{Key: telemetry.AttrResponseStatus, Value: telemetry.ResponseStatusCode(ev.StatusCode)},
+		}
+		h, err := telemetry.NewHistogramValue(telemetry.RequestDurationBuckets, 0.1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obsMetric := telemetry.NewHistogram(telemetry.MetricRequestDuration, telemetry.ScopeOrganization, "org-example-01", h, attrs...)
+		if got := net.JoinHostPort(ev.ServerAddress, ev.ServerPort); got != strings.TrimPrefix(ts.URL, "http://") {
+			t.Fatalf("event[%d] server = %q, want %q", i, got, ts.URL)
 		}
 		if err := cat.ValidateObservation(obsMetric); err != nil {
 			t.Fatalf("event[%d] (%+v) failed telemetry catalogue validation: %v", i, ev, err)

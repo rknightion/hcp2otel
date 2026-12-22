@@ -1,4 +1,5 @@
-# Metrics hcp2otel emits. The names it shares with other exporters are in shared.yaml.
+# Metrics hcp2otel emits. The names it shares with other exporters or takes from the OpenTelemetry
+# semantic conventions are in shared.yaml.
 groups:
   - id: metric.hcp.terraform.workspace.count
     type: metric
@@ -475,20 +476,6 @@ groups:
           conditionally_required: "when the scope is workspace"
       - ref: currency
         requirement_level: required
-  - id: metric.hcp2otel.collection.age
-    type: metric
-    metric_name: hcp2otel.collection.age
-    stability: development
-    brief: "Elapsed seconds since the last complete successful collection for a collector."
-    instrument: gauge
-    unit: "s"
-    attributes:
-      - ref: scope
-        requirement_level: required
-      - ref: hcp.organization.id
-        requirement_level: required
-      - ref: io.m7kni.exporter.collector.name
-        requirement_level: required
   - id: metric.hcp2otel.collection.status
     type: metric
     metric_name: hcp2otel.collection.status
@@ -520,60 +507,6 @@ groups:
       - ref: io.m7kni.exporter.collector.name
         requirement_level: required
       - ref: failure_class
-        requirement_level: required
-  - id: metric.hcp2otel.request.count
-    type: metric
-    metric_name: hcp2otel.request.count
-    stability: development
-    brief: "Cumulative count of upstream HTTP requests by bounded route template and status class."
-    instrument: counter
-    unit: "{request}"
-    attributes:
-      - ref: scope
-        requirement_level: required
-      - ref: hcp.organization.id
-        requirement_level:
-          conditionally_required: "when the scope is not global"
-      - ref: route_template
-        requirement_level: required
-      - ref: status_class
-        brief: "Bounded HTTP response status class or transport outcome."
-        requirement_level: required
-  - id: metric.hcp2otel.export.dropped
-    type: metric
-    metric_name: hcp2otel.export.dropped
-    stability: development
-    brief: "Cumulative count of telemetry records dropped or parked during export."
-    instrument: counter
-    unit: "{record}"
-    attributes:
-      - ref: scope
-        requirement_level: required
-      - ref: hcp.organization.id
-        requirement_level:
-          conditionally_required: "when the scope is not global"
-      - ref: signal
-        requirement_level: required
-      - ref: reason
-        brief: "Bounded drop or rejection reason."
-        requirement_level: required
-  - id: metric.hcp2otel.export.failed
-    type: metric
-    metric_name: hcp2otel.export.failed
-    stability: development
-    brief: "Cumulative count of log batches that the OTLP receiver did not accept and that stay queued for another attempt. Not counted as dropped."
-    instrument: counter
-    unit: "{batch}"
-    attributes:
-      - ref: scope
-        requirement_level: required
-      - ref: hcp.organization.id
-        requirement_level:
-          conditionally_required: "when the scope is not global"
-      - ref: signal
-        requirement_level: required
-      - ref: reason
-        brief: "Bounded failure reason."
         requirement_level: required
   - id: metric.hcp2otel.cardinality.excluded
     type: metric
@@ -2239,12 +2172,12 @@ groups:
         requirement_level: required
       - ref: action
         requirement_level: required
-  - id: metric.hcp2otel.target.info
+  - id: metric.target.info
     type: metric
-    metric_name: hcp2otel.target.info
+    metric_name: target.info
     stability: development
     brief: "Resource identity of the exporter process. The value is 1."
-    note: "Only on the Prometheus endpoint, as hcp2otel_target_info. Over OTLP the resource carries the same attributes."
+    note: "Only on the Prometheus endpoint, as target_info, the name the OpenTelemetry specification gives it. Over OTLP the resource carries the same attributes."
     instrument: gauge
     unit: "1"
     attributes:

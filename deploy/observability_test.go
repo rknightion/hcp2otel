@@ -119,7 +119,7 @@ func fullPrometheusCatalogue(t *testing.T) (map[string]promCatalogueEntry, map[s
 }
 
 var (
-	metricCallRe = regexp.MustCompile(`\b((?:hcp(?:2otel|_terraform)_|io_m7kni_exporter_collector_(?:last_success|duration|errors))[a-z0-9_]*)\s*(?:\{((?:[^}"]|"(?:[^"\\]|\\.)*")*)\})?`)
+	metricCallRe = regexp.MustCompile(`\b((?:hcp(?:2otel|_terraform)_|io_m7kni_exporter_collector_(?:last_success|duration|errors)|http_client_|otel_sdk_exporter_|target_info)[a-z0-9_]*)\s*(?:\{((?:[^}"]|"(?:[^"\\]|\\.)*")*)\})?`)
 	labelMatchRe = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|=|!=)\s*"([^"]*)"`)
 )
 
@@ -450,7 +450,7 @@ func TestObservability_GrafanaProvisioningAndDashboards(t *testing.T) {
 			"Governance":           {"hcp_terraform_policy_count", "hcp_terraform_run_task_count", "hcp_terraform_audit_event_count_total", "hcp_terraform_stack_count", "hcp_terraform_cost_estimate_count", "hcp2otel_collection_status"},
 			"Capacity":             {"hcp_terraform_agent_count", "hcp_terraform_agent_pool_saturation_ratio", "hcp_terraform_agent_pool_queued_runs"},
 			"Access and expiry":    {"hcp_terraform_token_count", "hcp_terraform_team_count", "hcp_terraform_membership_count"},
-			"Exporter":             {"hcp2otel_collection_status", "hcp2otel_collection_age_seconds", "hcp2otel_export_dropped_total", "hcp2otel_request_count_total"},
+			"Exporter":             {"hcp2otel_collection_status", "time() - min by (io_m7kni_exporter_collector_name) (io_m7kni_exporter_collector_last_success_timestamp_seconds", "otel_sdk_exporter_log_exported_total", "otel_sdk_exporter_metric_data_point_exported_total", "otel_sdk_exporter_span_exported_total", "http_client_request_duration_seconds_count"},
 		}[title] {
 			if !strings.Contains(metricQueries.String(), hint) {
 				t.Errorf("%s missing metric query for %q", title, hint)
@@ -700,7 +700,7 @@ func TestObservability_PrometheusAlertRules(t *testing.T) {
 					t.Errorf("alert %s missing severity label or summary/description annotations", r.Alert)
 				}
 				if domainAlerts[r.Alert] {
-					if !strings.Contains(r.Expr, "hcp2otel_collection_status") || !strings.Contains(r.Expr, "hcp2otel_collection_age_seconds") {
+					if !strings.Contains(r.Expr, "hcp2otel_collection_status") || !strings.Contains(r.Expr, "- io_m7kni_exporter_collector_last_success_timestamp_seconds") {
 						t.Errorf("domain alert %s must include collector status + age freshness guards", r.Alert)
 					}
 				}
@@ -1514,11 +1514,11 @@ func obsPromLabel(m *dto.Metric, name string) string {
 	return ""
 }
 
-// TestObservability_ExporterInstancesPanelCountsBothTargetInfoSeries pins the
-// Active Exporter Instances query: the Prometheus path emits hcp2otel_target_info
-// while the OTLP path lands as the standard target_info series, so the panel must
-// read both and dedupe by service_instance_id so a dual deployment counts once.
-func TestObservability_ExporterInstancesPanelCountsBothTargetInfoSeries(t *testing.T) {
+// TestObservability_ExporterInstancesPanelCountsInstances pins the Active
+// Exporter Instances query. A backend makes target_info from an OTLP resource and
+// the Prometheus endpoint serves the same family, so a dual deployment must count
+// once per service_instance_id.
+func TestObservability_ExporterInstancesPanelCountsInstances(t *testing.T) {
 	doc := readDashboard(t)
 	const title = "Active Exporter Instances (target_info)"
 	var exprs []string
@@ -1530,8 +1530,7 @@ func TestObservability_ExporterInstancesPanelCountsBothTargetInfoSeries(t *testi
 	if len(exprs) != 1 {
 		t.Fatalf("panel %q has %d targets, want 1", title, len(exprs))
 	}
-	want := `count(count by (service_instance_id) (target_info{service_name="${telemetry.DefaultServiceName}"} or ${promexporter.TargetInfoMetricName}{service_name="${telemetry.DefaultServiceName}"}))`
-	want = strings.NewReplacer("${telemetry.DefaultServiceName}", telemetry.DefaultServiceName, "${promexporter.TargetInfoMetricName}", promexporter.TargetInfoMetricName).Replace(want)
+	want := `count(count by (service_instance_id) (` + promexporter.TargetInfoMetricName + `{service_name="` + telemetry.DefaultServiceName + `"}))`
 	if exprs[0] != want {
 		t.Fatalf("panel %q expr = %s, want %s", title, exprs[0], want)
 	}

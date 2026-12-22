@@ -28,7 +28,6 @@ const (
 	FailureRejected         FailureClass = "rejected"
 	FailurePartialRejection FailureClass = "partial_rejection"
 	FailureQueueFull        FailureClass = "queue_full"
-	FailureOutboxFull       FailureClass = "outbox_full"
 	FailureInvalid          FailureClass = "invalid"
 	FailureShutdown         FailureClass = "shutdown"
 	FailureUnknown          FailureClass = "unknown"
@@ -324,7 +323,8 @@ type ExportFailureEntry struct {
 }
 
 // ExportFailuresSummary summarizes OTLP/Prometheus export failures with bounded
-// classes. Counts add dropped records and failed deliveries of retained batches.
+// classes. Counts add dropped records and retained records, which count once for
+// each failed delivery.
 type ExportFailuresSummary struct {
 	TotalFailures    uint64               `json:"total_failures"`
 	LastFailureClass FailureClass         `json:"last_failure_class"`

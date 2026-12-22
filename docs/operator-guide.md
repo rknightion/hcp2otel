@@ -68,7 +68,7 @@ Use `resource_count` and `current_rum_count` on the workspace record to compare 
 
 A health transition gives `previous_result` and `current_result`, plus `assessment_id` and resource counts when available. The first known result after startup or a gap in access establishes a baseline. Pending and denied reads do not create health changes. If delivery fails, the collector keeps one scan of health transitions in memory for retry. You can miss intermediate changes during a prolonged outage or restart.
 
-Drift events describe changes to the drift flag. A single assessment can trigger both event types, so count only one type when measuring changes.
+Drift events describe changes to the drift flag, with the same `previous_result` and `current_result`. A single assessment can trigger both event types, so count only one type when measuring changes.
 
 The `Hcp2OtelAssessmentFailuresRising` alert fires if the number of failed assessments stays above its value 30 minutes earlier for 15 minutes. Both readings must have fresh, healthy collector coverage.
 
@@ -145,7 +145,7 @@ The [offline checks](proof.md) use synthetic data. The live status in the table 
 
 The `collectors.organization_token` opt-in reads `GET /organizations/{organization_name}/authentication-token` (present in the go-tfe generated client, `v2/api/organizations/item_authentication_token_request_builder.go`); a 404 there means either "no organisation token" or "not authorised", so the collector keeps coverage healthy and emits no organisation `hcp.terraform.typed_token.count` series for that cycle (absence means unknown, not zero).
 
-Always-on exporter self-telemetry (`exporter`): `io.m7kni.exporter.collector.last_success.timestamp`, `io.m7kni.exporter.collector.duration`, `io.m7kni.exporter.collector.errors`, `hcp2otel.collection.age`, `hcp2otel.collection.status`, `hcp2otel.request.count`, `hcp2otel.export.dropped`, `hcp2otel.cardinality.excluded`, and `hcp2otel_target_info`.
+Always-on exporter self-telemetry (`exporter`): `io.m7kni.exporter.collector.last_success.timestamp`, `io.m7kni.exporter.collector.duration`, `io.m7kni.exporter.collector.errors`, `hcp2otel.collection.status`, `hcp2otel.collection.failure`, `hcp2otel.cardinality.excluded`, `http.client.request.duration`, `otel.sdk.exporter.log.exported`, `otel.sdk.exporter.metric_data_point.exported`, `otel.sdk.exporter.span.exported`, and `target_info` on the Prometheus endpoint.
 
 ## Collection cost and API rate budgets
 
@@ -258,7 +258,7 @@ Do not ingest both OTLP metrics and Prometheus scrapes into the same metrics bac
 
 ### Crash recovery, backup, and restore
 
-- **Crash safety and outbox durability**: Terminal run counters and audit high-water marks commit atomically with deduplication IDs in `bbolt`. If the OTLP log sink returns `503`, `checkpoint.db` buffers allowlisted log records up to `checkpoint.max_outbox_bytes` (default `64 MiB`), pauses the affected polling stream if full without losing cursors, and drains in order once healthy as shown in [the offline proof](proof.md). A permanent refusal of a whole batch, such as `400`, keeps the records too and is counted in `hcp2otel.export.failed`. Partial OTLP rejections park only the rejected batch for operator inspection on `/status`.
+- **Crash safety and outbox durability**: Terminal run counters and audit high-water marks commit atomically with deduplication IDs in `bbolt`. If the OTLP log sink returns `503`, `checkpoint.db` buffers allowlisted log records up to `checkpoint.max_outbox_bytes` (default `64 MiB`), pauses the affected polling stream if full without losing cursors, and drains in order once healthy as shown in [the offline proof](proof.md). A permanent refusal of a whole batch, such as `400`, keeps the records too and counts in `otel.sdk.exporter.log.exported` with `error.type` `rejected`. Partial OTLP rejections park only the rejected batch for operator inspection on `/status`.
 - **Abrupt crash / backup restore**: Restoring a `checkpoint.db` backup taken mid-run resumes active run reconciliation and preserves cumulative completed-run counters without double-counting already-checkpointed runs. Before restoring a backup, stop `hcp2otel`, replace `checkpoint.db` atomically (removing stale `checkpoint.lock` only after confirming no `hcp2otel` process is running), and run `--check-config` before restarting. If `checkpoint.db` is unrecoverably corrupt, restore from backup or move the corrupt file aside and restart with a clean directory (initial lookback starts `1h` back by default).
 
 ### Operations, dashboard and ingress

@@ -167,14 +167,13 @@ func seedSyntheticObservations(t *testing.T, store *snapshot.Store, now time.Tim
 	}
 
 	if err := store.AddCounter(telemetry.NewCounter(
-		telemetry.MetricRequestCount,
+		telemetry.MetricLogsExported,
 		telemetry.ScopeGlobal,
 		"",
 		19,
-		telemetry.Attribute{Key: telemetry.AttrRouteTemplate, Value: "organizations_workspaces"},
-		telemetry.Attribute{Key: telemetry.AttrStatusClass, Value: "2xx"},
+		telemetry.Attribute{Key: telemetry.AttrComponentType, Value: "otlp_http_log_exporter"},
 	)); err != nil {
-		t.Fatalf("AddCounter request.count: %v", err)
+		t.Fatalf("AddCounter log records exported: %v", err)
 	}
 
 	baseHist := telemetry.NewHistogram(
@@ -227,7 +226,7 @@ func assertScrapeMatchesReadView(
 	// Verify no runtime Go/process/promhttp metrics pollute the isolated registry.
 	for name := range families {
 		if name != promexporter.TargetInfoMetricName &&
-			!hasPrefixAny(name, "hcp_terraform_", "hcp2otel_", "io_m7kni_exporter_collector_") {
+			!hasPrefixAny(name, "hcp_terraform_", "hcp2otel_", "io_m7kni_exporter_collector_", "http_client_", "otel_sdk_exporter_") {
 			t.Errorf("unexpected non-catalogue metric family %q in isolated registry", name)
 		}
 	}
@@ -841,9 +840,9 @@ func TestCollisionDetectionAndValidationFailFastAtConstruction(t *testing.T) {
 		}
 	})
 
-	t.Run("catalogue colliding with hcp2otel_target_info fails NewCollector and NewServer", func(t *testing.T) {
+	t.Run("catalogue colliding with target_info fails NewCollector and NewServer", func(t *testing.T) {
 		collidingCat, err := telemetry.DefaultCatalogue().WithExtra(telemetry.Instrument{
-			Name:          "hcp2otel.target.info",
+			Name:          "target.info",
 			Description:   "Synthetic collision with exporter target info metric.",
 			Kind:          telemetry.KindGauge,
 			Unit:          "{instance}",

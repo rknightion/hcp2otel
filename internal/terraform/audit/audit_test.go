@@ -439,7 +439,7 @@ func TestAuditStream_FixtureEndToEndDedicatedAuthAndIsolatedBudget(t *testing.T)
 	budget, err := schedule.NewBudgetFromConfig(
 		config.SchedulerConfig{RequestsPerSecond: 5, OrganizationRunsPerMinute: 10},
 		schedule.WithBudgetClock(clk),
-		schedule.WithCounterWriter(snap),
+		schedule.WithRequestRecorder(snap),
 		schedule.WithExtraOverrides(audit.DefaultBudgetOverride()),
 	)
 	if err != nil {
@@ -1148,16 +1148,17 @@ func TestAuditStream_PartialRejectionParksBatchAndPreservesCursor(t *testing.T) 
 		t.Fatalf("coverage after partial rejection = %q, want partial", st.Coverage)
 	}
 
-	// Verify hcp2otel.export.dropped{signal=logs,reason=partial_rejection} incremented.
+	// The refused records must count as failed exports.
 	rv := snap.Read()
 	foundDrop := false
 	for _, c := range rv.Counters {
-		if c.Observation.Instrument == telemetry.MetricExportDropped && c.Observation.Value >= 1 {
+		if c.Observation.Instrument == telemetry.MetricLogsExported && c.Observation.Value >= 1 &&
+			slices.Contains(c.Observation.Attributes, telemetry.Attribute{Key: telemetry.AttrErrorType, Value: "partial_rejection"}) {
 			foundDrop = true
 		}
 	}
 	if !foundDrop {
-		t.Fatalf("expected hcp2otel.export.dropped counter after partial rejection")
+		t.Fatalf("expected a partial_rejection in the exported log records")
 	}
 
 	// Subsequent healthy tick advances cursor cleanly without re-sending parked events.

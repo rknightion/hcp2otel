@@ -1,10 +1,10 @@
-# Weaver registry for the metrics hcp2otel emits. Run `just semconv` after editing.
+# Weaver registry for the metrics and log events hcp2otel emits. Run `just semconv` after editing.
 file_format: definition_manifest/2.0
 name: hcp2otel
-description: Metrics and attributes emitted by hcp2otel.
+description: Metrics, log events and attributes emitted by hcp2otel.
 schema_url: https://github.com/rknightion/hcp2otel/telemetry/0.1.0
 dependencies:
   - schema_url: https://opentelemetry.io/schemas/1.43.0
     registry_path: https://github.com/open-telemetry/semantic-conventions/archive/refs/tags/v1.43.0.zip[model]
   - schema_url: https://github.com/rknightion/.github/telemetry/0.1.0
-    registry_path: https://github.com/rknightion/.github.git@72781c5a26cfac5c3ac52919db3d5f13ec2ea210[telemetry/registry]
+    registry_path: https://github.com/rknightion/.github.git@v1.59.0[telemetry/registry]

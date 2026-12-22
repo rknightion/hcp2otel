@@ -137,12 +137,15 @@ const (
 	CardinalityWorkspace  CardinalityClass = "workspace"
 	CardinalityAgentPool  CardinalityClass = "agent_pool"
 	CardinalityModulePair CardinalityClass = "module_version"
+	// CardinalityAPIHost is the address or port of the HCP Terraform API. An
+	// organisation has one, so it adds no series of its own.
+	CardinalityAPIHost CardinalityClass = "api_host"
 )
 
 // IsValid reports whether c is a recognized bounded cardinality class.
 func (c CardinalityClass) IsValid() bool {
 	switch c {
-	case CardinalityOrg, CardinalityProject, CardinalityWorkspace, CardinalityAgentPool, CardinalityModulePair:
+	case CardinalityOrg, CardinalityProject, CardinalityWorkspace, CardinalityAgentPool, CardinalityModulePair, CardinalityAPIHost:
 		return true
 	default:
 		return false
@@ -155,6 +158,11 @@ const (
 	AttrServiceVersion    = string(otelsemconv.ServiceVersionKey)
 	AttrServiceInstanceID = string(otelsemconv.ServiceInstanceIDKey)
 	AttrErrorType         = string(otelsemconv.ErrorTypeKey)
+	AttrComponentType     = string(otelsemconv.OTelComponentTypeKey)
+	AttrRequestMethod     = string(otelsemconv.HTTPRequestMethodKey)
+	AttrResponseStatus    = string(otelsemconv.HTTPResponseStatusCodeKey)
+	AttrServerAddress     = string(otelsemconv.ServerAddressKey)
+	AttrServerPort        = string(otelsemconv.ServerPortKey)
 
 	AttrScope          = string(semconv.ScopeKey)
 	AttrOrganizationID = string(semconv.OrganizationIDKey)
@@ -187,7 +195,6 @@ const (
 	AttrCollector             = string(semconv.IoM7kniExporterCollectorNameKey)
 	AttrRouteTemplate         = string(semconv.RouteTemplateKey)
 	AttrStatusClass           = string(semconv.StatusClassKey)
-	AttrSignal                = string(semconv.SignalKey)
 	AttrReason                = string(semconv.ReasonKey)
 	AttrCoverage              = string(semconv.CoverageKey)
 	AttrFailureClass          = string(semconv.FailureClassKey)

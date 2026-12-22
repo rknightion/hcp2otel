@@ -1,0 +1,247 @@
+# Attributes only the log records of hcp2otel carry. attributes.yaml has the ones shared with metrics.
+# Every value is a string, so that a missing count can be left out and is never read as zero.
+groups:
+  - id: registry.hcp.log
+    type: attribute_group
+    brief: Attributes only the log records of hcp2otel carry.
+    attributes:
+      - id: event.id
+        type: string
+        stability: development
+        brief: "Stable ID of the event. A replay after a restart carries the same one."
+        examples: ["run-ex-01:applied"]
+      - id: actor_id
+        type: string
+        stability: development
+        brief: "Opaque ID of who acted. Only exported for an organisation that opts in."
+        examples: ["user-ex-01"]
+      - id: resource.type
+        type: string
+        stability: development
+        brief: "Audited resource type, as the audit trail names it."
+        examples: ["workspace", "team"]
+      - id: resource.id
+        type: string
+        stability: development
+        brief: "Opaque ID of the audited resource."
+        examples: ["ws-ex-01"]
+      - id: audit.type
+        type: string
+        stability: development
+        brief: "Kind of audit trail record."
+        examples: ["resource"]
+      - id: audit.version
+        type: string
+        stability: development
+        brief: "Version of the audit trail record format."
+        examples: ["0"]
+      - id: auth.type
+        type: string
+        stability: development
+        brief: "How the audited action was authenticated."
+        examples: ["client", "system"]
+      - id: run_id
+        type: string
+        stability: development
+        brief: "Run ID."
+        examples: ["run-ex-01"]
+      - id: plan_id
+        type: string
+        stability: development
+        brief: "Plan ID."
+        examples: ["plan-ex-01"]
+      - id: apply_id
+        type: string
+        stability: development
+        brief: "Apply ID."
+        examples: ["apply-ex-01"]
+      - id: configuration_version_id
+        type: string
+        stability: development
+        brief: "Configuration version ID."
+        examples: ["cv-ex-01"]
+      - id: assessment_id
+        type: string
+        stability: development
+        brief: "Assessment result ID."
+        examples: ["asmtres-ex-01"]
+      - id: speculative
+        type: string
+        stability: development
+        brief: "Whether the run or configuration version is for a plan only."
+        examples: ["true", "false"]
+      - id: is_destroy
+        type: string
+        stability: development
+        brief: "Whether the run destroys the resources of the workspace."
+        examples: ["true", "false"]
+      - id: trigger_reason
+        type: string
+        stability: development
+        brief: "Why the run started."
+        examples: ["manual", "matched"]
+      - id: auto_queue_runs
+        type: string
+        stability: development
+        brief: "Whether the configuration version queues a run once it is uploaded."
+        examples: ["true", "false"]
+      - id: resource_additions
+        type: string
+        stability: development
+        brief: "Resources the plan or apply adds."
+        examples: ["2"]
+      - id: resource_changes
+        type: string
+        stability: development
+        brief: "Resources the plan or apply changes."
+        examples: ["1"]
+      - id: resource_destructions
+        type: string
+        stability: development
+        brief: "Resources the plan or apply destroys."
+        examples: ["0"]
+      - id: resource_imports
+        type: string
+        stability: development
+        brief: "Resources the plan or apply imports."
+        examples: ["0"]
+      - id: previous_result
+        type: string
+        stability: development
+        brief: "Assessment result before the change."
+        examples: ["clean", "unknown"]
+      - id: current_result
+        type: string
+        stability: development
+        brief: "Assessment result after the change."
+        examples: ["drifted", "failed_checks"]
+      - id: resources_drifted
+        type: string
+        stability: development
+        brief: "Resources that differ from the state."
+        examples: ["3"]
+      - id: resources_undrifted
+        type: string
+        stability: development
+        brief: "Resources that match the state."
+        examples: ["40"]
+      - id: assessment_result
+        type: string
+        stability: development
+        brief: "Latest assessment result of the workspace."
+        examples: ["clean", "drifted"]
+      - id: checks_passed
+        type: string
+        stability: development
+        brief: "Checks that passed in the latest assessment."
+        examples: ["5"]
+      - id: checks_failed
+        type: string
+        stability: development
+        brief: "Checks that failed in the latest assessment."
+        examples: ["1"]
+      - id: checks_errored
+        type: string
+        stability: development
+        brief: "Checks that errored in the latest assessment."
+        examples: ["0"]
+      - id: checks_unknown
+        type: string
+        stability: development
+        brief: "Checks with an unknown result in the latest assessment."
+        examples: ["0"]
+      - id: locked
+        type: string
+        stability: development
+        brief: "Whether the workspace is locked."
+        examples: ["true", "false"]
+      - id: terraform_version
+        type: string
+        stability: development
+        brief: "Terraform version or version constraint the workspace is set to."
+        examples: ["1.9.5", "~> 1.9.0", "latest"]
+      - id: current_run_status
+        type: string
+        stability: development
+        brief: "Status of the current run of the workspace."
+        examples: ["applied", "planning"]
+      - id: latest_change_at
+        type: string
+        stability: development
+        brief: "When the workspace last changed, in RFC 3339 format."
+        examples: ["2026-01-02T03:04:05Z"]
+      - id: resource_count
+        type: string
+        stability: development
+        brief: "All resources in the workspace."
+        examples: ["42"]
+      - id: current_rum_count
+        type: string
+        stability: development
+        brief: "Billable resources in the workspace (Resources Under Management)."
+        examples: ["40"]
+      - id: run_failures
+        type: string
+        stability: development
+        brief: "Failed runs the workspace reports."
+        examples: ["2"]
+      - id: policy_check_failures
+        type: string
+        stability: development
+        brief: "Failed policy checks the workspace reports."
+        examples: ["1"]
+      - id: kpi_runs
+        type: string
+        stability: development
+        brief: "Runs behind the averages the workspace reports."
+        examples: ["25"]
+      - id: plan_duration_average_seconds
+        type: string
+        stability: development
+        brief: "Average plan duration the workspace reports, in seconds."
+        examples: ["12.5"]
+      - id: apply_duration_average_seconds
+        type: string
+        stability: development
+        brief: "Average apply duration the workspace reports, in seconds."
+        examples: ["30"]
+      - id: setting_queue_all_runs_enabled
+        type: string
+        stability: development
+        brief: "Whether the workspace setting queue_all_runs is on."
+        examples: ["true", "false"]
+      - id: setting_speculative_enabled
+        type: string
+        stability: development
+        brief: "Whether the workspace setting speculative_enabled is on."
+        examples: ["true", "false"]
+      - id: setting_global_remote_state_enabled
+        type: string
+        stability: development
+        brief: "Whether the workspace setting global_remote_state is on."
+        examples: ["true", "false"]
+      - id: setting_project_remote_state_enabled
+        type: string
+        stability: development
+        brief: "Whether the workspace setting project_remote_state is on."
+        examples: ["true", "false"]
+      - id: setting_allow_destroy_plan_enabled
+        type: string
+        stability: development
+        brief: "Whether the workspace setting allow_destroy_plan is on."
+        examples: ["true", "false"]
+      - id: setting_file_triggers_enabled
+        type: string
+        stability: development
+        brief: "Whether the workspace setting file_triggers_enabled is on."
+        examples: ["true", "false"]
+      - id: setting_auto_apply_run_trigger_enabled
+        type: string
+        stability: development
+        brief: "Whether the workspace setting auto_apply_run_trigger is on."
+        examples: ["true", "false"]
+      - id: setting_auto_destroy_scheduled_enabled
+        type: string
+        stability: development
+        brief: "Whether the workspace setting auto_destroy_scheduled is on."
+        examples: ["true", "false"]

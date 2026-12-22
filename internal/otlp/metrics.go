@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"google.golang.org/grpc/credentials"
 
 	"github.com/rknightion/hcp2otel/internal/config"
@@ -35,7 +37,7 @@ type MetricsExporter struct {
 	resource      telemetry.Resource
 	resourceAttrs []telemetry.Attribute
 	catalogue     *telemetry.Catalogue
-	counterWriter CounterWriter
+	exported      exportCounter
 	timeout       time.Duration
 	queue         *boundedQueue[queuedMetricBatch]
 
@@ -80,11 +82,12 @@ func NewMetricsExporter(
 		resource:      res,
 		resourceAttrs: cfg.resourceAttrs,
 		catalogue:     cfg.catalogue,
-		counterWriter: cfg.counterWriter,
-		timeout:       effectiveTimeout(sig.Timeout),
-		queue:         newBoundedQueue[queuedMetricBatch](cfg.metricsQueueItems, cfg.metricsQueueBytes),
-		workerCancel:  workerCancel,
-		done:          make(chan struct{}),
+		exported: newExportCounter(cfg.counterWriter, telemetry.MetricDataPointsExported, sig,
+			otelsemconv.OTelComponentTypeOtlpHTTPMetricExporter, otelsemconv.OTelComponentTypeOtlpGRPCMetricExporter),
+		timeout:      effectiveTimeout(sig.Timeout),
+		queue:        newBoundedQueue[queuedMetricBatch](cfg.metricsQueueItems, cfg.metricsQueueBytes),
+		workerCancel: workerCancel,
+		done:         make(chan struct{}),
 	}
 	go m.runWorker(workerCtx)
 	return m, nil
@@ -192,7 +195,7 @@ func (m *MetricsExporter) ExportSnapshot(ctx context.Context, view *snapshot.Rea
 
 	rm, points, err := BuildResourceMetrics(view, m.resource, m.catalogue, m.resourceAttrs...)
 	if err != nil {
-		recordDrop(m.counterWriter, "metrics", "invalid", int64(max(1, countViewPoints(view))))
+		m.exported.failed("invalid", countViewPoints(view))
 		return err
 	}
 	if points == 0 {
@@ -202,8 +205,9 @@ func (m *MetricsExporter) ExportSnapshot(ctx context.Context, view *snapshot.Rea
 	exportCtx, cancel := context.WithTimeout(ctx, m.timeout)
 	defer cancel()
 
-	if err := m.exporter.Export(exportCtx, rm); err != nil {
-		recordDrop(m.counterWriter, "metrics", dropReasonFromError(err), int64(points))
+	err = m.exporter.Export(exportCtx, rm)
+	m.exported.finished(points, err, false)
+	if err != nil {
 		return fmt.Errorf("otlp metrics export failed: %s", SanitizeErrorMessage(err.Error()))
 	}
 	return nil
@@ -211,7 +215,7 @@ func (m *MetricsExporter) ExportSnapshot(ctx context.Context, view *snapshot.Rea
 
 // EnqueueSnapshot places an immutable snapshot view onto the bounded async
 // export queue without blocking. If the queue is full, the snapshot is dropped
-// and hcp2otel.export.dropped (signal=metrics, reason=queue_full) is recorded.
+// and its data points count as failed exports with error.type queue_full.
 func (m *MetricsExporter) EnqueueSnapshot(view *snapshot.ReadView) error {
 	if view == nil {
 		return nil
@@ -223,7 +227,7 @@ func (m *MetricsExporter) EnqueueSnapshot(view *snapshot.ReadView) error {
 		if errors.Is(err, ErrShuttingDown) {
 			reason = "shutdown"
 		}
-		recordDrop(m.counterWriter, "metrics", reason, int64(max(1, points)))
+		m.exported.failed(reason, points)
 		return err
 	}
 	return nil
@@ -245,7 +249,7 @@ func (m *MetricsExporter) EnqueueSnapshotWait(ctx context.Context, view *snapsho
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			reason = "timeout"
 		}
-		recordDrop(m.counterWriter, "metrics", reason, int64(max(1, points)))
+		m.exported.failed(reason, points)
 		return err
 	}
 	return nil
@@ -320,7 +324,7 @@ func (m *MetricsExporter) runWorker(workerCtx context.Context) {
 		for _, item := range batch {
 			exportCtx := m.effectiveWorkerContext(workerCtx)
 			if exportCtx.Err() != nil {
-				recordDrop(m.counterWriter, "metrics", "shutdown", int64(max(1, item.pointCount)))
+				m.exported.failed("shutdown", item.pointCount)
 				m.queue.markCompleted(1)
 				continue
 			}
@@ -329,7 +333,7 @@ func (m *MetricsExporter) runWorker(workerCtx context.Context) {
 		}
 		if m.effectiveWorkerContext(workerCtx).Err() != nil {
 			for _, rem := range m.queue.drainRemaining() {
-				recordDrop(m.counterWriter, "metrics", "shutdown", int64(max(1, rem.pointCount)))
+				m.exported.failed("shutdown", rem.pointCount)
 			}
 			return
 		}
@@ -349,7 +353,7 @@ func (m *MetricsExporter) effectiveWorkerContext(fallback context.Context) conte
 func (m *MetricsExporter) exportQueuedItem(ctx context.Context, item queuedMetricBatch) {
 	rm, points, err := BuildResourceMetrics(item.view, m.resource, m.catalogue, m.resourceAttrs...)
 	if err != nil {
-		recordDrop(m.counterWriter, "metrics", "invalid", int64(max(1, item.pointCount)))
+		m.exported.failed("invalid", item.pointCount)
 		return
 	}
 	if points == 0 {
@@ -358,13 +362,8 @@ func (m *MetricsExporter) exportQueuedItem(ctx context.Context, item queuedMetri
 	exportCtx, cancel := context.WithTimeout(ctx, m.timeout)
 	defer cancel()
 
-	if err := m.exporter.Export(exportCtx, rm); err != nil {
-		reason := dropReasonFromError(err)
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
-			reason = "shutdown"
-		}
-		recordDrop(m.counterWriter, "metrics", reason, int64(points))
-	}
+	err = m.exporter.Export(exportCtx, rm)
+	m.exported.finished(points, err, ctx.Err() != nil)
 }
 
 // BuildResourceMetrics converts an immutable [snapshot.ReadView] into an OTLP
@@ -395,8 +394,8 @@ func BuildResourceMetrics(
 	// Gauges carry the export (view generation) time, not the collection time:
 	// each export re-sends the latest snapshot value, and a Prometheus-compatible
 	// backend would otherwise hold one sample per collection and go empty between
-	// collections for slow collectors. Staleness is reported by
-	// hcp2otel_collection_age_seconds. This applies to every family, including
+	// collections for slow collectors. The last success timestamp of the collector
+	// shows staleness. This applies to every family, including
 	// native HCP metrics, whose upstream sample time stays in the snapshot only.
 	for _, g := range view.Gauges {
 		t := view.GeneratedAt.UTC()
@@ -513,6 +512,12 @@ func toOTELAttributes(attrs []telemetry.Attribute) attribute.Set {
 	kvs := make([]attribute.KeyValue, len(attrs))
 	for i, a := range attrs {
 		kvs[i] = attribute.String(a.Key, a.Value)
+		// The conventions type these two as integers.
+		if a.Key == telemetry.AttrResponseStatus || a.Key == telemetry.AttrServerPort {
+			if n, err := strconv.Atoi(a.Value); err == nil {
+				kvs[i] = attribute.Int(a.Key, n)
+			}
+		}
 	}
 	return attribute.NewSet(kvs...)
 }

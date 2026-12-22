@@ -16,6 +16,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
@@ -1783,15 +1784,15 @@ func hasPageCommitWork(pc checkpoint.PageCommit) bool {
 
 func buildPlanLogEvent(eventID string, p PlanRecord, observedAt time.Time) otlp.LogEvent {
 	attrs := map[string]string{
-		"entity_type": "plan",
-		"plan_id":     p.ID,
-		"status":      p.Status,
+		telemetry.AttrEntityType: "plan",
+		telemetry.AttrPlanID:     p.ID,
+		telemetry.AttrStatus:     p.Status,
 	}
 	if p.RunID != "" {
-		attrs["run_id"] = p.RunID
+		attrs[telemetry.AttrRunID] = p.RunID
 	}
 	if p.HasChanges != nil {
-		attrs["has_changes"] = strconv.FormatBool(*p.HasChanges)
+		attrs[AttrHasChanges] = strconv.FormatBool(*p.HasChanges)
 	}
 	appendCountAttrs(attrs, p.ResourceAdditions, p.ResourceChanges, p.ResourceDestructions, p.ResourceImports)
 
@@ -1801,7 +1802,7 @@ func buildPlanLogEvent(eventID string, p PlanRecord, observedAt time.Time) otlp.
 	}
 	return otlp.LogEvent{
 		EventID:        eventID,
-		EventName:      "hcp.terraform.plan.status",
+		EventName:      semconv.TerraformPlanStatusEvent,
 		SourceTime:     bestSourceTimestamp(p.StatusTimestamps, p.RawStatus, observedAt),
 		ObservedTime:   observedAt.UTC(),
 		OrganizationID: p.OrganizationID,
@@ -1817,12 +1818,12 @@ func buildPlanLogEvent(eventID string, p PlanRecord, observedAt time.Time) otlp.
 
 func buildApplyLogEvent(eventID string, a ApplyRecord, observedAt time.Time) otlp.LogEvent {
 	attrs := map[string]string{
-		"entity_type": "apply",
-		"apply_id":    a.ID,
-		"status":      a.Status,
+		telemetry.AttrEntityType: "apply",
+		telemetry.AttrApplyID:    a.ID,
+		telemetry.AttrStatus:     a.Status,
 	}
 	if a.RunID != "" {
-		attrs["run_id"] = a.RunID
+		attrs[telemetry.AttrRunID] = a.RunID
 	}
 	appendCountAttrs(attrs, a.ResourceAdditions, a.ResourceChanges, a.ResourceDestructions, a.ResourceImports)
 
@@ -1832,7 +1833,7 @@ func buildApplyLogEvent(eventID string, a ApplyRecord, observedAt time.Time) otl
 	}
 	return otlp.LogEvent{
 		EventID:        eventID,
-		EventName:      "hcp.terraform.apply.status",
+		EventName:      semconv.TerraformApplyStatusEvent,
 		SourceTime:     bestSourceTimestamp(a.StatusTimestamps, a.RawStatus, observedAt),
 		ObservedTime:   observedAt.UTC(),
 		OrganizationID: a.OrganizationID,
@@ -1848,31 +1849,31 @@ func buildApplyLogEvent(eventID string, a ApplyRecord, observedAt time.Time) otl
 
 func buildConfigVersionLogEvent(eventID string, cv ConfigVersionRecord, observedAt time.Time) otlp.LogEvent {
 	attrs := map[string]string{
-		"entity_type":              "configuration_version",
-		"configuration_version_id": cv.ID,
-		"status":                   cv.Status,
-		"source":                   cv.Source,
+		telemetry.AttrEntityType:             "configuration_version",
+		telemetry.AttrConfigurationVersionID: cv.ID,
+		telemetry.AttrStatus:                 cv.Status,
+		telemetry.AttrSource:                 cv.Source,
 	}
 	if cv.RunID != "" {
-		attrs["run_id"] = cv.RunID
+		attrs[telemetry.AttrRunID] = cv.RunID
 	}
 	if cv.Speculative != nil {
-		attrs["speculative"] = strconv.FormatBool(*cv.Speculative)
+		attrs[telemetry.AttrSpeculative] = strconv.FormatBool(*cv.Speculative)
 	}
 	if cv.AutoQueueRuns != nil {
-		attrs["auto_queue_runs"] = strconv.FormatBool(*cv.AutoQueueRuns)
+		attrs[telemetry.AttrAutoQueueRuns] = strconv.FormatBool(*cv.AutoQueueRuns)
 	}
 	body := "configuration version " + cv.Status
 	sev := otlp.SeverityInfo
 	if cv.IsUploadFailure {
-		attrs["failure_reason"] = cv.FailureReason
+		attrs[AttrFailureReason] = cv.FailureReason
 		body = "configuration version " + cv.Status + " (" + cv.FailureReason + ")"
 		sev = otlp.SeverityError
 	}
 
 	return otlp.LogEvent{
 		EventID:        eventID,
-		EventName:      "hcp.terraform.configuration_version.status",
+		EventName:      semconv.TerraformConfigurationVersionStatusEvent,
 		SourceTime:     bestSourceTimestamp(cv.StatusTimestamps, cv.RawStatus, observedAt),
 		ObservedTime:   observedAt.UTC(),
 		OrganizationID: cv.OrganizationID,
@@ -1888,16 +1889,16 @@ func buildConfigVersionLogEvent(eventID string, cv ConfigVersionRecord, observed
 
 func appendCountAttrs(attrs map[string]string, additions, changes, destructions, imports *int) {
 	if additions != nil {
-		attrs["resource_additions"] = strconv.Itoa(*additions)
+		attrs[telemetry.AttrResourceAdditions] = strconv.Itoa(*additions)
 	}
 	if changes != nil {
-		attrs["resource_changes"] = strconv.Itoa(*changes)
+		attrs[telemetry.AttrResourceChanges] = strconv.Itoa(*changes)
 	}
 	if destructions != nil {
-		attrs["resource_destructions"] = strconv.Itoa(*destructions)
+		attrs[telemetry.AttrResourceDestructions] = strconv.Itoa(*destructions)
 	}
 	if imports != nil {
-		attrs["resource_imports"] = strconv.Itoa(*imports)
+		attrs[telemetry.AttrResourceImports] = strconv.Itoa(*imports)
 	}
 }
 

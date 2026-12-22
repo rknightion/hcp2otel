@@ -45,7 +45,7 @@ func TestCatalogueMatchesTelemetryRegistry(t *testing.T) {
 
 	// The shared registry defines the imported metrics, so only their presence is
 	// checked here. The target info metric belongs to the Prometheus exporter.
-	declared := map[string]bool{"hcp2otel.target.info": true}
+	declared := map[string]bool{"target.info": true}
 	for _, name := range shared.Imports.Metrics {
 		declared[name] = true
 		if _, ok := cat.Lookup(name); !ok {
@@ -55,7 +55,7 @@ func TestCatalogueMatchesTelemetryRegistry(t *testing.T) {
 
 	scopeAttrs := []string{telemetry.AttrScope, telemetry.AttrOrganizationID, telemetry.AttrProjectID, telemetry.AttrWorkspaceID}
 	for _, m := range doc.Groups {
-		if m.Name == "hcp2otel.target.info" {
+		if m.Name == "target.info" {
 			continue
 		}
 		declared[m.Name] = true

@@ -229,9 +229,9 @@ func TestPartitionLifecycleReplacementPartialFailureAndWorkspaceDeletion(t *test
 	if obs, ok := findGauge(t, v1, telemetry.MetricResourceCount, telemetry.ScopeWorkspace, "org-alpha", "ws-2"); !ok || obs.Value != 5 {
 		t.Fatalf("scan 1 ws-2 = (%+v, %v), want value 5", obs, ok)
 	}
-	if age, ok := findGauge(t, v1, telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-alpha", "",
-		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "inventory"}); !ok || age.Value != 60 {
-		t.Fatalf("scan 1 age = (%+v, %v), want 60s", age, ok)
+	if ls, ok := findGauge(t, v1, telemetry.MetricCollectionLastSuccess, telemetry.ScopeOrganization, "org-alpha", "",
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "inventory"}); !ok || ls.Value != float64(clk.Now().Add(-time.Minute).Unix()) {
+		t.Fatalf("scan 1 last success = (%+v, %v), want one minute ago", ls, ok)
 	}
 
 	// Scan 2: partial page failure (Complete: false) MUST retain ws-1 and ws-2 intact.
@@ -303,7 +303,7 @@ func TestPartitionLifecycleReplacementPartialFailureAndWorkspaceDeletion(t *test
 			update: snapshot.PartitionUpdate{
 				Key: key, Coverage: snapshot.CoverageHealthy, CollectedAt: tInvalid, Interval: interval, Complete: true,
 				Observations: []telemetry.Observation{
-					telemetry.NewGauge(telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-alpha", 0,
+					telemetry.NewGauge(telemetry.MetricCollectionLastSuccess, telemetry.ScopeOrganization, "org-alpha", 0,
 						telemetry.Attribute{Key: telemetry.AttrCollector, Value: "inventory"}),
 				},
 			},
@@ -519,10 +519,6 @@ func TestEmptyVsUnknownSemantics(t *testing.T) {
 		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "tokens"}); ok {
 		t.Fatalf("org-denied must omit last_success before the first success, got %+v", ls)
 	}
-	if _, ok := findGauge(t, view, telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-denied", "",
-		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "tokens"}); ok {
-		t.Fatalf("org-denied must omit collection.age when no complete success has occurred")
-	}
 
 	// Unavailable org: no assessment_count fabricated, unavailable=1, healthy=0.
 	for _, obs := range view.Gauges {
@@ -594,11 +590,6 @@ func TestStaleGaugeExpiryAndRecovery(t *testing.T) {
 	assertCollectionStatus(t, vExpired, "org-silent", "runs", snapshot.CoverageStale)
 
 	// Freshness metrics must STILL be emitted so a silent org never looks healthy.
-	age, ok := findGauge(t, vExpired, telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-silent", "",
-		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "runs"})
-	if !ok || age.Value <= 180 {
-		t.Fatalf("expected collection.age > 180s after expiry, got (%+v, %v)", age, ok)
-	}
 	ls, ok := findGauge(t, vExpired, telemetry.MetricCollectionLastSuccess, telemetry.ScopeOrganization, "org-silent", "",
 		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "runs"})
 	if !ok || ls.Value != float64(t0.Unix()) {
@@ -813,9 +804,9 @@ func TestMultiPartitionRollupGlobalPartitionAndDeduplication(t *testing.T) {
 	assertViewInvariants(t, cat, view)
 
 	assertCollectionStatus(t, view, "org-1", "inventory", snapshot.CoverageStale)
-	if age, ok := findGauge(t, view, telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-1", "",
-		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "inventory"}); !ok || age.Value != 190 {
-		t.Fatalf("expected rolled-up inventory age=190s, got (%+v, %v)", age, ok)
+	if ls, ok := findGauge(t, view, telemetry.MetricCollectionLastSuccess, telemetry.ScopeOrganization, "org-1", "",
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "inventory"}); !ok || ls.Value != float64(t0.Unix()) {
+		t.Fatalf("expected the oldest inventory last success %d, got (%+v, %v)", t0.Unix(), ls, ok)
 	}
 	// Fresh org rollup still emitted; expired ws-1 omitted.
 	if obs, ok := findGauge(t, view, telemetry.MetricResourceCount, telemetry.ScopeOrganization, "org-1", ""); !ok || obs.Value != 7 {
@@ -1424,9 +1415,9 @@ func TestRemoveCountersScopesByOrgAndInstrument(t *testing.T) {
 		telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
 		telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_apply"},
 	)
-	c3 := telemetry.NewCounter(telemetry.MetricRequestCount, telemetry.ScopeOrganization, "org-1", 7,
-		telemetry.Attribute{Key: telemetry.AttrRouteTemplate, Value: "organizations_runs"},
-		telemetry.Attribute{Key: telemetry.AttrStatusClass, Value: "2xx"},
+	c3 := telemetry.NewCounter(telemetry.MetricCollectionErrors, telemetry.ScopeOrganization, "org-1", 7,
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "runs"},
+		telemetry.Attribute{Key: telemetry.AttrErrorType, Value: "transient"},
 	)
 	if err := store.ApplyDeltas(c1, c2, c3); err != nil {
 		t.Fatalf("ApplyDeltas: %v", err)
@@ -1623,5 +1614,44 @@ func TestRestoreStateExcludingIsAOneOffMigration(t *testing.T) {
 	}
 	if got := restarted.Read().Counters; len(got) != 1 || got[0].Observation.Value != 2 {
 		t.Fatalf("counters after restart = %+v, want value 2 kept", got)
+	}
+}
+
+// State from a 0.2 build holds counters this build no longer has. Any other
+// unknown name must still be refused, because it can mean a newer build wrote it.
+func TestRestoreStateLeavesOutRetiredCounters(t *testing.T) {
+	store, err := snapshot.NewStore()
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	counter := func(name string, value float64, attrs ...telemetry.Attribute) snapshot.CounterPoint {
+		return snapshot.CounterPoint{Observation: telemetry.NewCounter(name, telemetry.ScopeOrganization, "org-1", value, attrs...)}
+	}
+	reason := telemetry.Attribute{Key: "reason", Value: "timeout"}
+	signal := telemetry.Attribute{Key: "signal", Value: "metrics"}
+	state := snapshot.CumulativeState{
+		Version: snapshot.StateVersion,
+		Counters: []snapshot.CounterPoint{
+			counter("hcp2otel.request.count", 7,
+				telemetry.Attribute{Key: telemetry.AttrRouteTemplate, Value: "organizations_runs"},
+				telemetry.Attribute{Key: "status_class", Value: "2xx"}),
+			counter("hcp2otel.export.dropped", 3, reason, signal),
+			counter("hcp2otel.export.failed", 2, reason, signal),
+			counter(telemetry.MetricRunCompleted, 5,
+				telemetry.Attribute{Key: telemetry.AttrOutcome, Value: "applied"},
+				telemetry.Attribute{Key: telemetry.AttrOperation, Value: "plan_apply"}),
+		},
+	}
+	if err := store.RestoreState(state); err != nil {
+		t.Fatalf("RestoreState with counters of an earlier build: %v", err)
+	}
+	got := store.Read().Counters
+	if len(got) != 1 || got[0].Observation.Instrument != telemetry.MetricRunCompleted || got[0].Observation.Value != 5 {
+		t.Fatalf("restored counters = %+v, want only the 5 completed runs", got)
+	}
+
+	state.Counters = append(state.Counters, counter("hcp2otel.future.count", 1))
+	if err := store.RestoreState(state); !errors.Is(err, telemetry.ErrUnknownInstrument) {
+		t.Fatalf("RestoreState with an unknown counter = %v, want ErrUnknownInstrument", err)
 	}
 }

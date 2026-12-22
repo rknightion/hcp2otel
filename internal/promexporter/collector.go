@@ -16,9 +16,9 @@ import (
 const (
 	// TargetInfoMetricName is the Prometheus metric family exporting the
 	// process OpenTelemetry resource identity with a constant value of 1.
-	TargetInfoMetricName = "hcp2otel_target_info"
+	TargetInfoMetricName = "target_info"
 
-	targetInfoOTLPName = semconv.Hcp2otelTargetInfoName
+	targetInfoOTLPName = semconv.TargetInfoName
 )
 
 var (
@@ -44,7 +44,7 @@ type collectorOptions struct {
 type CollectorOption func(*collectorOptions)
 
 // WithResource sets an explicit OpenTelemetry resource identity for
-// hcp2otel_target_info, overriding any resource attached to snapshot.ReadView.
+// target_info, overriding any resource attached to snapshot.ReadView.
 func WithResource(res telemetry.Resource) CollectorOption {
 	return func(o *collectorOptions) {
 		o.resource = res
@@ -52,7 +52,7 @@ func WithResource(res telemetry.Resource) CollectorOption {
 	}
 }
 
-// WithTargetInfo controls whether hcp2otel_target_info is emitted when a
+// WithTargetInfo controls whether target_info is emitted when a
 // resource identity is available (default true).
 func WithTargetInfo(enabled bool) CollectorOption {
 	return func(o *collectorOptions) {
@@ -119,7 +119,7 @@ func NewCollector(reader snapshot.Reader, opts ...CollectorOption) (*Collector, 
 	if cfg.targetInfo {
 		collisionCheckSet = append(slices.Clone(instruments), telemetry.Instrument{
 			Name:          targetInfoOTLPName,
-			Description:   semconv.Hcp2otelTargetInfoDescription,
+			Description:   semconv.TargetInfoDescription,
 			Kind:          telemetry.KindGauge,
 			AllowedScopes: []telemetry.Scope{telemetry.ScopeGlobal},
 			Dimensions: []telemetry.DimensionSpec{

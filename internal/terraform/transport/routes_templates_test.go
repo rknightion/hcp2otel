@@ -11,7 +11,7 @@ import (
 var routeTemplateName = regexp.MustCompile("^[a-z][a-z0-9]*(_[a-z0-9]+)*$")
 
 // Every approved route must carry a bounded, published route_template so
-// hcp2otel_request_count_total attributes traffic; "unknown" is reserved for
+// http_client_request_duration_seconds attributes traffic; "unknown" is reserved for
 // requests that match no approved route.
 func TestApprovedRoutesHaveClassifiedPublishedTemplates(t *testing.T) {
 	for _, rt := range approvedRoutes {

@@ -95,7 +95,6 @@ type Store struct {
 	startedAt          time.Time
 	collectorDim       telemetry.DimensionSpec
 	hasCollectorDim    bool
-	hasAgeMetric       bool
 	hasLastSuccess     bool
 	hasStatusMetric    bool
 	statusCoverageVals []string
@@ -144,7 +143,6 @@ func NewStore(opts ...Option) (*Store, error) {
 		}
 	}
 
-	_, hasAge := cfg.catalogue.Lookup(telemetry.MetricCollectionAge)
 	_, hasLastSuccess := cfg.catalogue.Lookup(telemetry.MetricCollectionLastSuccess)
 
 	var collectorDim telemetry.DimensionSpec
@@ -184,7 +182,6 @@ func NewStore(opts ...Option) (*Store, error) {
 		startedAt:          cfg.clock().UTC(),
 		collectorDim:       collectorDim,
 		hasCollectorDim:    hasCollectorDim,
-		hasAgeMetric:       hasAge,
 		hasLastSuccess:     hasLastSuccess,
 		hasStatusMetric:    hasStatus,
 		statusCoverageVals: statusCoverageVals,
@@ -667,6 +664,12 @@ func (s *Store) ExportState() CumulativeState {
 	}
 }
 
+// retiredCounters are counters that 0.2 and earlier builds persisted and this one
+// no longer has. Their replacements count something else, so the old totals are
+// dropped. Without this an upgrade fails at startup, because any other unknown
+// name in the state is an error. Remove it once no 0.2 state can be upgraded.
+var retiredCounters = []string{"hcp2otel.request.count", "hcp2otel.export.dropped", "hcp2otel.export.failed"}
+
 // RestoreState validates every counter and histogram in state and atomically
 // replaces the store's cumulative state, preserving each series' original start
 // time without double-counting. If validation fails, no state is modified.
@@ -682,6 +685,8 @@ func (s *Store) RestoreState(state CumulativeState) error {
 // name-labelled series, so only state older than StateVersion is filtered.
 // State written by this build is restored whole, because an id can legitimately
 // equal the organisation name.
+//
+// Series of retiredCounters are left out in any version and not counted.
 func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[string]struct{}) (int, error) {
 	now := s.now()
 	fallbackStart := state.StoreStartedAt.UTC()
@@ -695,6 +700,9 @@ func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[s
 	}
 	nextCounters := make(map[string]*counterRecord, len(state.Counters))
 	for i, cp := range state.Counters {
+		if slices.Contains(retiredCounters, cp.Observation.Instrument) {
+			continue
+		}
 		if _, drop := excludeOrgIDs[cp.Observation.OrganizationID]; drop {
 			dropped++
 			continue
@@ -994,38 +1002,21 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 		return cmp.Compare(a.collector, b.collector)
 	})
 
-	freshnessObs := make([]telemetry.Observation, 0, len(rollupKeys)*(len(s.statusCoverageVals)+len(s.failureClassVals)+2))
+	freshnessObs := make([]telemetry.Observation, 0, len(rollupKeys)*(len(s.statusCoverageVals)+len(s.failureClassVals)+1))
 	for _, rk := range rollupKeys {
 		r := rollups[rk]
 		collectorAttr := telemetry.Attribute{Key: telemetry.AttrCollector, Value: rk.collector}
 
-		if r.allHaveSuccess && !r.oldestSuccess.IsZero() {
-			if s.hasAgeMetric {
-				age := now.Sub(r.oldestSuccess).Seconds()
-				if age < 0 {
-					age = 0
-				}
-				freshnessObs = append(freshnessObs,
-					telemetry.NewGauge(
-						telemetry.MetricCollectionAge,
-						telemetry.ScopeOrganization,
-						rk.orgID,
-						age,
-						collectorAttr,
-					).WithObservedAt(now),
-				)
-			}
-			if s.hasLastSuccess {
-				freshnessObs = append(freshnessObs,
-					telemetry.NewGauge(
-						telemetry.MetricCollectionLastSuccess,
-						telemetry.ScopeOrganization,
-						rk.orgID,
-						unixSecondsFloat(r.oldestSuccess),
-						collectorAttr,
-					).WithObservedAt(now),
-				)
-			}
+		if s.hasLastSuccess && r.allHaveSuccess && !r.oldestSuccess.IsZero() {
+			freshnessObs = append(freshnessObs,
+				telemetry.NewGauge(
+					telemetry.MetricCollectionLastSuccess,
+					telemetry.ScopeOrganization,
+					rk.orgID,
+					unixSecondsFloat(r.oldestSuccess),
+					collectorAttr,
+				).WithObservedAt(now),
+			)
 		}
 
 		if s.hasStatusMetric {

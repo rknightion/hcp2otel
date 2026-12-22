@@ -60,16 +60,16 @@ func TestExportLogs_CountsFailedDeliveriesByReason(t *testing.T) {
 
 			got := map[string]float64{}
 			for _, cp := range st.Read().Counters {
-				switch cp.Observation.Instrument {
-				case telemetry.MetricExportDropped:
-					t.Errorf("a retained batch was counted as dropped: %+v", cp.Observation)
-				case telemetry.MetricExportFailed:
-					for _, a := range cp.Observation.Attributes {
-						if a.Key == telemetry.AttrReason {
-							got[a.Value] = cp.Observation.Value
-						}
+				if cp.Observation.Instrument != telemetry.MetricLogsExported {
+					continue
+				}
+				errorType := ""
+				for _, a := range cp.Observation.Attributes {
+					if a.Key == telemetry.AttrErrorType {
+						errorType = a.Value
 					}
 				}
+				got[errorType] = cp.Observation.Value
 			}
 			if len(got) != len(tc.want) {
 				t.Fatalf("failures = %v, want %v", got, tc.want)

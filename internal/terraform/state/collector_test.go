@@ -383,15 +383,15 @@ func TestReplayImportsDeletionsMissingCountsAndSerialResets(t *testing.T) {
 	); !ok || stObs.Value != 1 {
 		t.Fatalf("expected hcp2otel.collection.status{collector=state,coverage=healthy}=1, got %+v (ok=%v)", stObs, ok)
 	}
-	if ageObs, ok := findGauge(view1, telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-synth-01", "", "",
+	if ls, ok := findGauge(view1, telemetry.MetricCollectionLastSuccess, telemetry.ScopeOrganization, "org-synth-01", "", "",
 		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "state"},
-	); !ok || ageObs.Value != 0 {
-		t.Fatalf("expected hcp2otel.collection.age{collector=state}=0, got %+v (ok=%v)", ageObs, ok)
+	); !ok || ls.Value != float64(clk.Now().Unix()) {
+		t.Fatalf("last success of the state collector = %+v (ok=%v), want now", ls, ok)
 	}
-	if _, ok := findGauge(view1, telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-synth-01", "", "",
+	if _, ok := findGauge(view1, telemetry.MetricCollectionLastSuccess, telemetry.ScopeOrganization, "org-synth-01", "", "",
 		telemetry.Attribute{Key: telemetry.AttrCollector, Value: telemetry.ValueUnknown},
 	); ok {
-		t.Fatal("unexpected hcp2otel.collection.age emitted with collector=unknown")
+		t.Fatal("unexpected last success emitted with collector=unknown")
 	}
 
 	// Tick 2: Import on ws-1 (20 -> 35, +15), deletion on ws-2 (15 -> 9, -6).
