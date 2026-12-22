@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/rknightion/hcp2otel/compare/v0.2.1...v0.3.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* use OpenTelemetry and shared names for the exporter's own metrics ([#229](https://github.com/rknightion/hcp2otel/issues/229))
+* take the exporter's own metric names from the shared registry ([#227](https://github.com/rknightion/hcp2otel/issues/227))
+
+### Features
+
+* take the exporter's own metric names from the shared registry ([#227](https://github.com/rknightion/hcp2otel/issues/227)) ([e2daa9c](https://github.com/rknightion/hcp2otel/commit/e2daa9cac0f2e56704736d02a08925bd9d8e9452))
+* use OpenTelemetry and shared names for the exporter's own metrics ([#229](https://github.com/rknightion/hcp2otel/issues/229)) ([401023d](https://github.com/rknightion/hcp2otel/commit/401023d2f97337747eec15c9aa0c2e9a0329e870))
+
+
+### Refactoring
+
+* **terraform:** share collector job options and assembly ([#221](https://github.com/rknightion/hcp2otel/issues/221)) ([ff63f36](https://github.com/rknightion/hcp2otel/commit/ff63f36e7dd6016d3607f93593246bdd8f287c11))
+
 ## [0.2.1](https://github.com/rknightion/hcp2otel/compare/v0.2.0...v0.2.1) (2026-12-22)
 
 
