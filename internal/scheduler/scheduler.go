@@ -69,7 +69,7 @@ type Scheduler struct {
 	clock                  Clock
 	randFn                 RandFunc
 	classifyError          ErrorClassifier
-	onJobResult            func(snapshot.PartitionKey, ErrorKind)
+	onJobResult            func(JobResult)
 	budget                 *Budget
 
 	mu                  sync.Mutex
@@ -700,7 +700,8 @@ func (s *Scheduler) abortUnstarted(entry *jobEntry) {
 func (s *Scheduler) executeItem(item dispatchItem) {
 	entry := item.entry
 
-	runCtx, runCancel := context.WithCancel(s.ctx)
+	tally := &errorTally{counts: make(map[ErrorKind]int)}
+	runCtx, runCancel := context.WithCancel(context.WithValue(s.ctx, errorTallyKey{}, tally))
 	var timedOut atomic.Bool
 	var stopTimer func()
 	if entry.job.Timeout > 0 {
@@ -748,10 +749,10 @@ func (s *Scheduler) executeItem(item dispatchItem) {
 	completedAt := s.clock.Now().UTC()
 	duration := max(completedAt.Sub(item.startedAt), 0)
 
-	s.finishItem(item, completedAt, duration, err, timedOut.Load())
+	s.finishItem(item, completedAt, duration, err, timedOut.Load(), tally)
 }
 
-func (s *Scheduler) finishItem(item dispatchItem, completedAt time.Time, duration time.Duration, err error, didTimeout bool) {
+func (s *Scheduler) finishItem(item dispatchItem, completedAt time.Time, duration time.Duration, err error, didTimeout bool, tally *errorTally) {
 	entry := item.entry
 
 	s.mu.Lock()
@@ -871,7 +872,12 @@ func (s *Scheduler) finishItem(item dispatchItem, completedAt time.Time, duratio
 
 	// A canceled run is a shutdown artefact, not a collector result.
 	if s.onJobResult != nil && resultClass != ErrorCanceled {
-		s.onJobResult(entry.job.Partition, resultClass)
+		s.onJobResult(JobResult{
+			Partition: entry.job.Partition,
+			Kind:      resultClass,
+			Duration:  duration,
+			Errors:    tally.result(resultClass),
+		})
 	}
 
 	s.signalWakeup()

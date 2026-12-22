@@ -33,9 +33,9 @@ func TestSchedulerReportsJobResultClass(t *testing.T) {
 		InitialJitter: NoJitter,
 		Clock:         clk,
 		Rand:          ZeroRand,
-		OnJobResult: func(p snapshot.PartitionKey, k ErrorKind) {
+		OnJobResult: func(r JobResult) {
 			mu.Lock()
-			got = append(got, result{p, k})
+			got = append(got, result{r.Partition, r.Kind})
 			mu.Unlock()
 			reported <- struct{}{}
 		},

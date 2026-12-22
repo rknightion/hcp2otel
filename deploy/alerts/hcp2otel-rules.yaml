@@ -66,30 +66,30 @@ groups:
             max without (coverage) (
               hcp2otel_collection_status{scope="organization",coverage="healthy"} == 1
             )
-            and on(hcp_organization_id, collector)
+            and on(hcp_organization_id, io_m7kni_exporter_collector_name)
             (
               (
-                hcp2otel_collection_age_seconds{scope="organization",collector=~"runs|audit|native_metrics"}
+                hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name=~"runs|audit|native_metrics"}
                 <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
               )
               or (
-                hcp2otel_collection_age_seconds{scope="organization",collector="agents"}
+                hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="agents"}
                 <= on() group_left() (hcp2otel:threshold:collection_age_agents_seconds or on() vector(360))
               )
               or (
-                hcp2otel_collection_age_seconds{scope="organization",collector="inventory"}
+                hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="inventory"}
                 <= on() group_left() (hcp2otel:threshold:collection_age_inventory_seconds or on() vector(900))
               )
               or (
-                hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+                hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="assessments"}
                 <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
               )
               or (
-                hcp2otel_collection_age_seconds{scope="organization",collector="tokens"}
+                hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="tokens"}
                 <= on() group_left() (hcp2otel:threshold:collection_age_tokens_seconds or on() vector(10800))
               )
               or (
-                hcp2otel_collection_age_seconds{scope="organization",collector!~"runs|audit|native_metrics|agents|inventory|assessments|tokens"}
+                hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name!~"runs|audit|native_metrics|agents|inventory|assessments|tokens"}
                 <= 5400
               )
             )
@@ -122,7 +122,7 @@ groups:
           or
           (
             hcp2otel_collection_status{scope="organization",coverage="unavailable"} == 1
-            unless on(hcp_organization_id, collector)
+            unless on(hcp_organization_id, io_m7kni_exporter_collector_name)
             hcp2otel_collection_failure{scope="organization",failure_class="unavailable"} == 1
           )
         for: 5m
@@ -130,8 +130,8 @@ groups:
           severity: warning
           component: exporter
         annotations:
-          summary: "hcp2otel collector {{ $labels.collector }} is {{ $labels.coverage }} for {{ $labels.hcp_organization_id }}"
-          description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has coverage state {{ $labels.coverage }} for at least 5m. Inspect /admin or /status for budget cooldowns, permissions, or upstream errors."
+          summary: "hcp2otel collector {{ $labels.io_m7kni_exporter_collector_name }} is {{ $labels.coverage }} for {{ $labels.hcp_organization_id }}"
+          description: "Collector {{ $labels.io_m7kni_exporter_collector_name }} for organization {{ $labels.hcp_organization_id }} has coverage state {{ $labels.coverage }} for at least 5m. Inspect /admin or /status for budget cooldowns, permissions, or upstream errors."
 
       # Visible but not paging: the plan or API does not offer this capability.
       - alert: Hcp2OtelCollectorCapabilityUnavailable
@@ -142,8 +142,8 @@ groups:
           severity: info
           component: exporter
         annotations:
-          summary: "hcp2otel collector {{ $labels.collector }} reports a capability that is unavailable for {{ $labels.hcp_organization_id }}"
-          description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has a scheduler failure class of unavailable: the plan or API does not offer the capability. This is a stable answer, not an outage, so it does not page; a different failure class or coverage raises Hcp2OtelCollectorUnhealthy."
+          summary: "hcp2otel collector {{ $labels.io_m7kni_exporter_collector_name }} reports a capability that is unavailable for {{ $labels.hcp_organization_id }}"
+          description: "Collector {{ $labels.io_m7kni_exporter_collector_name }} for organization {{ $labels.hcp_organization_id }} has a scheduler failure class of unavailable: the plan or API does not offer the capability. This is a stable answer, not an outage, so it does not page; a different failure class or coverage raises Hcp2OtelCollectorUnhealthy."
 
       - alert: Hcp2OtelCollectorPartialCoverage
         expr: |
@@ -153,29 +153,29 @@ groups:
           severity: warning
           component: exporter
         annotations:
-          summary: "hcp2otel collector {{ $labels.collector }} has persistent partial coverage for {{ $labels.hcp_organization_id }}"
-          description: "Collector {{ $labels.collector }} for organization {{ $labels.hcp_organization_id }} has reported coverage=partial for at least 15m, indicating degraded visibility while healthy-only domain alerts stay suppressed. Inspect /admin or /status for denied sub-resources or skipped pages."
+          summary: "hcp2otel collector {{ $labels.io_m7kni_exporter_collector_name }} has persistent partial coverage for {{ $labels.hcp_organization_id }}"
+          description: "Collector {{ $labels.io_m7kni_exporter_collector_name }} for organization {{ $labels.hcp_organization_id }} has reported coverage=partial for at least 15m, indicating degraded visibility while healthy-only domain alerts stay suppressed. Inspect /admin or /status for denied sub-resources or skipped pages."
 
       - alert: Hcp2OtelCollectionStale
         expr: |
           (
-            hcp2otel_collection_age_seconds{scope="organization",collector=~"runs|audit|native_metrics"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name=~"runs|audit|native_metrics"}
             > on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
           )
           or (
-            hcp2otel_collection_age_seconds{scope="organization",collector="agents"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="agents"}
             > on() group_left() (hcp2otel:threshold:collection_age_agents_seconds or on() vector(360))
           )
           or (
-            hcp2otel_collection_age_seconds{scope="organization",collector="inventory"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="inventory"}
             > on() group_left() (hcp2otel:threshold:collection_age_inventory_seconds or on() vector(900))
           )
           or (
-            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="assessments"}
             > on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
           )
           or (
-            hcp2otel_collection_age_seconds{scope="organization",collector="tokens"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="tokens"}
             > on() group_left() (hcp2otel:threshold:collection_age_tokens_seconds or on() vector(10800))
           )
         for: 5m
@@ -183,8 +183,8 @@ groups:
           severity: warning
           component: exporter
         annotations:
-          summary: "hcp2otel collection age stale for {{ $labels.collector }} ({{ $labels.hcp_organization_id }})"
-          description: "Elapsed time since the last complete collection for collector {{ $labels.collector }} in organization {{ $labels.hcp_organization_id }} exceeded its freshness threshold ({{ $value | humanizeDuration }})."
+          summary: "hcp2otel collection age stale for {{ $labels.io_m7kni_exporter_collector_name }} ({{ $labels.hcp_organization_id }})"
+          description: "Elapsed time since the last complete collection for collector {{ $labels.io_m7kni_exporter_collector_name }} in organization {{ $labels.hcp_organization_id }} exceeded its freshness threshold ({{ $value | humanizeDuration }})."
 
       - alert: Hcp2OtelExportDrops
         expr: |
@@ -239,9 +239,9 @@ groups:
           and
           sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization"}[15m]))
           >= on() group_left() (hcp2otel:threshold:run_failure_min_samples or on() vector(5))
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="runs",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="runs",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="runs"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="runs"}
             <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
           )
         for: 10m
@@ -256,9 +256,9 @@ groups:
         expr: |
           sum by (hcp_organization_id) (increase(hcp_terraform_run_completed_total{scope="organization",outcome="errored"}[15m]))
           >= on() group_left() (hcp2otel:threshold:run_errors_burst_15m or on() vector(5))
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="runs",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="runs",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="runs"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="runs"}
             <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
           )
         for: 5m
@@ -273,9 +273,9 @@ groups:
         expr: |
           max by (hcp_organization_id, phase) (hcp_terraform_run_active_oldest_age_seconds{scope="organization",phase=~"awaiting_confirmation|pending"})
           >= on() group_left() (hcp2otel:threshold:run_stuck_seconds or on() vector(14400))
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="runs",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="runs",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="runs"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="runs"}
             <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
           )
         for: 10m
@@ -292,9 +292,9 @@ groups:
         expr: |
           hcp_terraform_agent_pool_saturation_ratio{scope="organization"}
           >= on() group_left() (hcp2otel:threshold:agent_pool_saturation_ratio or on() vector(1.0))
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="agents",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="agents",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="agents"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="agents"}
             <= on() group_left() (hcp2otel:threshold:collection_age_agents_seconds or on() vector(360))
           )
         for: 10m
@@ -315,9 +315,9 @@ groups:
               sum by (hcp_organization_id, pool) (hcp_terraform_agent_pool_offline{scope="organization"})
             ) == 0
           )
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="agents",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="agents",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="agents"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="agents"}
             <= on() group_left() (hcp2otel:threshold:collection_age_agents_seconds or on() vector(360))
           )
         for: 10m
@@ -332,9 +332,9 @@ groups:
         expr: |
           sum by (hcp_organization_id) (hcp_terraform_run_active{scope="organization",phase=~"pending|queued"})
           >= on() group_left() (hcp2otel:threshold:runs_queued_high or on() vector(10))
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="runs",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="runs",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="runs"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="runs"}
             <= on() group_left() (hcp2otel:threshold:collection_age_runs_seconds or on() vector(300))
           )
         for: 10m
@@ -350,9 +350,9 @@ groups:
       - alert: Hcp2OtelAssessmentsStale
         expr: |
           sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization",result="stale"}) > 0
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="assessments",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="assessments",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="assessments"}
             <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
           )
         for: 15m
@@ -372,14 +372,14 @@ groups:
             sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization",result="assessment_failed"} offset 30m)
             or 0 * sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization"} offset 30m)
           )
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="assessments",coverage="healthy"} offset 30m == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="assessments",coverage="healthy"} offset 30m == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"} offset 30m
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="assessments"} offset 30m
             <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
           )
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="assessments",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="assessments",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="assessments"}
             <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
           )
         for: 15m
@@ -393,9 +393,9 @@ groups:
       - alert: Hcp2OtelWorkspaceDriftDetected
         expr: |
           sum by (hcp_organization_id) (hcp_terraform_assessment_count{scope="organization",result="drifted"}) > 0
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="assessments",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="assessments",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="assessments"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="assessments"}
             <= on() group_left() (hcp2otel:threshold:collection_age_assessments_seconds or on() vector(2700))
           )
         for: 15m
@@ -411,9 +411,9 @@ groups:
       - alert: Hcp2OtelTokensExpiringSoon
         expr: |
           sum by (hcp_organization_id) (hcp_terraform_token_count{scope="organization",expiry_band="0-7d"}) > 0
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="tokens",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="tokens",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="tokens"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="tokens"}
             <= on() group_left() (hcp2otel:threshold:collection_age_tokens_seconds or on() vector(10800))
           )
         for: 15m
@@ -427,9 +427,9 @@ groups:
       - alert: Hcp2OtelTokensExpired
         expr: |
           sum by (hcp_organization_id) (hcp_terraform_token_count{scope="organization",expiry_band="expired"}) > 0
-          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",collector="tokens",coverage="healthy"} == 1)
+          and on(hcp_organization_id) (hcp2otel_collection_status{scope="organization",io_m7kni_exporter_collector_name="tokens",coverage="healthy"} == 1)
           and on(hcp_organization_id) (
-            hcp2otel_collection_age_seconds{scope="organization",collector="tokens"}
+            hcp2otel_collection_age_seconds{scope="organization",io_m7kni_exporter_collector_name="tokens"}
             <= on() group_left() (hcp2otel:threshold:collection_age_tokens_seconds or on() vector(10800))
           )
         for: 5m

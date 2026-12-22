@@ -8,6 +8,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/checkpoint"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 )
@@ -15,17 +16,17 @@ import (
 const (
 	// MetricCostEstimateCount is the optional gauge family counting observed run
 	// cost estimates by coverage status. Register via ExtraInstruments().
-	MetricCostEstimateCount = "hcp.terraform.cost.estimate.count"
+	MetricCostEstimateCount = semconv.TerraformCostEstimateCountName
 
 	// MetricCostPrior is the optional gauge family reporting aggregate prior
 	// monthly cost by currency when FinancialDetailEnabled is true. Register via
 	// ExtraInstruments().
-	MetricCostPrior = "hcp.terraform.cost.prior"
+	MetricCostPrior = semconv.TerraformCostPriorName
 
 	// MetricCostProposed is the optional gauge family reporting aggregate proposed
 	// monthly cost by currency when FinancialDetailEnabled is true. Register via
 	// ExtraInstruments().
-	MetricCostProposed = "hcp.terraform.cost.proposed"
+	MetricCostProposed = semconv.TerraformCostProposedName
 
 	// DefaultInterval is the default polling interval for the cost detail job.
 	DefaultInterval = 1 * time.Minute
@@ -93,9 +94,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricCostEstimateCount,
-			Description:   "Number of observed HCP Terraform run cost estimates by coverage status.",
+			Description:   semconv.TerraformCostEstimateCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{estimate}",
+			Unit:          semconv.TerraformCostEstimateCountUnit,
 			AllowedScopes: slices.Clone(orgProjWS),
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -113,9 +114,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricCostPrior,
-			Description:   "Aggregate prior monthly cost estimate across visible workspaces when financial detail is enabled.",
+			Description:   semconv.TerraformCostPriorDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{currency}",
+			Unit:          semconv.TerraformCostPriorUnit,
 			AllowedScopes: slices.Clone(orgProjWS),
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -133,9 +134,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricCostProposed,
-			Description:   "Aggregate proposed monthly cost estimate across visible workspaces when financial detail is enabled.",
+			Description:   semconv.TerraformCostProposedDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{currency}",
+			Unit:          semconv.TerraformCostProposedUnit,
 			AllowedScopes: slices.Clone(orgProjWS),
 			Dimensions: []telemetry.DimensionSpec{
 				{

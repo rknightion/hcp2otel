@@ -6,6 +6,7 @@ import (
 
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 )
@@ -16,14 +17,14 @@ const DefaultInterval = 30 * time.Minute
 
 // Canonical OTLP metric names exported by the Stacks collector via ExtraInstruments.
 const (
-	MetricStackCount                = "hcp.terraform.stack.count"
-	MetricStackDeploymentCount      = "hcp.terraform.stack.deployment.count"
-	MetricStackDeploymentsCount     = "hcp.terraform.stack.deployments.count"
-	MetricStackDeploymentRunCount   = "hcp.terraform.stack.deployment.run.count"
-	MetricStackPendingApprovalCount = "hcp.terraform.stack.deployment.pending_approval.count"
-	MetricStackFailedStepCount      = "hcp.terraform.stack.failed_step.count"
-	MetricStackDeploymentLatestAge  = "hcp.terraform.stack.deployment.latest.age"
-	MetricStackResourceCount        = "hcp.terraform.stack.resource.count"
+	MetricStackCount                = semconv.TerraformStackCountName
+	MetricStackDeploymentCount      = semconv.TerraformStackDeploymentCountName
+	MetricStackDeploymentsCount     = semconv.TerraformStackDeploymentsCountName
+	MetricStackDeploymentRunCount   = semconv.TerraformStackDeploymentRunCountName
+	MetricStackPendingApprovalCount = semconv.TerraformStackDeploymentPendingApprovalCountName
+	MetricStackFailedStepCount      = semconv.TerraformStackFailedStepCountName
+	MetricStackDeploymentLatestAge  = semconv.TerraformStackDeploymentLatestAgeName
+	MetricStackResourceCount        = semconv.TerraformStackResourceCountName
 )
 
 // Bounded enumeration values for stack deployment metrics.
@@ -62,9 +63,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricStackCount,
-			Description:   "Number of visible HCP Terraform Stacks.",
+			Description:   semconv.TerraformStackCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{stack}",
+			Unit:          semconv.TerraformStackCountUnit,
 			AllowedScopes: orgAndProj,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -73,9 +74,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStackDeploymentCount,
-			Description:   "Number of HCP Terraform Stack deployment runs by status and outcome.",
+			Description:   semconv.TerraformStackDeploymentCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{deployment}",
+			Unit:          semconv.TerraformStackDeploymentCountUnit,
 			AllowedScopes: orgAndProj,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -100,9 +101,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStackFailedStepCount,
-			Description:   "Number of failed HCP Terraform Stack deployment steps across visible deployment runs.",
+			Description:   semconv.TerraformStackFailedStepCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{step}",
+			Unit:          semconv.TerraformStackFailedStepCountUnit,
 			AllowedScopes: orgAndProj,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -111,9 +112,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStackDeploymentLatestAge,
-			Description:   "Elapsed seconds since the most recent observed HCP Terraform Stack deployment activity.",
+			Description:   semconv.TerraformStackDeploymentLatestAgeDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "s",
+			Unit:          semconv.TerraformStackDeploymentLatestAgeUnit,
 			AllowedScopes: orgAndProj,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -122,9 +123,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStackResourceCount,
-			Description:   "Total managed resources reported across HCP Terraform Stacks (null/unknown totals omitted).",
+			Description:   semconv.TerraformStackResourceCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformStackResourceCountUnit,
 			AllowedScopes: orgAndProj,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -133,9 +134,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStackDeploymentsCount,
-			Description:   "Number of configured HCP Terraform Stack deployments.",
+			Description:   semconv.TerraformStackDeploymentsCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{deployment}",
+			Unit:          semconv.TerraformStackDeploymentsCountUnit,
 			AllowedScopes: orgAndProj,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -144,9 +145,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStackDeploymentRunCount,
-			Description:   "Number of HCP Terraform Stack deployment runs by bounded status enum.",
+			Description:   semconv.TerraformStackDeploymentRunCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{run}",
+			Unit:          semconv.TerraformStackDeploymentRunCountUnit,
 			AllowedScopes: orgAndProj,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -164,9 +165,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStackPendingApprovalCount,
-			Description:   "Number of HCP Terraform Stack deployment runs awaiting operator approval.",
+			Description:   semconv.TerraformStackDeploymentPendingApprovalCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{approval}",
+			Unit:          semconv.TerraformStackDeploymentPendingApprovalCountUnit,
 			AllowedScopes: orgAndProj,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,

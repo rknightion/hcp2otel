@@ -3,6 +3,7 @@ codex/
 backups/
 bin/
 dist/
+.tools/
 .env*
 config.yaml
 *.db*

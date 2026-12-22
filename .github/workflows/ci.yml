@@ -74,6 +74,8 @@ jobs:
           echo "${RUNNER_TEMP}/promtool" >> "$GITHUB_PATH"
       - name: Check justfile dump
         run: just --dump --dump-format json > /dev/null </dev/null
+      - name: Check the telemetry registry and its generated constants
+        run: just semconv-check </dev/null
       - name: Run local Go gate
         env:
           GO_TEST_REPORT: ${{ runner.temp }}/go-test.json

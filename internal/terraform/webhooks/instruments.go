@@ -1,16 +1,19 @@
 package webhooks
 
-import "github.com/rknightion/hcp2otel/internal/telemetry"
+import (
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
+)
 
 // Canonical OTLP metric names exported by ExtraInstruments.
 const (
-	MetricWebhookDeliveryCount  = "hcp2otel.webhook.delivery.count"
-	MetricWebhookReconcileCount = "hcp2otel.webhook.reconcile.count"
+	MetricWebhookDeliveryCount  = semconv.Hcp2otelWebhookDeliveryCountName
+	MetricWebhookReconcileCount = semconv.Hcp2otelWebhookReconcileCountName
 )
 
 // Webhook-specific bounded dimension keys.
 const (
-	AttrHintKind = "hint_kind"
+	AttrHintKind = string(semconv.HintKindKey)
 )
 
 // Bounded outcome and reason values for MetricWebhookDeliveryCount.
@@ -101,9 +104,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricWebhookDeliveryCount,
-			Description:   "Cumulative count of inbound HCP Terraform webhook deliveries by outcome and bounded reason.",
+			Description:   semconv.Hcp2otelWebhookDeliveryCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{delivery}",
+			Unit:          semconv.Hcp2otelWebhookDeliveryCountUnit,
 			AllowedScopes: globalOrOrg,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -128,9 +131,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricWebhookReconcileCount,
-			Description:   "Cumulative count of asynchronous webhook-triggered polling hint reconciliations by hint kind and outcome.",
+			Description:   semconv.Hcp2otelWebhookReconcileCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{reconcile}",
+			Unit:          semconv.Hcp2otelWebhookReconcileCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{

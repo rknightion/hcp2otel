@@ -4,11 +4,19 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track pinned tool versions in justfile.",
-      "managerFilePatterns": ["/^justfile$/"],
+      "description": "Track pinned tool versions in the just files.",
+      "managerFilePatterns": ["/^(?:justfile|semconv\\.just)$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>[^\\s]+) depName=(?<depName>[^\\s]+)\\s*\\n[a-z_]+_version := \"(?<currentValue>[^\"@]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\""
       ]
+    },
+    {
+      "customType": "regex",
+      "description": "Track the shared telemetry registry release.",
+      "managerFilePatterns": ["/^telemetry/registry/manifest\\.yaml$/"],
+      "matchStrings": ["https://github\\.com/rknightion/\\.github\\.git@(?<currentValue>v[^\\[]+)\\["],
+      "depNameTemplate": "rknightion/.github",
+      "datasourceTemplate": "github-releases"
     }
   ],
   "packageRules": [

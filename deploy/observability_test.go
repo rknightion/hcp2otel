@@ -119,7 +119,7 @@ func fullPrometheusCatalogue(t *testing.T) (map[string]promCatalogueEntry, map[s
 }
 
 var (
-	metricCallRe = regexp.MustCompile(`\b(hcp(?:2otel|_terraform)_[a-z0-9_]+)\s*(?:\{((?:[^}"]|"(?:[^"\\]|\\.)*")*)\})?`)
+	metricCallRe = regexp.MustCompile(`\b((?:hcp(?:2otel|_terraform)_|io_m7kni_exporter_collector_(?:last_success|duration|errors))[a-z0-9_]*)\s*(?:\{((?:[^}"]|"(?:[^"\\]|\\.)*")*)\})?`)
 	labelMatchRe = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|=|!=)\s*"([^"]*)"`)
 )
 
@@ -135,7 +135,7 @@ func validatePromQLAgainstCatalogue(t *testing.T, contextName, expr string, entr
 
 	matches := metricCallRe.FindAllStringSubmatch(expr, -1)
 	if len(matches) == 0 && !isNumericLiteral(expr) {
-		t.Errorf("%s: PromQL references no hcp2otel/hcp_terraform metric: %s", contextName, expr)
+		t.Errorf("%s: PromQL references no metric of this exporter: %s", contextName, expr)
 		return nil
 	}
 
@@ -404,7 +404,7 @@ func TestObservability_GrafanaProvisioningAndDashboards(t *testing.T) {
 					if rule == nil && (strings.Contains(expr, "hcp_terraform_audit_event_count_total") || strings.Contains(expr, "hcp_terraform_stack_count") || strings.Contains(expr, "hcp_terraform_cost_estimate_count")) {
 						t.Errorf("%s: optional panel needs a visibility rule", p.Title)
 					}
-					if title == "Governance" && strings.Contains(expr, "hcp2otel_collection_status") && (!strings.Contains(expr, `coverage!="healthy"`) || !strings.Contains(expr, `collector=~"audit|stacks|cost"`)) {
+					if title == "Governance" && strings.Contains(expr, "hcp2otel_collection_status") && (!strings.Contains(expr, `coverage!="healthy"`) || !strings.Contains(expr, `io_m7kni_exporter_collector_name=~"audit|stacks|cost"`)) {
 						t.Errorf("%s: collector failures must remain visible", p.Title)
 					}
 				}
@@ -1048,7 +1048,7 @@ func assertPromCollectionCoverage(t *testing.T, fams map[string]*dto.MetricFamil
 	for _, m := range mf.GetMetric() {
 		if obsPromLabel(m, "scope") == "organization" &&
 			obsPromLabel(m, "hcp_organization_id") == orgID &&
-			obsPromLabel(m, "collector") == collector &&
+			obsPromLabel(m, "io_m7kni_exporter_collector_name") == collector &&
 			obsPromLabel(m, "coverage") == coverage {
 			got := m.GetGauge().GetValue()
 			if got != want {
@@ -1561,6 +1561,9 @@ func TestObservability_NewFamilyPanels(t *testing.T) {
 		{"Organization Memberships by Status", []string{"hcp_terraform_organization_membership_count", "status"}},
 		{"Project Team Access by Level", []string{"hcp_terraform_project_team_access_count", "access"}},
 		{"Collector Failure Class", []string{"hcp2otel_collection_failure", "failure_class"}},
+		{"Last Successful Collection Timestamp", []string{"io_m7kni_exporter_collector_last_success_timestamp_seconds"}},
+		{"Collection Duration (95th percentile)", []string{"io_m7kni_exporter_collector_duration_seconds_bucket"}},
+		{"Collection Errors in the Last Hour", []string{"io_m7kni_exporter_collector_errors_total", "error_type"}},
 		{"Terraform Versions in Use", []string{"hcp_terraform_workspace_terraform_version_count", "terraform_version_minor", "version_constraint", "scope=\"organization\""}},
 		{"Workspaces by Workflow", []string{"hcp_terraform_workspace_workflow_count", "workflow", "vcs_provider", "scope=\"organization\""}},
 	}

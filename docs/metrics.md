@@ -54,7 +54,9 @@ OTLP push and Prometheus pull expose the same observations; do not ingest both c
 | `hcp.terraform.token.count` | `hcp_terraform_token_count` | gauge | `{token}` | `organization` | `tokens` | opt-in | medium | Organization token or explicit team token read grant. |
 | `hcp.terraform.cost.delta` | `hcp_terraform_cost_delta` | gauge | `{currency}` | `organization`, `project`, `workspace` | `cost` | opt-in | medium | Standard or Premium with cost estimation enabled (run read permission). |
 | `hcp2otel.collection.age` | `hcp2otel_collection_age_seconds` | gauge | `s` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
-| `hcp2otel.collection.last_success` | `hcp2otel_collection_last_success_seconds` | gauge | `s` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
+| `io.m7kni.exporter.collector.last_success.timestamp` | `io_m7kni_exporter_collector_last_success_timestamp_seconds` | gauge | `s` | `organization` | `exporter` | always | low | Emitted once the collector has succeeded. A missing series means it never has. |
+| `io.m7kni.exporter.collector.duration` | `io_m7kni_exporter_collector_duration_seconds` | histogram | `s` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. The scope is global until the organisation ID is known. |
+| `io.m7kni.exporter.collector.errors` | `io_m7kni_exporter_collector_errors_total` | counter | `{error}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. The scope is global until the organisation ID is known. |
 | `hcp2otel.collection.status` | `hcp2otel_collection_status` | gauge | `{collector}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.collection.failure` | `hcp2otel_collection_failure` | gauge | `{collector}` | `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
 | `hcp2otel.request.count` | `hcp2otel_request_count_total` | counter | `{request}` | `global`, `organization` | `exporter` | always | low | Always emitted by hcp2otel. |
@@ -406,20 +408,49 @@ Elapsed seconds since the last complete successful collection for a collector.
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `io.m7kni.exporter.collector.name` (Prometheus: `io_m7kni_exporter_collector_name`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
 
-### `hcp2otel.collection.last_success`
+### `io.m7kni.exporter.collector.last_success.timestamp`
 
-Unix timestamp in seconds of the last complete successful collection for a collector.
+Unix time at which the collector last finished a collection without failing.
 
-- **Prometheus family**: `hcp2otel_collection_last_success_seconds` (series: `hcp2otel_collection_last_success_seconds`)
+- **Prometheus family**: `io_m7kni_exporter_collector_last_success_timestamp_seconds` (series: `io_m7kni_exporter_collector_last_success_timestamp_seconds`)
 - **Type and unit**: `gauge`, unit `s`
 - **Allowed scopes**: `organization`
 - **Collector**: `exporter` (always)
 - **Sensitivity**: `low`
-- **Availability**: Always emitted by hcp2otel.
+- **Availability**: Emitted once the collector has succeeded. A missing series means it never has.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `io.m7kni.exporter.collector.name` (Prometheus: `io_m7kni_exporter_collector_name`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+
+### `io.m7kni.exporter.collector.duration`
+
+Time one collection took, whether it succeeded or failed.
+
+- **Prometheus family**: `io_m7kni_exporter_collector_duration_seconds` (series: `io_m7kni_exporter_collector_duration_seconds_bucket`, `io_m7kni_exporter_collector_duration_seconds_sum`, `io_m7kni_exporter_collector_duration_seconds_count`)
+- **Type and unit**: `histogram`, unit `s`
+- **Allowed scopes**: `global`, `organization`
+- **Collector**: `exporter` (always)
+- **Sensitivity**: `low`
+- **Availability**: Always emitted by hcp2otel. The scope is global until the organisation ID is known.
+- **Buckets (`s`)**: `0.1`, `0.5`, `1`, `5`, `10`, `30`, `60`, `120`, `300`, `600`, `1800` (`14` Prometheus series per label set including `+Inf`, `_sum` and `_count`)
+- **Extra dimensions**:
+  - `io.m7kni.exporter.collector.name` (Prometheus: `io_m7kni_exporter_collector_name`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `error.type` (Prometheus: `error_type`): Failure class of a failed collection. Absent when the collection succeeded. Allowed values: `transient`, `rate_limited`, `denied`, `canceled`, `permanent`, `unavailable`, `unknown`.
+
+### `io.m7kni.exporter.collector.errors`
+
+Errors a collector met, including those that did not fail the whole collection.
+
+- **Prometheus family**: `io_m7kni_exporter_collector_errors_total` (series: `io_m7kni_exporter_collector_errors_total`)
+- **Type and unit**: `counter`, unit `{error}`
+- **Allowed scopes**: `global`, `organization`
+- **Collector**: `exporter` (always)
+- **Sensitivity**: `low`
+- **Availability**: Always emitted by hcp2otel. The scope is global until the organisation ID is known.
+- **Extra dimensions**:
+  - `io.m7kni.exporter.collector.name` (Prometheus: `io_m7kni_exporter_collector_name`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `error.type` (Prometheus: `error_type`): Class of the error. Allowed values: `transient`, `rate_limited`, `denied`, `canceled`, `permanent`, `unavailable`, `unknown`.
 
 ### `hcp2otel.collection.status`
 
@@ -432,7 +463,7 @@ Collector coverage state indicator (1 for the active state, 0 otherwise).
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `io.m7kni.exporter.collector.name` (Prometheus: `io_m7kni_exporter_collector_name`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
   - `coverage` (Prometheus: `coverage`): Collector visibility and freshness state. Allowed values: `healthy`, `partial`, `stale`, `denied`, `unavailable`, `unknown`.
 
 ### `hcp2otel.collection.failure`
@@ -446,7 +477,7 @@ Scheduler failure class of the last collector run (1 for the active class, 0 oth
 - **Sensitivity**: `low`
 - **Availability**: Always emitted by hcp2otel.
 - **Extra dimensions**:
-  - `collector` (Prometheus: `collector`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
+  - `io.m7kni.exporter.collector.name` (Prometheus: `io_m7kni_exporter_collector_name`): Collector stream name. Allowed values: `inventory`, `runs`, `assessments`, `agents`, `policy`, `tokens`, `cost`, `audit`, `native_metrics`, `state`, `stacks`, `registry`, `module_usage`, `governance`, `rundetail`, `run_details`, `subscription`, `vcs`, `webhooks`, `unknown`.
   - `failure_class` (Prometheus: `failure_class`): Scheduler failure class of the collector's last run. Allowed values: `none`, `transient`, `rate_limited`, `denied`, `canceled`, `permanent`, `unavailable`, `unknown`.
 
 ### `hcp2otel.request.count`
@@ -577,7 +608,9 @@ This upper bound covers the default families listed below for 1 organisation, 10
 | `hcp.terraform.assessment.resource.count` | 1 | 0 | 3 | 30 | 3000 | 3033 |
 | `hcp.terraform.agent.count` | 1 | 0 | 25 | 0 | 0 | 25 |
 | `hcp2otel.collection.age` | 1 | 0 | 20 | 0 | 0 | 20 |
-| `hcp2otel.collection.last_success` | 1 | 0 | 20 | 0 | 0 | 20 |
+| `io.m7kni.exporter.collector.last_success.timestamp` | 1 | 0 | 20 | 0 | 0 | 20 |
+| `io.m7kni.exporter.collector.duration` | 14 | 2240 | 2240 | 0 | 0 | 4480 |
+| `io.m7kni.exporter.collector.errors` | 1 | 140 | 140 | 0 | 0 | 280 |
 | `hcp2otel.collection.status` | 1 | 0 | 120 | 0 | 0 | 120 |
 | `hcp2otel.collection.failure` | 1 | 0 | 160 | 0 | 0 | 160 |
 | `hcp2otel.request.count` | 1 | 245 | 245 | 0 | 0 | 490 |
@@ -587,4 +620,4 @@ This upper bound covers the default families listed below for 1 organisation, 10
 | `hcp.terraform.module.workspace.count` | 1 | 0 | 10020 | 100200 | 0 | 110220 |
 | `hcp.terraform.module.latest_version.info` | 1 | 0 | 501 | 0 | 0 | 501 |
 | `hcp.terraform.module.adoption.count` | 1 | 0 | 1503 | 15030 | 0 | 16533 |
-| **Total** | | | | | | **243537** |
+| **Total** | | | | | | **248297** |

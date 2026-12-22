@@ -227,7 +227,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=~\"partial|stale|denied|unknown\"} or (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"unavailable\"} == 1 unless on(hcp_organization_id, collector) hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\",failure_class=\"unavailable\"} == 1))",
+                        "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=~\"partial|stale|denied|unknown\"} or (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"unavailable\"} == 1 unless on(hcp_organization_id, io_m7kni_exporter_collector_name) hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\",failure_class=\"unavailable\"} == 1))",
                         "editorMode": "code",
                         "legendFormat": "degraded",
                         "instant": true,
@@ -508,7 +508,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"unavailable\"} == 1 and on(hcp_organization_id, collector) hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\",failure_class=\"unavailable\"} == 1)",
+                        "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"unavailable\"} == 1 and on(hcp_organization_id, io_m7kni_exporter_collector_name) hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\",failure_class=\"unavailable\"} == 1)",
                         "editorMode": "code",
                         "legendFormat": "unavailable (stable)",
                         "instant": true,
@@ -2264,7 +2264,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max(hcp2otel_collection_age_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\",collector=\"assessments\"})",
+                        "expr": "max(hcp2otel_collection_age_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\",io_m7kni_exporter_collector_name=\"assessments\"})",
                         "editorMode": "code",
                         "legendFormat": "collector age",
                         "instant": true,
@@ -2524,7 +2524,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max by (coverage) (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",collector=\"assessments\"})",
+                        "expr": "max by (coverage) (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",io_m7kni_exporter_collector_name=\"assessments\"})",
                         "editorMode": "code",
                         "legendFormat": "{{coverage}}",
                         "instant": false,
@@ -5523,9 +5523,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max by (collector,coverage) (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",collector=~\"audit|stacks|cost\",coverage!=\"healthy\"} == 1)",
+                        "expr": "max by (io_m7kni_exporter_collector_name,coverage) (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",io_m7kni_exporter_collector_name=~\"audit|stacks|cost\",coverage!=\"healthy\"} == 1)",
                         "editorMode": "code",
-                        "legendFormat": "{{collector}} / {{coverage}}",
+                        "legendFormat": "{{io_m7kni_exporter_collector_name}} / {{coverage}}",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -7119,7 +7119,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max by (coverage) (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",collector=\"tokens\"})",
+                        "expr": "max by (coverage) (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",io_m7kni_exporter_collector_name=\"tokens\"})",
                         "editorMode": "code",
                         "legendFormat": "{{coverage}}",
                         "instant": false,
@@ -7256,7 +7256,7 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=~\"partial|stale|denied|unknown\"} or (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"unavailable\"} == 1 unless on(hcp_organization_id, collector) hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\",failure_class=\"unavailable\"} == 1))",
+                        "expr": "sum(hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=~\"partial|stale|denied|unknown\"} or (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\",coverage=\"unavailable\"} == 1 unless on(hcp_organization_id, io_m7kni_exporter_collector_name) hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\",failure_class=\"unavailable\"} == 1))",
                         "editorMode": "code",
                         "legendFormat": "degraded",
                         "instant": true,
@@ -7449,9 +7449,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max by (collector) (hcp2otel_collection_age_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
+                        "expr": "max by (io_m7kni_exporter_collector_name) (hcp2otel_collection_age_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"})",
                         "editorMode": "code",
-                        "legendFormat": "{{collector}}",
+                        "legendFormat": "{{io_m7kni_exporter_collector_name}}",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -7510,9 +7510,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max by (collector, failure_class) (hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\"} == 1)",
+                        "expr": "max by (io_m7kni_exporter_collector_name, failure_class) (hcp2otel_collection_failure{scope=\"organization\",hcp_organization_id=~\"$organization\"} == 1)",
                         "editorMode": "code",
-                        "legendFormat": "{{collector}}: {{failure_class}}",
+                        "legendFormat": "{{io_m7kni_exporter_collector_name}}: {{failure_class}}",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -7707,9 +7707,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max by (collector, coverage) (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\"}) == 1",
+                        "expr": "max by (io_m7kni_exporter_collector_name, coverage) (hcp2otel_collection_status{scope=\"organization\",hcp_organization_id=~\"$organization\"}) == 1",
                         "editorMode": "code",
-                        "legendFormat": "{{collector}}: {{coverage}}",
+                        "legendFormat": "{{io_m7kni_exporter_collector_name}}: {{coverage}}",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -7758,6 +7758,128 @@
           }
         }
       },
+      "panel-119": {
+        "kind": "Panel",
+        "spec": {
+          "id": 119,
+          "title": "Collection Duration (95th percentile)",
+          "description": "How long collections took over the last hour, failed ones included. A collector near its interval has no time to spare.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "version": "v0",
+                      "group": "prometheus",
+                      "datasource": {"name": "${datasource}"},
+                      "spec": {
+                        "expr": "histogram_quantile(0.95, sum by (le, io_m7kni_exporter_collector_name) (rate(io_m7kni_exporter_collector_duration_seconds_bucket{scope=\"organization\",hcp_organization_id=~\"$organization\"}[1h])))",
+                        "editorMode": "code",
+                        "legendFormat": "{{io_m7kni_exporter_collector_name}}",
+                        "instant": false,
+                        "range": true,
+                        "format": "time_series"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.0",
+            "spec": {
+              "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+              "fieldConfig": {
+                "defaults": {
+                  "noValue": "No data",
+                  "unit": "s",
+                  "color": {"mode": "palette-classic"},
+                  "custom": {"drawStyle": "line", "fillOpacity": 8, "lineWidth": 2, "lineInterpolation": "linear", "showPoints": "never", "spanNulls": false}
+                },
+                "overrides": [
+                  {
+                    "matcher": {"id": "byRegexp", "options": "/(^|[ (=\\/:])(unknown|disabled|never_assessed|unavailable|none|canceled)($|[ )\\/:])/i"},
+                    "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "gray"}}]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-120": {
+        "kind": "Panel",
+        "spec": {
+          "id": 120,
+          "title": "Collection Errors in the Last Hour",
+          "description": "Errors collectors met, by type. A retry that succeeded is not counted. An error here does not always fail the collection.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "version": "v0",
+                      "group": "prometheus",
+                      "datasource": {"name": "${datasource}"},
+                      "spec": {
+                        "expr": "sum by (io_m7kni_exporter_collector_name, error_type) (increase(io_m7kni_exporter_collector_errors_total{scope=\"organization\",hcp_organization_id=~\"$organization\"}[1h]))",
+                        "editorMode": "code",
+                        "legendFormat": "{{io_m7kni_exporter_collector_name}} / {{error_type}}",
+                        "instant": false,
+                        "range": true,
+                        "format": "time_series"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.0",
+            "spec": {
+              "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+              "fieldConfig": {
+                "defaults": {
+                  "noValue": "No data",
+                  "unit": "short",
+                  "color": {"mode": "palette-classic"},
+                  "custom": {"drawStyle": "line", "fillOpacity": 8, "lineWidth": 2, "lineInterpolation": "linear", "showPoints": "never", "spanNulls": false}
+                },
+                "overrides": [
+                  {
+                    "matcher": {"id": "byRegexp", "options": "/(^|[ (=\\/:])(unknown|disabled|never_assessed|unavailable|none|canceled)($|[ )\\/:])/i"},
+                    "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "gray"}}]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
       "panel-114": {
         "kind": "Panel",
         "spec": {
@@ -7780,9 +7902,9 @@
                       "group": "prometheus",
                       "datasource": {"name": "${datasource}"},
                       "spec": {
-                        "expr": "max by (collector) (hcp2otel_collection_last_success_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"} > 0) * 1000",
+                        "expr": "max by (io_m7kni_exporter_collector_name) (io_m7kni_exporter_collector_last_success_timestamp_seconds{scope=\"organization\",hcp_organization_id=~\"$organization\"}) * 1000",
                         "editorMode": "code",
-                        "legendFormat": "{{collector}}",
+                        "legendFormat": "{{io_m7kni_exporter_collector_name}}",
                         "instant": false,
                         "range": true,
                         "format": "time_series"
@@ -9122,7 +9244,9 @@
                             "items": [
                               {"kind": "AutoGridLayoutItem", "spec": {"element": {"kind": "ElementReference", "name": "panel-113"}}},
                               {"kind": "AutoGridLayoutItem", "spec": {"element": {"kind": "ElementReference", "name": "panel-114"}}},
-                              {"kind": "AutoGridLayoutItem", "spec": {"element": {"kind": "ElementReference", "name": "panel-115"}}}
+                              {"kind": "AutoGridLayoutItem", "spec": {"element": {"kind": "ElementReference", "name": "panel-115"}}},
+                              {"kind": "AutoGridLayoutItem", "spec": {"element": {"kind": "ElementReference", "name": "panel-119"}}},
+                              {"kind": "AutoGridLayoutItem", "spec": {"element": {"kind": "ElementReference", "name": "panel-120"}}}
                             ]
                           }
                         }

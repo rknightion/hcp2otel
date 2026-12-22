@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 const (
@@ -22,17 +23,17 @@ const (
 
 // Canonical OTLP metric names exported by ExtraInstruments.
 const (
-	MetricSubscriptionCeiling         = "hcp.terraform.subscription.ceiling"
-	MetricSubscriptionFeature         = "hcp.terraform.subscription.feature.enabled"
-	MetricSubscriptionStatus          = "hcp.terraform.subscription.status"
-	MetricSubscriptionExpiryRemaining = "hcp.terraform.subscription.expiry.remaining"
-	MetricSubscriptionExpiryTimestamp = "hcp.terraform.subscription.expiry.timestamp"
+	MetricSubscriptionCeiling         = semconv.TerraformSubscriptionCeilingName
+	MetricSubscriptionFeature         = semconv.TerraformSubscriptionFeatureEnabledName
+	MetricSubscriptionStatus          = semconv.TerraformSubscriptionStatusName
+	MetricSubscriptionExpiryRemaining = semconv.TerraformSubscriptionExpiryRemainingName
+	MetricSubscriptionExpiryTimestamp = semconv.TerraformSubscriptionExpiryTimestampName
 )
 
 // Bounded dimension attribute keys for subscription instruments.
 const (
-	AttrCeiling = "ceiling"
-	AttrFeature = "feature"
+	AttrCeiling = string(semconv.CeilingKey)
+	AttrFeature = string(semconv.FeatureKey)
 )
 
 // Bounded ceiling enum values covering allowlisted /subscriptions/{id} and
@@ -131,9 +132,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	defs := []telemetry.Instrument{
 		{
 			Name:          MetricSubscriptionCeiling,
-			Description:   "Configured HCP Terraform organization subscription and current feature-set numeric ceilings and limits.",
+			Description:   semconv.TerraformSubscriptionCeilingDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{limit}",
+			Unit:          semconv.TerraformSubscriptionCeilingUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -151,9 +152,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricSubscriptionFeature,
-			Description:   "Boolean entitlement state (1=enabled, 0=disabled) for the organization's current HCP Terraform feature-set.",
+			Description:   semconv.TerraformSubscriptionFeatureEnabledDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{feature}",
+			Unit:          semconv.TerraformSubscriptionFeatureEnabledUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -171,9 +172,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricSubscriptionStatus,
-			Description:   "HCP Terraform organization subscription lifecycle and accessibility status.",
+			Description:   semconv.TerraformSubscriptionStatusDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{subscription}",
+			Unit:          semconv.TerraformSubscriptionStatusUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -191,9 +192,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricSubscriptionExpiryRemaining,
-			Description:   "Remaining seconds until the HCP Terraform organization subscription end-at timestamp (clamped to 0 when expired).",
+			Description:   semconv.TerraformSubscriptionExpiryRemainingDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "s",
+			Unit:          semconv.TerraformSubscriptionExpiryRemainingUnit,
 			AllowedScopes: orgOnly,
 			Collector:     CollectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -202,9 +203,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricSubscriptionExpiryTimestamp,
-			Description:   "Unix epoch timestamp in seconds of the HCP Terraform organization subscription end-at date.",
+			Description:   semconv.TerraformSubscriptionExpiryTimestampDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "s",
+			Unit:          semconv.TerraformSubscriptionExpiryTimestampUnit,
 			AllowedScopes: orgOnly,
 			Collector:     CollectorName,
 			Default:       telemetry.DefaultOptIn,

@@ -241,6 +241,10 @@ func (p RetryPolicy) backoffForAttempt(attempt int) time.Duration {
 	return d
 }
 
+// ReadErrorHook is called once for a read that failed for good, after any
+// retries. RequestObserver by contrast sees every attempt. ctx is the caller's.
+type ReadErrorHook func(ctx context.Context, err error)
+
 // ClientConfig configures one origin-bound, auth-scoped read-only client.
 type ClientConfig struct {
 	Origin           string
@@ -258,6 +262,7 @@ type ClientConfig struct {
 	Sleep            SleepFunc
 	BudgetHook       BudgetHook
 	Observer         RequestObserver
+	ReadErrorHook    ReadErrorHook
 	BaseTransport    http.RoundTripper
 }
 
@@ -418,6 +423,7 @@ type baseClient struct {
 	sleep            SleepFunc
 	budgetHook       BudgetHook
 	observer         RequestObserver
+	readErrorHook    ReadErrorHook
 	httpClient       *http.Client
 }
 
@@ -489,6 +495,7 @@ func newBaseClient(cfg ClientConfig, expectedScope AuthScope) (*baseClient, erro
 		sleep:            sleep,
 		budgetHook:       cfg.BudgetHook,
 		observer:         cfg.Observer,
+		readErrorHook:    cfg.ReadErrorHook,
 		httpClient:       hc,
 	}, nil
 }
@@ -601,6 +608,21 @@ type rawResponse struct {
 }
 
 func (b *baseClient) executeGET(
+	ctx context.Context,
+	rawPath string,
+	query url.Values,
+	reqOpts requestOptions,
+	pageNum int,
+	validate func(body []byte, contentType string) error,
+) (*rawResponse, error) {
+	resp, err := b.executeGETWithRetry(ctx, rawPath, query, reqOpts, pageNum, validate)
+	if err != nil && b.readErrorHook != nil {
+		b.readErrorHook(ctx, err)
+	}
+	return resp, err
+}
+
+func (b *baseClient) executeGETWithRetry(
 	ctx context.Context,
 	rawPath string,
 	query url.Values,

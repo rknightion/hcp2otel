@@ -1,5 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+import 'semconv.just'
+
 # Keep this aligned with the vulnerability job in .github/workflows/ci.yml.
 # renovate: datasource=go depName=golang.org/x/vuln
 govulncheck_version := "v1.11.0"

@@ -1,0 +1,2256 @@
+# Metrics hcp2otel emits. The names it shares with other exporters are in shared.yaml.
+groups:
+  - id: metric.hcp.terraform.workspace.count
+    type: metric
+    metric_name: hcp.terraform.workspace.count
+    stability: development
+    brief: "Number of visible HCP Terraform workspaces partitioned by execution mode and lock state."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: execution_mode
+        requirement_level: required
+      - ref: lock_state
+        requirement_level: required
+  - id: metric.hcp.terraform.workspace.info
+    type: metric
+    metric_name: hcp.terraform.workspace.info
+    stability: development
+    brief: "One per admitted workspace with its current name. Join by organisation and workspace ID."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level: required
+      - ref: workspace_name
+        requirement_level: required
+  - id: metric.hcp.terraform.project.info
+    type: metric
+    metric_name: hcp.terraform.project.info
+    stability: development
+    brief: "One per visible project with its current name. Join by organisation and project ID."
+    instrument: gauge
+    unit: "{project}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level: required
+      - ref: project_name
+        requirement_level: required
+  - id: metric.hcp.terraform.resource.count
+    type: metric
+    metric_name: hcp.terraform.resource.count
+    stability: development
+    brief: "Billable resources under management (RUM) from Explorer current-rum-count. This count excludes data sources. Rollups sum known values only."
+    instrument: gauge
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+  - id: metric.hcp.terraform.resource.all.count
+    type: metric
+    metric_name: hcp.terraform.resource.all.count
+    stability: development
+    brief: "Total resources in workspace state from the workspaces API resource-count field, including managed resources and data sources. Rollups sum known values only."
+    instrument: gauge
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+  - id: metric.hcp.terraform.workspace.run_failures
+    type: metric
+    metric_name: hcp.terraform.workspace.run_failures
+    stability: development
+    brief: "Run failures in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null."
+    instrument: gauge
+    unit: "{run}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level: required
+  - id: metric.hcp.terraform.workspace.policy_check_failures
+    type: metric
+    metric_name: hcp.terraform.workspace.policy_check_failures
+    stability: development
+    brief: "Policy check failures in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null."
+    instrument: gauge
+    unit: "{check}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level: required
+  - id: metric.hcp.terraform.workspace.plan.duration.average
+    type: metric
+    metric_name: hcp.terraform.workspace.plan.duration.average
+    stability: development
+    brief: "Average plan duration in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level: required
+  - id: metric.hcp.terraform.workspace.apply.duration.average
+    type: metric
+    metric_name: hcp.terraform.workspace.apply.duration.average
+    stability: development
+    brief: "Average apply duration in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level: required
+  - id: metric.hcp.terraform.workspace.kpi.runs
+    type: metric
+    metric_name: hcp.terraform.workspace.kpi.runs
+    stability: development
+    brief: "Number of runs the workspace KPI values are based on; omitted when the upstream value is null."
+    instrument: gauge
+    unit: "{run}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level: required
+  - id: metric.hcp.terraform.workspace.idle.count
+    type: metric
+    metric_name: hcp.terraform.workspace.idle.count
+    stability: development
+    brief: "Number of visible workspaces by time since their latest change, measured at collection time."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: idle_band
+        requirement_level: required
+  - id: metric.hcp.terraform.workspace.setting.count
+    type: metric
+    metric_name: hcp.terraform.workspace.setting.count
+    stability: development
+    brief: "Number of visible workspaces by boolean setting and value; workspaces with an unreported setting are not counted for it."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: setting
+        brief: "Workspace setting name."
+        requirement_level: required
+      - ref: enabled
+        brief: "Whether the setting is enabled."
+        requirement_level: required
+  - id: metric.hcp.terraform.workspace.terraform_version.count
+    type: metric
+    metric_name: hcp.terraform.workspace.terraform_version.count
+    stability: development
+    brief: "Number of visible workspaces by Terraform MAJOR.MINOR version and whether it is pinned exactly or set by a constraint."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: terraform_version_minor
+        requirement_level: required
+      - ref: version_constraint
+        requirement_level: required
+  - id: metric.hcp.terraform.workspace.workflow.count
+    type: metric
+    metric_name: hcp.terraform.workspace.workflow.count
+    stability: development
+    brief: "Number of visible workspaces by workflow (VCS-driven or API/CLI) and VCS provider."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: workflow
+        requirement_level: required
+      - ref: vcs_provider
+        brief: "VCS service provider, other for an unlisted provider, none without a VCS repository."
+        requirement_level: required
+  - id: metric.hcp.terraform.run.active
+    type: metric
+    metric_name: hcp.terraform.run.active
+    stability: development
+    brief: "Number of currently active HCP Terraform runs by phase."
+    instrument: gauge
+    unit: "{run}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: phase
+        brief: "Current active run phase."
+        requirement_level: required
+  - id: metric.hcp.terraform.run.completed
+    type: metric
+    metric_name: hcp.terraform.run.completed
+    stability: development
+    brief: "Cumulative count of HCP Terraform runs reaching a terminal outcome."
+    instrument: counter
+    unit: "{run}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: outcome
+        brief: "Terminal run outcome."
+        requirement_level: required
+      - ref: operation
+        requirement_level: required
+  - id: metric.hcp.terraform.run.duration
+    type: metric
+    metric_name: hcp.terraform.run.duration
+    stability: development
+    brief: "Distribution of HCP Terraform run phase durations computed from ordered source timestamps."
+    instrument: histogram
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: phase
+        brief: "Measured run phase."
+        requirement_level: required
+      - ref: outcome
+        brief: "Terminal run outcome."
+        requirement_level: required
+  - id: metric.hcp.terraform.run.active.oldest_age
+    type: metric
+    metric_name: hcp.terraform.run.active.oldest_age
+    stability: development
+    brief: "Age of the oldest currently active HCP Terraform run in each phase, measured from entering its current status (creation time when the status timestamp is absent). Absent for phases with no active run."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: phase
+        brief: "Current active run phase."
+        requirement_level: required
+  - id: metric.hcp.terraform.run.created
+    type: metric
+    metric_name: hcp.terraform.run.created
+    stability: development
+    brief: "Cumulative count of HCP Terraform runs first observed by the collector, by creation source and operation."
+    instrument: counter
+    unit: "{run}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: source
+        brief: "How the run was created."
+        requirement_level: required
+      - ref: operation
+        requirement_level: required
+  - id: metric.hcp.terraform.assessment.count
+    type: metric
+    metric_name: hcp.terraform.assessment.count
+    stability: development
+    brief: "Number of visible HCP Terraform workspaces by health assessment result."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: result
+        brief: "assessment_failed means the assessment could not run successfully. failed_checks means the assessment ran and checks failed. disabled covers local execution or assessments switched off and not enforced by the organisation."
+        requirement_level: required
+  - id: metric.hcp.terraform.assessment.resource.count
+    type: metric
+    metric_name: hcp.terraform.assessment.resource.count
+    stability: development
+    brief: "Resources grouped by drift state from the latest assessment. Missing counts are omitted. Rollups sum known counts across all visible workspaces."
+    instrument: gauge
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: drift_state
+        requirement_level: required
+  - id: metric.hcp.terraform.agent.count
+    type: metric
+    metric_name: hcp.terraform.agent.count
+    stability: development
+    brief: "Number of HCP Terraform agents by pool identifier and reported status."
+    instrument: gauge
+    unit: "{agent}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: pool
+        requirement_level: required
+      - ref: status
+        brief: "Reported agent status."
+        requirement_level: required
+  - id: metric.hcp.terraform.policy.count
+    type: metric
+    metric_name: hcp.terraform.policy.count
+    stability: development
+    brief: "Number of HCP Terraform policy checks by enforcement level and outcome."
+    instrument: gauge
+    unit: "{check}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: enforcement
+        brief: "Policy enforcement level."
+        requirement_level: required
+      - ref: result
+        brief: "Policy evaluation result."
+        requirement_level: required
+  - id: metric.hcp.terraform.token.count
+    type: metric
+    metric_name: hcp.terraform.token.count
+    stability: development
+    brief: "Number of visible team tokens grouped by UTC expiry band without token identifiers."
+    instrument: gauge
+    unit: "{token}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: expiry_band
+        brief: "UTC expiry horizon band."
+        requirement_level: required
+  - id: metric.hcp.terraform.cost.delta
+    type: metric
+    metric_name: hcp.terraform.cost.delta
+    stability: development
+    brief: "Aggregate monthly cost estimate delta when cost estimation is enabled and currency is known."
+    instrument: gauge
+    unit: "{currency}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: currency
+        requirement_level: required
+  - id: metric.hcp2otel.collection.age
+    type: metric
+    metric_name: hcp2otel.collection.age
+    stability: development
+    brief: "Elapsed seconds since the last complete successful collection for a collector."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: io.m7kni.exporter.collector.name
+        requirement_level: required
+  - id: metric.hcp2otel.collection.status
+    type: metric
+    metric_name: hcp2otel.collection.status
+    stability: development
+    brief: "Collector coverage state indicator (1 for the active state, 0 otherwise)."
+    instrument: gauge
+    unit: "{collector}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: io.m7kni.exporter.collector.name
+        requirement_level: required
+      - ref: coverage
+        requirement_level: required
+  - id: metric.hcp2otel.collection.failure
+    type: metric
+    metric_name: hcp2otel.collection.failure
+    stability: development
+    brief: "Scheduler failure class of the last collector run (1 for the active class, 0 otherwise); unavailable marks a stable capability answer such as a feature the plan does not offer."
+    instrument: gauge
+    unit: "{collector}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: io.m7kni.exporter.collector.name
+        requirement_level: required
+      - ref: failure_class
+        requirement_level: required
+  - id: metric.hcp2otel.request.count
+    type: metric
+    metric_name: hcp2otel.request.count
+    stability: development
+    brief: "Cumulative count of upstream HTTP requests by bounded route template and status class."
+    instrument: counter
+    unit: "{request}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level:
+          conditionally_required: "when the scope is not global"
+      - ref: route_template
+        requirement_level: required
+      - ref: status_class
+        brief: "Bounded HTTP response status class or transport outcome."
+        requirement_level: required
+  - id: metric.hcp2otel.export.dropped
+    type: metric
+    metric_name: hcp2otel.export.dropped
+    stability: development
+    brief: "Cumulative count of telemetry records dropped or parked during export."
+    instrument: counter
+    unit: "{record}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level:
+          conditionally_required: "when the scope is not global"
+      - ref: signal
+        requirement_level: required
+      - ref: reason
+        brief: "Bounded drop or rejection reason."
+        requirement_level: required
+  - id: metric.hcp2otel.export.failed
+    type: metric
+    metric_name: hcp2otel.export.failed
+    stability: development
+    brief: "Cumulative count of log batches that the OTLP receiver did not accept and that stay queued for another attempt. Not counted as dropped."
+    instrument: counter
+    unit: "{batch}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level:
+          conditionally_required: "when the scope is not global"
+      - ref: signal
+        requirement_level: required
+      - ref: reason
+        brief: "Bounded failure reason."
+        requirement_level: required
+  - id: metric.hcp2otel.cardinality.excluded
+    type: metric
+    metric_name: hcp2otel.cardinality.excluded
+    stability: development
+    brief: "Number of visible entities omitted from entity-scoped series due to the configured cardinality limit while preserved in higher rollups."
+    instrument: gauge
+    unit: "{entity}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: entity_type
+        requirement_level: required
+  - id: metric.hcp.terraform.assessment.last_success.age
+    type: metric
+    metric_name: hcp.terraform.assessment.last_success.age
+    stability: development
+    brief: "Age in seconds since the last successful workspace health assessment (max age for project and organization scopes)."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+  - id: metric.hcp.terraform.agent.pool.queued_runs
+    type: metric
+    metric_name: hcp.terraform.agent.pool.queued_runs
+    stability: development
+    brief: "Number of queued or pending agent-mode workspace runs targeting an agent pool."
+    instrument: gauge
+    unit: "{run}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: pool
+        requirement_level: required
+  - id: metric.hcp.terraform.agent.pool.workspaces
+    type: metric
+    metric_name: hcp.terraform.agent.pool.workspaces
+    stability: development
+    brief: "Number of visible agent-mode workspaces assigned to an agent pool."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: pool
+        requirement_level: required
+  - id: metric.hcp.terraform.agent.pool.idle_capacity
+    type: metric
+    metric_name: hcp.terraform.agent.pool.idle_capacity
+    stability: development
+    brief: "Observed online idle agents with fresh last-ping-at contact in an agent pool (distinct from unknown plan concurrency limits)."
+    instrument: gauge
+    unit: "{agent}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: pool
+        requirement_level: required
+  - id: metric.hcp.terraform.agent.pool.offline
+    type: metric
+    metric_name: hcp.terraform.agent.pool.offline
+    stability: development
+    brief: "Number of offline agents in an agent pool (exited, errored, unknown, or stale last-ping-at beyond the offline threshold)."
+    instrument: gauge
+    unit: "{agent}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: pool
+        requirement_level: required
+  - id: metric.hcp.terraform.agent.pool.last_contact_age
+    type: metric
+    metric_name: hcp.terraform.agent.pool.last_contact_age
+    stability: development
+    brief: "Seconds elapsed since the most recent agent last-ping-at contact in an agent pool."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: pool
+        requirement_level: required
+  - id: metric.hcp.terraform.agent.pool.saturation
+    type: metric
+    metric_name: hcp.terraform.agent.pool.saturation
+    stability: development
+    brief: "Pool demand ratio (online busy agents plus queued runs divided by online agents) when online agent capacity > 0."
+    instrument: gauge
+    unit: "1"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: pool
+        requirement_level: required
+  - id: metric.hcp.terraform.team.count
+    type: metric
+    metric_name: hcp.terraform.team.count
+    stability: development
+    brief: "Number of visible HCP Terraform teams partitioned by visibility and token endpoint accessibility."
+    instrument: gauge
+    unit: "{team}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: visibility
+        requirement_level: required
+      - ref: token_access
+        requirement_level: required
+  - id: metric.hcp.terraform.membership.count
+    type: metric
+    metric_name: hcp.terraform.membership.count
+    stability: development
+    brief: "Number of team memberships across visible HCP Terraform teams where membership counts are accessible."
+    instrument: gauge
+    unit: "{membership}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: member_type
+        requirement_level: required
+  - id: metric.hcp.terraform.grant.count
+    type: metric
+    metric_name: hcp.terraform.grant.count
+    stability: development
+    brief: "Number of enabled organization-level access and token-management grants across visible teams."
+    instrument: gauge
+    unit: "{grant}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: grant_type
+        requirement_level: required
+  - id: metric.hcp.terraform.token.revoked.count
+    type: metric
+    metric_name: hcp.terraform.token.revoked.count
+    stability: development
+    brief: "Number of revoked team authentication tokens separated from active expiry bands."
+    instrument: gauge
+    unit: "{token}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+  - id: metric.hcp.terraform.typed_token.count
+    type: metric
+    metric_name: hcp.terraform.typed_token.count
+    stability: development
+    brief: "Number of visible organization and agent authentication tokens grouped by token type and UTC expiry band without token identifiers."
+    instrument: gauge
+    unit: "{token}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: token_type
+        requirement_level: required
+      - ref: expiry_band
+        brief: "UTC expiry horizon band."
+        requirement_level: required
+  - id: metric.hcp.terraform.token_ttl_policy.count
+    type: metric
+    metric_name: hcp.terraform.token_ttl_policy.count
+    stability: development
+    brief: "Number of configured organization maximum token TTL policies by bounded token type."
+    instrument: gauge
+    unit: "{policy}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: token_type
+        brief: "Token category governed by the TTL policy."
+        requirement_level: required
+  - id: metric.hcp.terraform.token_ttl.max
+    type: metric
+    metric_name: hcp.terraform.token_ttl.max
+    stability: development
+    brief: "Configured maximum token time-to-live in seconds by bounded token type."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: token_type
+        brief: "Token category governed by the TTL policy."
+        requirement_level: required
+  - id: metric.hcp.terraform.organization_membership.count
+    type: metric
+    metric_name: hcp.terraform.organization_membership.count
+    stability: development
+    brief: "Number of organization memberships (seats) by membership status, read from meta.status-counts without listing members."
+    instrument: gauge
+    unit: "{membership}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: status
+        brief: "Organization membership status; unknown holds any remainder of the reported total."
+        requirement_level: required
+  - id: metric.hcp.terraform.run_task.count
+    type: metric
+    metric_name: hcp.terraform.run_task.count
+    stability: development
+    brief: "Number of organization run tasks by enabled state, global configuration and global enforcement level, without task names, URLs or HMAC keys."
+    instrument: gauge
+    unit: "{task}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: enabled
+        brief: "Whether the run task is enabled."
+        requirement_level: required
+      - ref: global
+        brief: "Whether the run task applies to all workspaces through a global configuration."
+        requirement_level: required
+      - ref: enforcement
+        brief: "Global configuration enforcement level; none for tasks without a global configuration."
+        requirement_level: required
+  - id: metric.hcp.terraform.project.team_access.count
+    type: metric
+    metric_name: hcp.terraform.project.team_access.count
+    stability: development
+    brief: "Number of team access grants on projects by access level, per project and summed across the organization, without team or project names."
+    instrument: gauge
+    unit: "{grant}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: access
+        requirement_level: required
+  - id: metric.hcp.terraform.native.project.count
+    type: metric
+    metric_name: hcp.terraform.native.project.count
+    stability: development
+    brief: "Native HCP Terraform metric: number of projects in the organisation."
+    instrument: gauge
+    unit: "{project}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+  - id: metric.hcp.terraform.native.families.unmatched
+    type: metric
+    metric_name: hcp.terraform.native.families.unmatched
+    stability: development
+    brief: "Number of terraform_ metric families in the last native metrics scrape that no mapping recognises. A non-zero value after a steady zero means upstream renamed or added a family."
+    instrument: gauge
+    unit: "{family}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+  - id: metric.hcp.terraform.native.agent.count
+    type: metric
+    metric_name: hcp.terraform.native.agent.count
+    stability: development
+    brief: "Native HCP Terraform metric: number of agents by pool and status (used when API agents partition is unavailable or native overlap emission is enabled)."
+    instrument: gauge
+    unit: "{agent}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: pool
+        requirement_level: required
+      - ref: status
+        brief: "Reported agent status."
+        requirement_level: required
+  - id: metric.hcp.terraform.native.workspace.current_run_status.count
+    type: metric
+    metric_name: hcp.terraform.native.workspace.current_run_status.count
+    stability: development
+    brief: "Native HCP Terraform metric: number of workspaces grouped by current run status (used when API inventory partition is unavailable or native overlap emission is enabled)."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: status
+        brief: "Current workspace run status."
+        requirement_level: required
+  - id: metric.hcp.terraform.native.run.transitions
+    type: metric
+    metric_name: hcp.terraform.native.run.transitions
+    stability: development
+    brief: "Native HCP Terraform metric: cumulative count of run transitions into each execution phase."
+    instrument: counter
+    unit: "{transition}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: phase
+        brief: "Terraform run execution phase entered."
+        requirement_level: required
+  - id: metric.hcp.terraform.native.run.completed
+    type: metric
+    metric_name: hcp.terraform.native.run.completed
+    stability: development
+    brief: "Native HCP Terraform metric: cumulative count of completed runs by final status (used when API runs partition is unavailable or native overlap emission is enabled)."
+    instrument: counter
+    unit: "{run}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: status
+        brief: "Final completed run status."
+        requirement_level: required
+  - id: metric.hcp.terraform.native.run.concurrent
+    type: metric
+    metric_name: hcp.terraform.native.run.concurrent
+    stability: development
+    brief: "Native HCP Terraform metric: number of concurrent remote runs."
+    instrument: gauge
+    unit: "{run}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+  - id: metric.hcp.terraform.native.workspace.managed_resources
+    type: metric
+    metric_name: hcp.terraform.native.workspace.managed_resources
+    stability: development
+    brief: "Native HCP Terraform metric: current number of managed resources per workspace (used when API inventory partition is unavailable or native overlap emission is enabled)."
+    instrument: gauge
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+  - id: metric.hcp.terraform.native.stacks.billable_resources
+    type: metric
+    metric_name: hcp.terraform.native.stacks.billable_resources
+    stability: development
+    brief: "Native HCP Terraform metric: number of billable resources under management across Stacks in the organisation."
+    instrument: gauge
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+  - id: metric.hcp.terraform.native.vcs.ingress.requests
+    type: metric
+    metric_name: hcp.terraform.native.vcs.ingress.requests
+    stability: development
+    brief: "Native HCP Terraform metric: cumulative count of webhook requests from VCS providers to HCP Terraform."
+    instrument: counter
+    unit: "{request}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: vcs_provider
+        brief: "Bounded VCS provider type."
+        requirement_level: required
+      - ref: status_class
+        brief: "Bounded HTTP response status class."
+        requirement_level: required
+  - id: metric.hcp.terraform.native.vcs.egress.requests
+    type: metric
+    metric_name: hcp.terraform.native.vcs.egress.requests
+    stability: development
+    brief: "Native HCP Terraform metric: cumulative count of requests from HCP Terraform to VCS providers."
+    instrument: counter
+    unit: "{request}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: vcs_provider
+        brief: "Bounded VCS provider type."
+        requirement_level: required
+      - ref: status_class
+        brief: "Bounded HTTP response status class."
+        requirement_level: required
+  - id: metric.hcp.terraform.native.team_token.age.count
+    type: metric
+    metric_name: hcp.terraform.native.team_token.age.count
+    stability: development
+    brief: "Native HCP Terraform metric: number of team tokens grouped by age bucket (age does not indicate token expiry)."
+    instrument: gauge
+    unit: "{token}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: age_bucket
+        requirement_level: required
+  - id: metric.hcp.terraform.policy_set.count
+    type: metric
+    metric_name: hcp.terraform.policy_set.count
+    stability: development
+    brief: "Number of HCP Terraform organization policy sets by policy kind and scope."
+    instrument: gauge
+    unit: "{policy_set}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: kind
+        requirement_level: required
+      - ref: policy_scope
+        requirement_level: required
+  - id: metric.hcp.terraform.policy_set.posture.count
+    type: metric
+    metric_name: hcp.terraform.policy_set.posture.count
+    stability: development
+    brief: "Number of HCP Terraform organization policy sets by policy kind, overridable posture, and global posture."
+    instrument: gauge
+    unit: "{policy_set}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: kind
+        requirement_level: required
+      - ref: overridable
+        brief: "Whether soft-mandatory failures in the policy set can be overridden."
+        requirement_level: required
+      - ref: global
+        brief: "Whether the policy set applies globally across the organization."
+        requirement_level: required
+  - id: metric.hcp.terraform.policy_evaluation.count
+    type: metric
+    metric_name: hcp.terraform.policy_evaluation.count
+    stability: development
+    brief: "Cumulative count of HCP Terraform policy evaluations reaching a terminal outcome."
+    instrument: counter
+    unit: "{evaluation}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: policy_kind
+        requirement_level: required
+      - ref: stage
+        brief: "Run lifecycle stage where the evaluation executed."
+        requirement_level: required
+      - ref: result
+        brief: "Policy evaluation result."
+        requirement_level: required
+  - id: metric.hcp.terraform.policy_set_outcome.count
+    type: metric
+    metric_name: hcp.terraform.policy_set_outcome.count
+    stability: development
+    brief: "Cumulative count of HCP Terraform per-policy-set outcomes by enforcement, result, and overridable posture."
+    instrument: counter
+    unit: "{outcome}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: enforcement
+        brief: "Policy set outcome enforcement level."
+        requirement_level: required
+      - ref: result
+        brief: "Policy set outcome evaluation result."
+        requirement_level: required
+      - ref: overridable
+        brief: "Whether the policy set permits overrides."
+        requirement_level: required
+  - id: metric.hcp.terraform.policy_override.count
+    type: metric
+    metric_name: hcp.terraform.policy_override.count
+    stability: development
+    brief: "Cumulative count of overridden soft-mandatory policy checks and evaluations."
+    instrument: counter
+    unit: "{override}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: policy_kind
+        requirement_level: required
+  - id: metric.hcp.terraform.task_stage.count
+    type: metric
+    metric_name: hcp.terraform.task_stage.count
+    stability: development
+    brief: "Cumulative count of HCP Terraform run task stages reaching a terminal status."
+    instrument: counter
+    unit: "{stage}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: stage
+        brief: "Run task lifecycle stage."
+        requirement_level: required
+      - ref: status
+        brief: "Terminal task stage status."
+        requirement_level: required
+  - id: metric.hcp.terraform.task_result.count
+    type: metric
+    metric_name: hcp.terraform.task_result.count
+    stability: development
+    brief: "Cumulative count of HCP Terraform run task results by stage, enforcement level, and terminal status."
+    instrument: counter
+    unit: "{result}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: stage
+        brief: "Run task lifecycle stage."
+        requirement_level: required
+      - ref: enforcement
+        brief: "Run task enforcement level."
+        requirement_level: required
+      - ref: status
+        brief: "Terminal task result status."
+        requirement_level: required
+  - id: metric.hcp.terraform.task_result.outcome.count
+    type: metric
+    metric_name: hcp.terraform.task_result.outcome.count
+    stability: development
+    brief: "Cumulative count of HCP Terraform run task result outcomes by stage, enforcement level, and status."
+    instrument: counter
+    unit: "{outcome}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: stage
+        brief: "Run task lifecycle stage."
+        requirement_level: required
+      - ref: enforcement
+        brief: "Run task enforcement level."
+        requirement_level: required
+      - ref: status
+        brief: "Parent task result status."
+        requirement_level: required
+  - id: metric.hcp.terraform.cost.estimate.count
+    type: metric
+    metric_name: hcp.terraform.cost.estimate.count
+    stability: development
+    brief: "Number of observed HCP Terraform run cost estimates by coverage status."
+    instrument: gauge
+    unit: "{estimate}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: status
+        brief: "Cost estimate coverage status."
+        requirement_level: required
+  - id: metric.hcp.terraform.cost.prior
+    type: metric
+    metric_name: hcp.terraform.cost.prior
+    stability: development
+    brief: "Aggregate prior monthly cost estimate across visible workspaces when financial detail is enabled."
+    instrument: gauge
+    unit: "{currency}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: currency
+        requirement_level: required
+  - id: metric.hcp.terraform.cost.proposed
+    type: metric
+    metric_name: hcp.terraform.cost.proposed
+    stability: development
+    brief: "Aggregate proposed monthly cost estimate across visible workspaces when financial detail is enabled."
+    instrument: gauge
+    unit: "{currency}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: currency
+        requirement_level: required
+  - id: metric.hcp.terraform.plan.count
+    type: metric
+    metric_name: hcp.terraform.plan.count
+    stability: development
+    brief: "Cumulative count of HCP Terraform plan status observations by status and change indicator."
+    instrument: counter
+    unit: "{plan}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: status
+        brief: "Normalized HCP Terraform plan status."
+        requirement_level: required
+      - ref: has_changes
+        requirement_level: required
+  - id: metric.hcp.terraform.plan.resource_changes
+    type: metric
+    metric_name: hcp.terraform.plan.resource_changes
+    stability: development
+    brief: "Cumulative planned resource operations across terminal plans by change type."
+    instrument: counter
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: change_type
+        brief: "Planned resource operation category."
+        requirement_level: required
+  - id: metric.hcp.terraform.plan.duration
+    type: metric
+    metric_name: hcp.terraform.plan.duration
+    stability: development
+    brief: "Distribution of HCP Terraform plan phase durations computed strictly from ordered source timestamps."
+    instrument: histogram
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: phase
+        brief: "Measured plan phase."
+        requirement_level: required
+      - ref: status
+        brief: "Terminal plan status."
+        requirement_level: required
+  - id: metric.hcp.terraform.apply.count
+    type: metric
+    metric_name: hcp.terraform.apply.count
+    stability: development
+    brief: "Cumulative count of HCP Terraform apply status observations by status."
+    instrument: counter
+    unit: "{apply}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: status
+        brief: "Normalized HCP Terraform apply status."
+        requirement_level: required
+  - id: metric.hcp.terraform.apply.resource_changes
+    type: metric
+    metric_name: hcp.terraform.apply.resource_changes
+    stability: development
+    brief: "Cumulative applied resource operations across terminal applies by change type."
+    instrument: counter
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: change_type
+        brief: "Applied resource operation category."
+        requirement_level: required
+  - id: metric.hcp.terraform.apply.duration
+    type: metric
+    metric_name: hcp.terraform.apply.duration
+    stability: development
+    brief: "Distribution of HCP Terraform apply phase durations computed strictly from ordered source timestamps."
+    instrument: histogram
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: phase
+        brief: "Measured apply phase."
+        requirement_level: required
+      - ref: status
+        brief: "Terminal apply status."
+        requirement_level: required
+  - id: metric.hcp.terraform.configuration_version.count
+    type: metric
+    metric_name: hcp.terraform.configuration_version.count
+    stability: development
+    brief: "Cumulative count of HCP Terraform configuration version status observations by source and status."
+    instrument: counter
+    unit: "{configuration_version}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: source
+        brief: "Bounded configuration version origin source."
+        requirement_level: required
+      - ref: status
+        brief: "Normalized configuration version status."
+        requirement_level: required
+  - id: metric.hcp.terraform.configuration_version.upload_failures
+    type: metric
+    metric_name: hcp.terraform.configuration_version.upload_failures
+    stability: development
+    brief: "Cumulative count of HCP Terraform configuration version upload or fetch failures by source and bounded reason."
+    instrument: counter
+    unit: "{failure}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: source
+        brief: "Bounded configuration version origin source."
+        requirement_level: required
+      - ref: failure_reason
+        requirement_level: required
+  - id: metric.hcp.terraform.stack.count
+    type: metric
+    metric_name: hcp.terraform.stack.count
+    stability: development
+    brief: "Number of visible HCP Terraform Stacks."
+    instrument: gauge
+    unit: "{stack}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+  - id: metric.hcp.terraform.stack.deployment.count
+    type: metric
+    metric_name: hcp.terraform.stack.deployment.count
+    stability: development
+    brief: "Number of HCP Terraform Stack deployment runs by status and outcome."
+    instrument: gauge
+    unit: "{deployment}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: status
+        brief: "Normalized Stack deployment run status."
+        requirement_level: required
+      - ref: outcome
+        brief: "Coarse Stack deployment outcome classification."
+        requirement_level: required
+  - id: metric.hcp.terraform.stack.failed_step.count
+    type: metric
+    metric_name: hcp.terraform.stack.failed_step.count
+    stability: development
+    brief: "Number of failed HCP Terraform Stack deployment steps across visible deployment runs."
+    instrument: gauge
+    unit: "{step}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+  - id: metric.hcp.terraform.stack.deployment.latest.age
+    type: metric
+    metric_name: hcp.terraform.stack.deployment.latest.age
+    stability: development
+    brief: "Elapsed seconds since the most recent observed HCP Terraform Stack deployment activity."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+  - id: metric.hcp.terraform.stack.resource.count
+    type: metric
+    metric_name: hcp.terraform.stack.resource.count
+    stability: development
+    brief: "Total managed resources reported across HCP Terraform Stacks (null/unknown totals omitted)."
+    instrument: gauge
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+  - id: metric.hcp.terraform.stack.deployments.count
+    type: metric
+    metric_name: hcp.terraform.stack.deployments.count
+    stability: development
+    brief: "Number of configured HCP Terraform Stack deployments."
+    instrument: gauge
+    unit: "{deployment}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+  - id: metric.hcp.terraform.stack.deployment.run.count
+    type: metric
+    metric_name: hcp.terraform.stack.deployment.run.count
+    stability: development
+    brief: "Number of HCP Terraform Stack deployment runs by bounded status enum."
+    instrument: gauge
+    unit: "{run}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: status
+        brief: "Normalized Stack deployment run status."
+        requirement_level: required
+  - id: metric.hcp.terraform.stack.deployment.pending_approval.count
+    type: metric
+    metric_name: hcp.terraform.stack.deployment.pending_approval.count
+    stability: development
+    brief: "Number of HCP Terraform Stack deployment runs awaiting operator approval."
+    instrument: gauge
+    unit: "{approval}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+  - id: metric.hcp.terraform.module.workspace.count
+    type: metric
+    metric_name: hcp.terraform.module.workspace.count
+    stability: development
+    brief: "Distinct workspaces using a module version. The other bucket sums usage across excluded pairs."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: module
+        brief: "Registry coordinate, non_registry or other."
+        requirement_level: required
+      - ref: module_version
+        requirement_level: required
+      - ref: source_type
+        brief: "Module source category."
+        requirement_level: required
+      - ref: version_status
+        requirement_level: required
+  - id: metric.hcp.terraform.module.latest_version.info
+    type: metric
+    metric_name: hcp.terraform.module.latest_version.info
+    stability: development
+    brief: "Latest stable version of a private registry module with an admitted usage pair. The value is 1."
+    instrument: gauge
+    unit: "{module}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: module
+        brief: "Registry coordinate, non_registry or other."
+        requirement_level: required
+      - ref: module_version
+        requirement_level: required
+  - id: metric.hcp.terraform.module.adoption.count
+    type: metric
+    metric_name: hcp.terraform.module.adoption.count
+    stability: development
+    brief: "Distinct workspaces using a private module across all versions, including versions beyond the metric limit. A workspace is latest only when every use is on the latest stable version."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: module
+        brief: "Private registry coordinate with at least one admitted module and version pair."
+        requirement_level: required
+      - ref: adoption
+        requirement_level: required
+  - id: metric.hcp.terraform.version.count
+    type: metric
+    metric_name: hcp.terraform.version.count
+    stability: development
+    brief: "Number of visible HCP Terraform workspaces grouped by bounded Terraform version adoption status."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: version_status
+        brief: "Bounded Terraform version comparison status against the latest comparable stable release."
+        requirement_level: required
+  - id: metric.hcp.terraform.registry.count
+    type: metric
+    metric_name: hcp.terraform.registry.count
+    stability: development
+    brief: "Number of modules and providers registered in the organization's Terraform registry."
+    instrument: gauge
+    unit: "{entry}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: dependency_kind
+        brief: "Registered package kind (module or provider)."
+        requirement_level: required
+      - ref: source_type
+        brief: "Bounded registry source visibility (private, public, or unknown)."
+        requirement_level: required
+  - id: metric.hcp.terraform.dependency.count
+    type: metric
+    metric_name: hcp.terraform.dependency.count
+    stability: development
+    brief: "Number of deduplicated workspace dependency adoptions grouped by kind, source type, and version status."
+    instrument: gauge
+    unit: "{dependency}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: dependency_kind
+        brief: "Dependency kind (terraform, module, or provider)."
+        requirement_level: required
+      - ref: source_type
+        brief: "Bounded source classification (private, public, or unknown)."
+        requirement_level: required
+      - ref: version_status
+        brief: "Bounded SemVer comparison status (current, outdated, prerelease, unavailable, or unknown)."
+        requirement_level: required
+  - id: metric.hcp.terraform.dependency.outdated.count
+    type: metric
+    metric_name: hcp.terraform.dependency.outdated.count
+    stability: development
+    brief: "Number of deduplicated dependencies confirmed outdated where both current and latest comparable stable SemVer releases exist."
+    instrument: gauge
+    unit: "{dependency}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: dependency_kind
+        brief: "Dependency kind (terraform, module, or provider)."
+        requirement_level: required
+      - ref: source_type
+        brief: "Bounded source classification (private, public, or unknown)."
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.execution.count
+    type: metric
+    metric_name: hcp.terraform.governance.execution.count
+    stability: development
+    brief: "Number of visible HCP Terraform workspaces by execution mode and auto-apply setting."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: execution_mode
+        requirement_level: required
+      - ref: auto_apply
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.retention.count
+    type: metric
+    metric_name: hcp.terraform.governance.retention.count
+    stability: development
+    brief: "Number of visible HCP Terraform workspaces by effective data retention policy mode."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: retention_mode
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.assessments.count
+    type: metric
+    metric_name: hcp.terraform.governance.assessments.count
+    stability: development
+    brief: "Number of visible HCP Terraform workspaces by health assessments configuration state."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: setting
+        brief: "Whether health assessments are enabled on the workspace."
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.vcs.count
+    type: metric
+    metric_name: hcp.terraform.governance.vcs.count
+    stability: development
+    brief: "Number of visible HCP Terraform workspaces by VCS repository connection health."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: vcs_state
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.run_trigger.count
+    type: metric
+    metric_name: hcp.terraform.governance.run_trigger.count
+    stability: development
+    brief: "Number of configured HCP Terraform workspace run triggers by direction."
+    instrument: gauge
+    unit: "{trigger}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: direction
+        brief: "Run trigger direction (inbound or outbound)."
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.varset.attachment.count
+    type: metric
+    metric_name: hcp.terraform.governance.varset.attachment.count
+    stability: development
+    brief: "Number of variable set attachments per workspace scope using relationship IDs only."
+    instrument: gauge
+    unit: "{varset}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: attachment_scope
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.notification.delivery.count
+    type: metric
+    metric_name: hcp.terraform.governance.notification.delivery.count
+    stability: development
+    brief: "Availability status of notification delivery metadata (explicitly excluded when endpoints expose secrets)."
+    instrument: gauge
+    unit: "{surface}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: delivery_status
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.recoverable_item.count
+    type: metric
+    metric_name: hcp.terraform.governance.recoverable_item.count
+    stability: development
+    brief: "Number of soft-deleted recoverable items in the organization by bounded expiry band."
+    instrument: gauge
+    unit: "{item}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: expiry_band
+        brief: "Remaining retention window before permanent deletion."
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.recoverable_item.unmanaged_resource.count
+    type: metric
+    metric_name: hcp.terraform.governance.recoverable_item.unmanaged_resource.count
+    stability: development
+    brief: "Total unmanaged resources across visible soft-deleted recoverable items."
+    instrument: gauge
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.workspace_transfer.count
+    type: metric
+    metric_name: hcp.terraform.governance.workspace_transfer.count
+    stability: development
+    brief: "Number of workspace transfers scoped to the monitored organization by bounded status."
+    instrument: gauge
+    unit: "{transfer}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: status
+        brief: "Normalized workspace transfer status."
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.hyok.configuration.count
+    type: metric
+    metric_name: hcp.terraform.governance.hyok.configuration.count
+    stability: development
+    brief: "Number of HYOK configurations by status and primary flag (excluding kek-id, kms-options, name, and error text)."
+    instrument: gauge
+    unit: "{configuration}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: status
+        brief: "HYOK configuration validation status."
+        requirement_level: required
+      - ref: primary
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.hyok.key_version.count
+    type: metric
+    metric_name: hcp.terraform.governance.hyok.key_version.count
+    stability: development
+    brief: "Number of HYOK customer key versions across visible HYOK configurations by status."
+    instrument: gauge
+    unit: "{key_version}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: status
+        brief: "HYOK customer key version validation status."
+        requirement_level: required
+  - id: metric.hcp.terraform.governance.hyok.workspaces_secured.count
+    type: metric
+    metric_name: hcp.terraform.governance.hyok.workspaces_secured.count
+    stability: development
+    brief: "Total workspaces secured across visible HYOK customer key versions."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+  - id: metric.hcp.terraform.state.serial
+    type: metric
+    metric_name: hcp.terraform.state.serial
+    stability: development
+    brief: "Current Terraform state version serial per admitted workspace."
+    instrument: gauge
+    unit: "{serial}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level: required
+  - id: metric.hcp.terraform.state.age
+    type: metric
+    metric_name: hcp.terraform.state.age
+    stability: development
+    brief: "Elapsed seconds since the current Terraform state version was created."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level: required
+  - id: metric.hcp.terraform.state.size
+    type: metric
+    metric_name: hcp.terraform.state.size
+    stability: development
+    brief: "Size in bytes of the current Terraform state version."
+    instrument: gauge
+    unit: "By"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+  - id: metric.hcp.terraform.state.resource.delta
+    type: metric
+    metric_name: hcp.terraform.state.resource.delta
+    stability: development
+    brief: "Net managed resource count delta since the prior observation when both counts are known."
+    instrument: gauge
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+  - id: metric.hcp.terraform.state.resource.changes
+    type: metric
+    metric_name: hcp.terraform.state.resource.changes
+    stability: development
+    brief: "Cumulative count of managed resource additions and removals inferred across state observations."
+    instrument: counter
+    unit: "{resource}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+      - ref: direction
+        brief: "Direction of inferred resource count change."
+        requirement_level: required
+  - id: metric.hcp.terraform.state.serial.resets
+    type: metric
+    metric_name: hcp.terraform.state.serial.resets
+    stability: development
+    brief: "Cumulative count of detected Terraform state serial resets (new serial < previous serial)."
+    instrument: counter
+    unit: "{reset}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hcp.project.id
+        requirement_level:
+          conditionally_required: "when the scope is project, or workspace with a known project"
+      - ref: hcp.workspace.id
+        requirement_level:
+          conditionally_required: "when the scope is workspace"
+  - id: metric.hcp.terraform.subscription.ceiling
+    type: metric
+    metric_name: hcp.terraform.subscription.ceiling
+    stability: development
+    brief: "Configured HCP Terraform organization subscription and current feature-set numeric ceilings and limits."
+    instrument: gauge
+    unit: "{limit}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: ceiling
+        requirement_level: required
+  - id: metric.hcp.terraform.subscription.feature.enabled
+    type: metric
+    metric_name: hcp.terraform.subscription.feature.enabled
+    stability: development
+    brief: "Boolean entitlement state (1=enabled, 0=disabled) for the organization's current HCP Terraform feature-set."
+    instrument: gauge
+    unit: "{feature}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: feature
+        requirement_level: required
+  - id: metric.hcp.terraform.subscription.status
+    type: metric
+    metric_name: hcp.terraform.subscription.status
+    stability: development
+    brief: "HCP Terraform organization subscription lifecycle and accessibility status."
+    instrument: gauge
+    unit: "{subscription}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: status
+        brief: "Bounded subscription lifecycle or access status."
+        requirement_level: required
+  - id: metric.hcp.terraform.subscription.expiry.remaining
+    type: metric
+    metric_name: hcp.terraform.subscription.expiry.remaining
+    stability: development
+    brief: "Remaining seconds until the HCP Terraform organization subscription end-at timestamp (clamped to 0 when expired)."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+  - id: metric.hcp.terraform.subscription.expiry.timestamp
+    type: metric
+    metric_name: hcp.terraform.subscription.expiry.timestamp
+    stability: development
+    brief: "Unix epoch timestamp in seconds of the HCP Terraform organization subscription end-at date."
+    instrument: gauge
+    unit: "s"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+  - id: metric.hcp.terraform.vcs.event.count
+    type: metric
+    metric_name: hcp.terraform.vcs.event.count
+    stability: development
+    brief: "Number of visible organization VCS integration events grouped by severity level and bounded suggested action category."
+    instrument: gauge
+    unit: "{event}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: level
+        requirement_level: required
+      - ref: suggested_action
+        requirement_level: required
+  - id: metric.hcp.terraform.oauth_client.count
+    type: metric
+    metric_name: hcp.terraform.oauth_client.count
+    stability: development
+    brief: "Number of configured organization VCS OAuth clients grouped by service provider and organization-scoped posture."
+    instrument: gauge
+    unit: "{client}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: service_provider
+        requirement_level: required
+      - ref: organization_scoped
+        requirement_level: required
+  - id: metric.hcp.terraform.oauth_client.affected_workspaces.count
+    type: metric
+    metric_name: hcp.terraform.oauth_client.affected_workspaces.count
+    stability: development
+    brief: "Total affected workspaces reported across visible organization VCS OAuth clients by service provider and scope."
+    instrument: gauge
+    unit: "{workspace}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: service_provider
+        requirement_level: required
+      - ref: organization_scoped
+        requirement_level: required
+  - id: metric.hcp.terraform.github_app.installation.count
+    type: metric
+    metric_name: hcp.terraform.github_app.installation.count
+    stability: development
+    brief: "Number of organization GitHub App installations grouped by installation type and bounded connection health status."
+    instrument: gauge
+    unit: "{installation}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: installation_type
+        requirement_level: required
+      - ref: health_status
+        requirement_level: required
+  - id: metric.hcp2otel.webhook.delivery.count
+    type: metric
+    metric_name: hcp2otel.webhook.delivery.count
+    stability: development
+    brief: "Cumulative count of inbound HCP Terraform webhook deliveries by outcome and bounded reason."
+    instrument: counter
+    unit: "{delivery}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level:
+          conditionally_required: "when the scope is not global"
+      - ref: outcome
+        brief: "Webhook delivery handling outcome."
+        requirement_level: required
+      - ref: reason
+        brief: "Bounded reason classifying the webhook delivery outcome."
+        requirement_level: required
+  - id: metric.hcp2otel.webhook.reconcile.count
+    type: metric
+    metric_name: hcp2otel.webhook.reconcile.count
+    stability: development
+    brief: "Cumulative count of asynchronous webhook-triggered polling hint reconciliations by hint kind and outcome."
+    instrument: counter
+    unit: "{reconcile}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: hint_kind
+        requirement_level: required
+      - ref: outcome
+        brief: "Asynchronous reconciliation outcome."
+        requirement_level: required
+  - id: metric.hcp.terraform.audit.event.count
+    type: metric
+    metric_name: hcp.terraform.audit.event.count
+    stability: development
+    brief: "Cumulative count of HCP Terraform audit trail events, each counted once, by resource type and action."
+    instrument: counter
+    unit: "{event}"
+    attributes:
+      - ref: scope
+        requirement_level: required
+      - ref: hcp.organization.id
+        requirement_level: required
+      - ref: resource_type
+        requirement_level: required
+      - ref: action
+        requirement_level: required
+  - id: metric.hcp2otel.target.info
+    type: metric
+    metric_name: hcp2otel.target.info
+    stability: development
+    brief: "Resource identity of the exporter process. The value is 1."
+    note: "Only on the Prometheus endpoint, as hcp2otel_target_info. Over OTLP the resource carries the same attributes."
+    instrument: gauge
+    unit: "1"
+    attributes:
+      - ref: service.name
+        requirement_level: required
+      - ref: service.version
+        requirement_level: required
+      - ref: service.instance.id
+        requirement_level: required

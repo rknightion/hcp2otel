@@ -4,6 +4,10 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 // Sentinel errors returned by catalogue, observation and admission validation.
@@ -147,46 +151,47 @@ func (c CardinalityClass) IsValid() bool {
 
 // Canonical OTLP attribute keys for resource identity, scope, entity IDs and dimensions.
 const (
-	AttrServiceName       = "service.name"
-	AttrServiceVersion    = "service.version"
-	AttrServiceInstanceID = "service.instance.id"
+	AttrServiceName       = string(otelsemconv.ServiceNameKey)
+	AttrServiceVersion    = string(otelsemconv.ServiceVersionKey)
+	AttrServiceInstanceID = string(otelsemconv.ServiceInstanceIDKey)
+	AttrErrorType         = string(otelsemconv.ErrorTypeKey)
 
-	AttrScope          = "scope"
-	AttrOrganizationID = "hcp.organization.id"
-	AttrProjectID      = "hcp.project.id"
-	AttrWorkspaceID    = "hcp.workspace.id"
-	AttrWorkspaceName  = "workspace_name"
-	AttrProjectName    = "project_name"
+	AttrScope          = string(semconv.ScopeKey)
+	AttrOrganizationID = string(semconv.OrganizationIDKey)
+	AttrProjectID      = string(semconv.ProjectIDKey)
+	AttrWorkspaceID    = string(semconv.WorkspaceIDKey)
+	AttrWorkspaceName  = string(semconv.WorkspaceNameKey)
+	AttrProjectName    = string(semconv.ProjectNameKey)
 
-	AttrExecutionMode = "execution_mode"
-	AttrLockState     = "lock_state"
-	AttrPhase         = "phase"
-	AttrOutcome       = "outcome"
-	AttrOperation     = "operation"
-	AttrSource        = "source"
-	AttrResult        = "result"
-	AttrDriftState    = "drift_state"
-	AttrPool          = "pool"
-	AttrStatus        = "status"
-	AttrEnforcement   = "enforcement"
-	AttrExpiryBand    = "expiry_band"
-	AttrIdleBand      = "idle_band"
-	AttrSetting       = "setting"
-	AttrEnabled       = "enabled"
+	AttrExecutionMode = string(semconv.ExecutionModeKey)
+	AttrLockState     = string(semconv.LockStateKey)
+	AttrPhase         = string(semconv.PhaseKey)
+	AttrOutcome       = string(semconv.OutcomeKey)
+	AttrOperation     = string(semconv.OperationKey)
+	AttrSource        = string(semconv.SourceKey)
+	AttrResult        = string(semconv.ResultKey)
+	AttrDriftState    = string(semconv.DriftStateKey)
+	AttrPool          = string(semconv.PoolKey)
+	AttrStatus        = string(semconv.StatusKey)
+	AttrEnforcement   = string(semconv.EnforcementKey)
+	AttrExpiryBand    = string(semconv.ExpiryBandKey)
+	AttrIdleBand      = string(semconv.IdleBandKey)
+	AttrSetting       = string(semconv.SettingKey)
+	AttrEnabled       = string(semconv.EnabledKey)
 
-	AttrTerraformVersionMinor = "terraform_version_minor"
-	AttrVersionConstraint     = "version_constraint"
-	AttrWorkflow              = "workflow"
-	AttrVCSProvider           = "vcs_provider"
-	AttrCurrency              = "currency"
-	AttrCollector             = "collector"
-	AttrRouteTemplate         = "route_template"
-	AttrStatusClass           = "status_class"
-	AttrSignal                = "signal"
-	AttrReason                = "reason"
-	AttrCoverage              = "coverage"
-	AttrFailureClass          = "failure_class"
-	AttrEntityType            = "entity_type"
+	AttrTerraformVersionMinor = string(semconv.TerraformVersionMinorKey)
+	AttrVersionConstraint     = string(semconv.VersionConstraintKey)
+	AttrWorkflow              = string(semconv.WorkflowKey)
+	AttrVCSProvider           = string(semconv.VcsProviderKey)
+	AttrCurrency              = string(semconv.CurrencyKey)
+	AttrCollector             = string(semconv.IoM7kniExporterCollectorNameKey)
+	AttrRouteTemplate         = string(semconv.RouteTemplateKey)
+	AttrStatusClass           = string(semconv.StatusClassKey)
+	AttrSignal                = string(semconv.SignalKey)
+	AttrReason                = string(semconv.ReasonKey)
+	AttrCoverage              = string(semconv.CoverageKey)
+	AttrFailureClass          = string(semconv.FailureClassKey)
+	AttrEntityType            = string(semconv.EntityTypeKey)
 )
 
 // Attribute is a typed key-value label attached to a resource or observation.

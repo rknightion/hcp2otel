@@ -161,7 +161,7 @@ func TestProof_InProcess_NameOnlyOrganisationNeverLeaksNameAsID(t *testing.T) {
 		seen := map[string]bool{}
 		for _, m := range f["hcp2otel_collection_status"].GetMetric() {
 			if PromLabel(m, "hcp_organization_id") == orgID {
-				seen[PromLabel(m, "collector")] = true
+				seen[PromLabel(m, "io_m7kni_exporter_collector_name")] = true
 			}
 		}
 		for _, fam := range nameOnlyCollectorFamilies {

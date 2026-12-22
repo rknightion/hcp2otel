@@ -351,10 +351,9 @@ type Config struct {
 	Rand RandFunc
 	// ClassifyError optionally classifies product-specific errors (e.g. Terraform transport errors).
 	ClassifyError ErrorClassifier
-	// OnJobResult, when set, is called after every job run with the job's partition
-	// and its error class (ErrorNone on success). It runs outside the scheduler lock
-	// and must not block.
-	OnJobResult func(partition snapshot.PartitionKey, kind ErrorKind)
+	// OnJobResult, when set, is called after every job run that was not canceled. It
+	// runs outside the scheduler lock and must not block.
+	OnJobResult func(JobResult)
 	// Budget optionally links a shared rolling Budget so Stats() surfaces live budget state.
 	Budget *Budget
 }

@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 // ExtraInstruments returns the bounded opt-in telemetry instruments for policy
@@ -15,9 +16,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricPolicySetCount,
-			Description:   "Number of HCP Terraform organization policy sets by policy kind and scope.",
+			Description:   semconv.TerraformPolicySetCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{policy_set}",
+			Unit:          semconv.TerraformPolicySetCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -42,9 +43,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPolicySetPostureCount,
-			Description:   "Number of HCP Terraform organization policy sets by policy kind, overridable posture, and global posture.",
+			Description:   semconv.TerraformPolicySetPostureCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{policy_set}",
+			Unit:          semconv.TerraformPolicySetPostureCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -76,9 +77,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPolicyEvaluationCount,
-			Description:   "Cumulative count of HCP Terraform policy evaluations reaching a terminal outcome.",
+			Description:   semconv.TerraformPolicyEvaluationCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{evaluation}",
+			Unit:          semconv.TerraformPolicyEvaluationCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -110,9 +111,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPolicySetOutcomeCount,
-			Description:   "Cumulative count of HCP Terraform per-policy-set outcomes by enforcement, result, and overridable posture.",
+			Description:   semconv.TerraformPolicySetOutcomeCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{outcome}",
+			Unit:          semconv.TerraformPolicySetOutcomeCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -144,9 +145,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPolicyOverrideCount,
-			Description:   "Cumulative count of overridden soft-mandatory policy checks and evaluations.",
+			Description:   semconv.TerraformPolicyOverrideCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{override}",
+			Unit:          semconv.TerraformPolicyOverrideCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -164,9 +165,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricTaskStageCount,
-			Description:   "Cumulative count of HCP Terraform run task stages reaching a terminal status.",
+			Description:   semconv.TerraformTaskStageCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{stage}",
+			Unit:          semconv.TerraformTaskStageCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -191,9 +192,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricTaskResultCount,
-			Description:   "Cumulative count of HCP Terraform run task results by stage, enforcement level, and terminal status.",
+			Description:   semconv.TerraformTaskResultCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{result}",
+			Unit:          semconv.TerraformTaskResultCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -225,9 +226,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricTaskResultOutcomeCount,
-			Description:   "Cumulative count of HCP Terraform run task result outcomes by stage, enforcement level, and status.",
+			Description:   semconv.TerraformTaskResultOutcomeCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{outcome}",
+			Unit:          semconv.TerraformTaskResultOutcomeCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{

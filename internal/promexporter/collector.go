@@ -10,6 +10,7 @@ import (
 
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 const (
@@ -17,7 +18,7 @@ const (
 	// process OpenTelemetry resource identity with a constant value of 1.
 	TargetInfoMetricName = "hcp2otel_target_info"
 
-	targetInfoOTLPName = "hcp2otel.target.info"
+	targetInfoOTLPName = semconv.Hcp2otelTargetInfoName
 )
 
 var (
@@ -118,7 +119,7 @@ func NewCollector(reader snapshot.Reader, opts ...CollectorOption) (*Collector, 
 	if cfg.targetInfo {
 		collisionCheckSet = append(slices.Clone(instruments), telemetry.Instrument{
 			Name:          targetInfoOTLPName,
-			Description:   "Target resource identity for the hcp2otel exporter.",
+			Description:   semconv.Hcp2otelTargetInfoDescription,
 			Kind:          telemetry.KindGauge,
 			AllowedScopes: []telemetry.Scope{telemetry.ScopeGlobal},
 			Dimensions: []telemetry.DimensionSpec{

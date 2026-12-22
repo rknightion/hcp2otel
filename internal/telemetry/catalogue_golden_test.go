@@ -162,6 +162,8 @@ func TestCatalogueGoldenOTLPAndPrometheus(t *testing.T) {
 		telemetry.MetricCostDelta,
 		telemetry.MetricCollectionAge,
 		telemetry.MetricCollectionLastSuccess,
+		telemetry.MetricCollectionDuration,
+		telemetry.MetricCollectionErrors,
 		telemetry.MetricCollectionStatus,
 		telemetry.MetricCollectionFailure,
 		telemetry.MetricRequestCount,

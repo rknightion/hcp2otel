@@ -4,17 +4,18 @@ import (
 	"slices"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 const (
 	// MetricEventCount is the cumulative count of audit trail events seen once
 	// each, by resource type and action.
-	MetricEventCount = "hcp.terraform.audit.event.count"
+	MetricEventCount = semconv.TerraformAuditEventCountName
 
 	// AttrResourceType and AttrAction are the metric dimension keys. They are
 	// bounded by [ResourceTypes] and [Actions]; anything else becomes "unknown".
-	AttrResourceType = "resource_type"
-	AttrAction       = "action"
+	AttrResourceType = string(semconv.ResourceTypeKey)
+	AttrAction       = string(semconv.ActionKey)
 )
 
 // ResourceTypes lists the audit event resource types documented at
@@ -113,9 +114,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricEventCount,
-			Description:   "Cumulative count of HCP Terraform audit trail events, each counted once, by resource type and action.",
+			Description:   semconv.TerraformAuditEventCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{event}",
+			Unit:          semconv.TerraformAuditEventCountUnit,
 			AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization},
 			Dimensions: []telemetry.DimensionSpec{
 				{

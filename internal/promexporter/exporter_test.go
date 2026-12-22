@@ -227,7 +227,7 @@ func assertScrapeMatchesReadView(
 	// Verify no runtime Go/process/promhttp metrics pollute the isolated registry.
 	for name := range families {
 		if name != promexporter.TargetInfoMetricName &&
-			!hasPrefixAny(name, "hcp_terraform_", "hcp2otel_") {
+			!hasPrefixAny(name, "hcp_terraform_", "hcp2otel_", "io_m7kni_exporter_collector_") {
 			t.Errorf("unexpected non-catalogue metric family %q in isolated registry", name)
 		}
 	}

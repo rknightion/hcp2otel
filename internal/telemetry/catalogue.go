@@ -5,43 +5,47 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 // Canonical OTLP metric names in the built-in hcp2otel catalogue.
 const (
-	MetricWorkspaceCount          = "hcp.terraform.workspace.count"
-	MetricWorkspaceInfo           = "hcp.terraform.workspace.info"
-	MetricProjectInfo             = "hcp.terraform.project.info"
-	MetricResourceCount           = "hcp.terraform.resource.count"
-	MetricResourceAllCount        = "hcp.terraform.resource.all.count"
-	MetricWorkspaceRunFailures    = "hcp.terraform.workspace.run_failures"
-	MetricWorkspacePolicyFails    = "hcp.terraform.workspace.policy_check_failures"
-	MetricWorkspacePlanAverage    = "hcp.terraform.workspace.plan.duration.average"
-	MetricWorkspaceApplyAverage   = "hcp.terraform.workspace.apply.duration.average"
-	MetricWorkspaceKPIRuns        = "hcp.terraform.workspace.kpi.runs"
-	MetricWorkspaceIdleCount      = "hcp.terraform.workspace.idle.count"
-	MetricWorkspaceSettingCount   = "hcp.terraform.workspace.setting.count"
-	MetricWorkspaceVersionCount   = "hcp.terraform.workspace.terraform_version.count"
-	MetricWorkspaceWorkflow       = "hcp.terraform.workspace.workflow.count"
-	MetricRunActive               = "hcp.terraform.run.active"
-	MetricRunCompleted            = "hcp.terraform.run.completed"
-	MetricRunDuration             = "hcp.terraform.run.duration"
-	MetricRunOldestAge            = "hcp.terraform.run.active.oldest_age"
-	MetricRunCreated              = "hcp.terraform.run.created"
-	MetricAssessmentCount         = "hcp.terraform.assessment.count"
-	MetricAssessmentResourceCount = "hcp.terraform.assessment.resource.count"
-	MetricAgentCount              = "hcp.terraform.agent.count"
-	MetricPolicyCount             = "hcp.terraform.policy.count"
-	MetricTokenCount              = "hcp.terraform.token.count" //nolint:gosec // metric instrument name, not a credential
-	MetricCostDelta               = "hcp.terraform.cost.delta"
-	MetricCollectionAge           = "hcp2otel.collection.age"
-	MetricCollectionLastSuccess   = "hcp2otel.collection.last_success"
-	MetricCollectionStatus        = "hcp2otel.collection.status"
-	MetricCollectionFailure       = "hcp2otel.collection.failure"
-	MetricRequestCount            = "hcp2otel.request.count"
-	MetricExportDropped           = "hcp2otel.export.dropped"
-	MetricExportFailed            = "hcp2otel.export.failed"
-	MetricCardinalityExcluded     = "hcp2otel.cardinality.excluded"
+	MetricWorkspaceCount          = semconv.TerraformWorkspaceCountName
+	MetricWorkspaceInfo           = semconv.TerraformWorkspaceInfoName
+	MetricProjectInfo             = semconv.TerraformProjectInfoName
+	MetricResourceCount           = semconv.TerraformResourceCountName
+	MetricResourceAllCount        = semconv.TerraformResourceAllCountName
+	MetricWorkspaceRunFailures    = semconv.TerraformWorkspaceRunFailuresName
+	MetricWorkspacePolicyFails    = semconv.TerraformWorkspacePolicyCheckFailuresName
+	MetricWorkspacePlanAverage    = semconv.TerraformWorkspacePlanDurationAverageName
+	MetricWorkspaceApplyAverage   = semconv.TerraformWorkspaceApplyDurationAverageName
+	MetricWorkspaceKPIRuns        = semconv.TerraformWorkspaceKpiRunsName
+	MetricWorkspaceIdleCount      = semconv.TerraformWorkspaceIdleCountName
+	MetricWorkspaceSettingCount   = semconv.TerraformWorkspaceSettingCountName
+	MetricWorkspaceVersionCount   = semconv.TerraformWorkspaceTerraformVersionCountName
+	MetricWorkspaceWorkflow       = semconv.TerraformWorkspaceWorkflowCountName
+	MetricRunActive               = semconv.TerraformRunActiveName
+	MetricRunCompleted            = semconv.TerraformRunCompletedName
+	MetricRunDuration             = semconv.TerraformRunDurationName
+	MetricRunOldestAge            = semconv.TerraformRunActiveOldestAgeName
+	MetricRunCreated              = semconv.TerraformRunCreatedName
+	MetricAssessmentCount         = semconv.TerraformAssessmentCountName
+	MetricAssessmentResourceCount = semconv.TerraformAssessmentResourceCountName
+	MetricAgentCount              = semconv.TerraformAgentCountName
+	MetricPolicyCount             = semconv.TerraformPolicyCountName
+	MetricTokenCount              = semconv.TerraformTokenCountName
+	MetricCostDelta               = semconv.TerraformCostDeltaName
+	MetricCollectionAge           = semconv.Hcp2otelCollectionAgeName
+	MetricCollectionLastSuccess   = semconv.IoM7kniExporterCollectorLastSuccessTimestampName
+	MetricCollectionDuration      = semconv.IoM7kniExporterCollectorDurationName
+	MetricCollectionErrors        = semconv.IoM7kniExporterCollectorErrorsName
+	MetricCollectionStatus        = semconv.Hcp2otelCollectionStatusName
+	MetricCollectionFailure       = semconv.Hcp2otelCollectionFailureName
+	MetricRequestCount            = semconv.Hcp2otelRequestCountName
+	MetricExportDropped           = semconv.Hcp2otelExportDroppedName
+	MetricExportFailed            = semconv.Hcp2otelExportFailedName
+	MetricCardinalityExcluded     = semconv.Hcp2otelCardinalityExcludedName
 )
 
 // Bounded enumeration values for built-in dimensions. Every enum includes
@@ -275,6 +279,15 @@ var (
 	ExportFailureReasons = []string{"timeout", "unavailable", "rejected", ValueUnknown}
 
 	EntityTypes = []string{"workspace", "project", "agent_pool", "module_version", ValueUnknown}
+
+	// CollectionErrorTypes are the error.type values of the collection metrics: the
+	// failure classes without "none", because a collection that met no error
+	// carries no error.type.
+	CollectionErrorTypes = slices.DeleteFunc(slices.Clone(FailureClasses), func(c string) bool { return c == "none" })
+
+	// CollectionDurationBuckets cover a single quick read (100ms) through a scan of
+	// a large organisation held back by the request budget (30m), in seconds.
+	CollectionDurationBuckets = []float64{0.1, 0.5, 1, 5, 10, 30, 60, 120, 300, 600, 1800}
 
 	// DefaultRunDurationBuckets defines explicit histogram bucket boundaries in
 	// seconds covering fast queues (1s) through long Terraform applies (1h).
@@ -774,9 +787,9 @@ func defaultInstruments() []Instrument {
 	return []Instrument{
 		{
 			Name:          MetricWorkspaceCount,
-			Description:   "Number of visible HCP Terraform workspaces partitioned by execution mode and lock state.",
+			Description:   semconv.TerraformWorkspaceCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformWorkspaceCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []DimensionSpec{
 				{
@@ -801,9 +814,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricWorkspaceInfo,
-			Description:   "One per admitted workspace with its current name. Join by organisation and workspace ID.",
+			Description:   semconv.TerraformWorkspaceInfoDescription,
 			Kind:          KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformWorkspaceInfoUnit,
 			AllowedScopes: []Scope{ScopeWorkspace},
 			Dimensions: []DimensionSpec{{
 				Key:              AttrWorkspaceName,
@@ -819,9 +832,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricProjectInfo,
-			Description:   "One per visible project with its current name. Join by organisation and project ID.",
+			Description:   semconv.TerraformProjectInfoDescription,
 			Kind:          KindGauge,
-			Unit:          "{project}",
+			Unit:          semconv.TerraformProjectInfoUnit,
 			AllowedScopes: []Scope{ScopeProject},
 			Dimensions: []DimensionSpec{{
 				Key:              AttrProjectName,
@@ -837,9 +850,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricResourceCount,
-			Description:   "Billable resources under management (RUM) from Explorer current-rum-count. This count excludes data sources. Rollups sum known values only.",
+			Description:   semconv.TerraformResourceCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformResourceCountUnit,
 			AllowedScopes: orgProjWS,
 			Collector:     "inventory",
 			Default:       DefaultEnabled,
@@ -848,25 +861,25 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricResourceAllCount,
-			Description:   "Total resources in workspace state from the workspaces API resource-count field, including managed resources and data sources. Rollups sum known values only.",
+			Description:   semconv.TerraformResourceAllCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformResourceAllCountUnit,
 			AllowedScopes: orgProjWS,
 			Collector:     "inventory",
 			Default:       DefaultEnabled,
 			Availability:  "Workspace read permission with signals.workspace_detail.metrics enabled. No Explorer access required.",
 			Sensitivity:   SensitivityLow,
 		},
-		workspaceKPI(MetricWorkspaceRunFailures, "Run failures in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.", "{run}"),
-		workspaceKPI(MetricWorkspacePolicyFails, "Policy check failures in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.", "{check}"),
-		workspaceKPI(MetricWorkspacePlanAverage, "Average plan duration in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.", "s"),
-		workspaceKPI(MetricWorkspaceApplyAverage, "Average apply duration in the workspace KPI window reported by the workspaces list; omitted when the upstream value is null.", "s"),
-		workspaceKPI(MetricWorkspaceKPIRuns, "Number of runs the workspace KPI values are based on; omitted when the upstream value is null.", "{run}"),
+		workspaceKPI(MetricWorkspaceRunFailures, semconv.TerraformWorkspaceRunFailuresDescription, semconv.TerraformWorkspaceRunFailuresUnit),
+		workspaceKPI(MetricWorkspacePolicyFails, semconv.TerraformWorkspacePolicyCheckFailuresDescription, semconv.TerraformWorkspacePolicyCheckFailuresUnit),
+		workspaceKPI(MetricWorkspacePlanAverage, semconv.TerraformWorkspacePlanDurationAverageDescription, semconv.TerraformWorkspacePlanDurationAverageUnit),
+		workspaceKPI(MetricWorkspaceApplyAverage, semconv.TerraformWorkspaceApplyDurationAverageDescription, semconv.TerraformWorkspaceApplyDurationAverageUnit),
+		workspaceKPI(MetricWorkspaceKPIRuns, semconv.TerraformWorkspaceKpiRunsDescription, semconv.TerraformWorkspaceKpiRunsUnit),
 		{
 			Name:          MetricWorkspaceIdleCount,
-			Description:   "Number of visible workspaces by time since their latest change, measured at collection time.",
+			Description:   semconv.TerraformWorkspaceIdleCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformWorkspaceIdleCountUnit,
 			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
 			Dimensions: []DimensionSpec{
 				{
@@ -884,9 +897,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricWorkspaceSettingCount,
-			Description:   "Number of visible workspaces by boolean setting and value; workspaces with an unreported setting are not counted for it.",
+			Description:   semconv.TerraformWorkspaceSettingCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformWorkspaceSettingCountUnit,
 			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
 			Dimensions: []DimensionSpec{
 				{
@@ -911,9 +924,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricWorkspaceVersionCount,
-			Description:   "Number of visible workspaces by Terraform MAJOR.MINOR version and whether it is pinned exactly or set by a constraint.",
+			Description:   semconv.TerraformWorkspaceTerraformVersionCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformWorkspaceTerraformVersionCountUnit,
 			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
 			Dimensions: []DimensionSpec{
 				{
@@ -938,9 +951,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricWorkspaceWorkflow,
-			Description:   "Number of visible workspaces by workflow (VCS-driven or API/CLI) and VCS provider.",
+			Description:   semconv.TerraformWorkspaceWorkflowCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformWorkspaceWorkflowCountUnit,
 			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
 			Dimensions: []DimensionSpec{
 				{
@@ -965,9 +978,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricRunActive,
-			Description:   "Number of currently active HCP Terraform runs by phase.",
+			Description:   semconv.TerraformRunActiveDescription,
 			Kind:          KindGauge,
-			Unit:          "{run}",
+			Unit:          semconv.TerraformRunActiveUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []DimensionSpec{
 				{
@@ -985,9 +998,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricRunCompleted,
-			Description:   "Cumulative count of HCP Terraform runs reaching a terminal outcome.",
+			Description:   semconv.TerraformRunCompletedDescription,
 			Kind:          KindCounter,
-			Unit:          "{run}",
+			Unit:          semconv.TerraformRunCompletedUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []DimensionSpec{
 				{
@@ -1012,9 +1025,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricRunDuration,
-			Description:   "Distribution of HCP Terraform run phase durations computed from ordered source timestamps.",
+			Description:   semconv.TerraformRunDurationDescription,
 			Kind:          KindHistogram,
-			Unit:          "s",
+			Unit:          semconv.TerraformRunDurationUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []DimensionSpec{
 				{
@@ -1040,9 +1053,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricRunOldestAge,
-			Description:   "Age of the oldest currently active HCP Terraform run in each phase, measured from entering its current status (creation time when the status timestamp is absent). Absent for phases with no active run.",
+			Description:   semconv.TerraformRunActiveOldestAgeDescription,
 			Kind:          KindGauge,
-			Unit:          "s",
+			Unit:          semconv.TerraformRunActiveOldestAgeUnit,
 			AllowedScopes: []Scope{ScopeOrganization, ScopeProject},
 			Dimensions: []DimensionSpec{
 				{
@@ -1060,9 +1073,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricRunCreated,
-			Description:   "Cumulative count of HCP Terraform runs first observed by the collector, by creation source and operation.",
+			Description:   semconv.TerraformRunCreatedDescription,
 			Kind:          KindCounter,
-			Unit:          "{run}",
+			Unit:          semconv.TerraformRunCreatedUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []DimensionSpec{
 				{
@@ -1087,9 +1100,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricAssessmentCount,
-			Description:   "Number of visible HCP Terraform workspaces by health assessment result.",
+			Description:   semconv.TerraformAssessmentCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformAssessmentCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []DimensionSpec{
 				{
@@ -1107,9 +1120,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricAssessmentResourceCount,
-			Description:   "Resources grouped by drift state from the latest assessment. Missing counts are omitted. Rollups sum known counts across all visible workspaces.",
+			Description:   semconv.TerraformAssessmentResourceCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformAssessmentResourceCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []DimensionSpec{{
 				Key:           AttrDriftState,
@@ -1125,9 +1138,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricAgentCount,
-			Description:   "Number of HCP Terraform agents by pool identifier and reported status.",
+			Description:   semconv.TerraformAgentCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{agent}",
+			Unit:          semconv.TerraformAgentCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []DimensionSpec{
 				{
@@ -1152,9 +1165,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricPolicyCount,
-			Description:   "Number of HCP Terraform policy checks by enforcement level and outcome.",
+			Description:   semconv.TerraformPolicyCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{check}",
+			Unit:          semconv.TerraformPolicyCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []DimensionSpec{
 				{
@@ -1179,9 +1192,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricTokenCount,
-			Description:   "Number of visible team tokens grouped by UTC expiry band without token identifiers.",
+			Description:   semconv.TerraformTokenCountDescription,
 			Kind:          KindGauge,
-			Unit:          "{token}",
+			Unit:          semconv.TerraformTokenCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []DimensionSpec{
 				{
@@ -1199,9 +1212,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricCostDelta,
-			Description:   "Aggregate monthly cost estimate delta when cost estimation is enabled and currency is known.",
+			Description:   semconv.TerraformCostDeltaDescription,
 			Kind:          KindGauge,
-			Unit:          "{currency}",
+			Unit:          semconv.TerraformCostDeltaUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []DimensionSpec{
 				{
@@ -1219,9 +1232,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricCollectionAge,
-			Description:   "Elapsed seconds since the last complete successful collection for a collector.",
+			Description:   semconv.Hcp2otelCollectionAgeDescription,
 			Kind:          KindGauge,
-			Unit:          "s",
+			Unit:          semconv.Hcp2otelCollectionAgeUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []DimensionSpec{
 				{
@@ -1239,9 +1252,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricCollectionLastSuccess,
-			Description:   "Unix timestamp in seconds of the last complete successful collection for a collector.",
+			Description:   semconv.IoM7kniExporterCollectorLastSuccessTimestampDescription,
 			Kind:          KindGauge,
-			Unit:          "s",
+			Unit:          semconv.IoM7kniExporterCollectorLastSuccessTimestampUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []DimensionSpec{
 				{
@@ -1254,14 +1267,69 @@ func defaultInstruments() []Instrument {
 			},
 			Collector:    "exporter",
 			Default:      DefaultAlways,
-			Availability: "Always emitted by hcp2otel.",
+			Availability: "Emitted once the collector has succeeded. A missing series means it never has.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricCollectionDuration,
+			Description:   semconv.IoM7kniExporterCollectorDurationDescription,
+			Kind:          KindHistogram,
+			Unit:          semconv.IoM7kniExporterCollectorDurationUnit,
+			AllowedScopes: globalOrOrg,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrCollector,
+					Description:   "Collector stream name.",
+					Kind:          DimensionEnum,
+					AllowedValues: CollectorNames,
+					Required:      true,
+				},
+				{
+					Key:           AttrErrorType,
+					Description:   "Failure class of a failed collection. Absent when the collection succeeded.",
+					Kind:          DimensionEnum,
+					AllowedValues: CollectionErrorTypes,
+					Required:      false,
+				},
+			},
+			Buckets:      CollectionDurationBuckets,
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel. The scope is global until the organisation ID is known.",
+			Sensitivity:  SensitivityLow,
+		},
+		{
+			Name:          MetricCollectionErrors,
+			Description:   semconv.IoM7kniExporterCollectorErrorsDescription,
+			Kind:          KindCounter,
+			Unit:          semconv.IoM7kniExporterCollectorErrorsUnit,
+			AllowedScopes: globalOrOrg,
+			Dimensions: []DimensionSpec{
+				{
+					Key:           AttrCollector,
+					Description:   "Collector stream name.",
+					Kind:          DimensionEnum,
+					AllowedValues: CollectorNames,
+					Required:      true,
+				},
+				{
+					Key:           AttrErrorType,
+					Description:   "Class of the error.",
+					Kind:          DimensionEnum,
+					AllowedValues: CollectionErrorTypes,
+					Required:      true,
+				},
+			},
+			Collector:    "exporter",
+			Default:      DefaultAlways,
+			Availability: "Always emitted by hcp2otel. The scope is global until the organisation ID is known.",
 			Sensitivity:  SensitivityLow,
 		},
 		{
 			Name:          MetricCollectionStatus,
-			Description:   "Collector coverage state indicator (1 for the active state, 0 otherwise).",
+			Description:   semconv.Hcp2otelCollectionStatusDescription,
 			Kind:          KindGauge,
-			Unit:          "{collector}",
+			Unit:          semconv.Hcp2otelCollectionStatusUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []DimensionSpec{
 				{
@@ -1286,9 +1354,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricCollectionFailure,
-			Description:   "Scheduler failure class of the last collector run (1 for the active class, 0 otherwise); unavailable marks a stable capability answer such as a feature the plan does not offer.",
+			Description:   semconv.Hcp2otelCollectionFailureDescription,
 			Kind:          KindGauge,
-			Unit:          "{collector}",
+			Unit:          semconv.Hcp2otelCollectionFailureUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []DimensionSpec{
 				{
@@ -1313,9 +1381,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricRequestCount,
-			Description:   "Cumulative count of upstream HTTP requests by bounded route template and status class.",
+			Description:   semconv.Hcp2otelRequestCountDescription,
 			Kind:          KindCounter,
-			Unit:          "{request}",
+			Unit:          semconv.Hcp2otelRequestCountUnit,
 			AllowedScopes: globalOrOrg,
 			Dimensions: []DimensionSpec{
 				{
@@ -1340,9 +1408,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricExportDropped,
-			Description:   "Cumulative count of telemetry records dropped or parked during export.",
+			Description:   semconv.Hcp2otelExportDroppedDescription,
 			Kind:          KindCounter,
-			Unit:          "{record}",
+			Unit:          semconv.Hcp2otelExportDroppedUnit,
 			AllowedScopes: globalOrOrg,
 			Dimensions: []DimensionSpec{
 				{
@@ -1367,9 +1435,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricExportFailed,
-			Description:   "Cumulative count of log batches that the OTLP receiver did not accept and that stay queued for another attempt. Not counted as dropped.",
+			Description:   semconv.Hcp2otelExportFailedDescription,
 			Kind:          KindCounter,
-			Unit:          "{batch}",
+			Unit:          semconv.Hcp2otelExportFailedUnit,
 			AllowedScopes: globalOrOrg,
 			Dimensions: []DimensionSpec{
 				{
@@ -1394,9 +1462,9 @@ func defaultInstruments() []Instrument {
 		},
 		{
 			Name:          MetricCardinalityExcluded,
-			Description:   "Number of visible entities omitted from entity-scoped series due to the configured cardinality limit while preserved in higher rollups.",
+			Description:   semconv.Hcp2otelCardinalityExcludedDescription,
 			Kind:          KindGauge,
-			Unit:          "{entity}",
+			Unit:          semconv.Hcp2otelCardinalityExcludedUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []DimensionSpec{
 				{

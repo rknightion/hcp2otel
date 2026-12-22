@@ -9,6 +9,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
@@ -50,24 +51,24 @@ const (
 
 // Extra instrument names exported by ExtraInstruments and ExtendCatalogue.
 const (
-	MetricPolicySetCount         = "hcp.terraform.policy_set.count"
-	MetricPolicySetPostureCount  = "hcp.terraform.policy_set.posture.count"
-	MetricPolicyEvaluationCount  = "hcp.terraform.policy_evaluation.count"
-	MetricPolicySetOutcomeCount  = "hcp.terraform.policy_set_outcome.count"
-	MetricPolicyOverrideCount    = "hcp.terraform.policy_override.count"
-	MetricTaskStageCount         = "hcp.terraform.task_stage.count"
-	MetricTaskResultCount        = "hcp.terraform.task_result.count"
-	MetricTaskResultOutcomeCount = "hcp.terraform.task_result.outcome.count"
+	MetricPolicySetCount         = semconv.TerraformPolicySetCountName
+	MetricPolicySetPostureCount  = semconv.TerraformPolicySetPostureCountName
+	MetricPolicyEvaluationCount  = semconv.TerraformPolicyEvaluationCountName
+	MetricPolicySetOutcomeCount  = semconv.TerraformPolicySetOutcomeCountName
+	MetricPolicyOverrideCount    = semconv.TerraformPolicyOverrideCountName
+	MetricTaskStageCount         = semconv.TerraformTaskStageCountName
+	MetricTaskResultCount        = semconv.TerraformTaskResultCountName
+	MetricTaskResultOutcomeCount = semconv.TerraformTaskResultOutcomeCountName
 )
 
 // Dimension attribute keys introduced by the policy collector's extra instruments.
 const (
-	AttrKind        = "kind"
-	AttrPolicyScope = "policy_scope"
-	AttrPolicyKind  = "policy_kind"
-	AttrStage       = "stage"
-	AttrOverridable = "overridable"
-	AttrGlobal      = "global"
+	AttrKind        = string(semconv.KindKey)
+	AttrPolicyScope = string(semconv.PolicyScopeKey)
+	AttrPolicyKind  = string(semconv.PolicyKindKey)
+	AttrStage       = string(semconv.StageKey)
+	AttrOverridable = string(semconv.OverridableKey)
+	AttrGlobal      = string(semconv.GlobalKey)
 )
 
 // Bounded enumeration values for extra instrument dimensions.

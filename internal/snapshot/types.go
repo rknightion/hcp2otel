@@ -217,7 +217,7 @@ type CumulativeState struct {
 //
 // Gauges contains all active (non-expired) partition gauges merged with
 // synthesized collector freshness and coverage gauges
-// (hcp2otel.collection.age, hcp2otel.collection.last_success and
+// (hcp2otel.collection.age, io.m7kni.exporter.collector.last_success.timestamp and
 // hcp2otel.collection.status), deterministically sorted and deduplicated.
 type ReadView struct {
 	GeneratedAt time.Time

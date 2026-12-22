@@ -924,18 +924,18 @@
     ],
     "series_per_point": 1,
     "label_map": {
-      "collector": "collector",
       "hcp.organization.id": "hcp_organization_id",
+      "io.m7kni.exporter.collector.name": "io_m7kni_exporter_collector_name",
       "scope": "scope"
     },
     "sample_labels": [
       {
-        "Key": "collector",
-        "Value": "inventory"
-      },
-      {
         "Key": "hcp_organization_id",
         "Value": "org-synth001"
+      },
+      {
+        "Key": "io_m7kni_exporter_collector_name",
+        "Value": "inventory"
       },
       {
         "Key": "scope",
@@ -944,26 +944,108 @@
     ]
   },
   {
-    "otlp_name": "hcp2otel.collection.last_success",
-    "family_name": "hcp2otel_collection_last_success_seconds",
+    "otlp_name": "io.m7kni.exporter.collector.last_success.timestamp",
+    "family_name": "io_m7kni_exporter_collector_last_success_timestamp_seconds",
     "type": "gauge",
     "series_names": [
-      "hcp2otel_collection_last_success_seconds"
+      "io_m7kni_exporter_collector_last_success_timestamp_seconds"
     ],
     "series_per_point": 1,
     "label_map": {
-      "collector": "collector",
       "hcp.organization.id": "hcp_organization_id",
+      "io.m7kni.exporter.collector.name": "io_m7kni_exporter_collector_name",
       "scope": "scope"
     },
     "sample_labels": [
       {
-        "Key": "collector",
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "io_m7kni_exporter_collector_name",
         "Value": "inventory"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ]
+  },
+  {
+    "otlp_name": "io.m7kni.exporter.collector.duration",
+    "family_name": "io_m7kni_exporter_collector_duration_seconds",
+    "type": "histogram",
+    "series_names": [
+      "io_m7kni_exporter_collector_duration_seconds_bucket",
+      "io_m7kni_exporter_collector_duration_seconds_sum",
+      "io_m7kni_exporter_collector_duration_seconds_count"
+    ],
+    "series_per_point": 14,
+    "label_map": {
+      "error.type": "error_type",
+      "hcp.organization.id": "hcp_organization_id",
+      "io.m7kni.exporter.collector.name": "io_m7kni_exporter_collector_name",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "error_type",
+        "Value": "transient"
       },
       {
         "Key": "hcp_organization_id",
         "Value": "org-synth001"
+      },
+      {
+        "Key": "io_m7kni_exporter_collector_name",
+        "Value": "inventory"
+      },
+      {
+        "Key": "scope",
+        "Value": "organization"
+      }
+    ],
+    "cumulative_counts": [
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      3
+    ]
+  },
+  {
+    "otlp_name": "io.m7kni.exporter.collector.errors",
+    "family_name": "io_m7kni_exporter_collector_errors_total",
+    "type": "counter",
+    "series_names": [
+      "io_m7kni_exporter_collector_errors_total"
+    ],
+    "series_per_point": 1,
+    "label_map": {
+      "error.type": "error_type",
+      "hcp.organization.id": "hcp_organization_id",
+      "io.m7kni.exporter.collector.name": "io_m7kni_exporter_collector_name",
+      "scope": "scope"
+    },
+    "sample_labels": [
+      {
+        "Key": "error_type",
+        "Value": "transient"
+      },
+      {
+        "Key": "hcp_organization_id",
+        "Value": "org-synth001"
+      },
+      {
+        "Key": "io_m7kni_exporter_collector_name",
+        "Value": "inventory"
       },
       {
         "Key": "scope",
@@ -980,16 +1062,12 @@
     ],
     "series_per_point": 1,
     "label_map": {
-      "collector": "collector",
       "coverage": "coverage",
       "hcp.organization.id": "hcp_organization_id",
+      "io.m7kni.exporter.collector.name": "io_m7kni_exporter_collector_name",
       "scope": "scope"
     },
     "sample_labels": [
-      {
-        "Key": "collector",
-        "Value": "inventory"
-      },
       {
         "Key": "coverage",
         "Value": "healthy"
@@ -997,6 +1075,10 @@
       {
         "Key": "hcp_organization_id",
         "Value": "org-synth001"
+      },
+      {
+        "Key": "io_m7kni_exporter_collector_name",
+        "Value": "inventory"
       },
       {
         "Key": "scope",
@@ -1013,16 +1095,12 @@
     ],
     "series_per_point": 1,
     "label_map": {
-      "collector": "collector",
       "failure_class": "failure_class",
       "hcp.organization.id": "hcp_organization_id",
+      "io.m7kni.exporter.collector.name": "io_m7kni_exporter_collector_name",
       "scope": "scope"
     },
     "sample_labels": [
-      {
-        "Key": "collector",
-        "Value": "inventory"
-      },
       {
         "Key": "failure_class",
         "Value": "none"
@@ -1030,6 +1108,10 @@
       {
         "Key": "hcp_organization_id",
         "Value": "org-synth001"
+      },
+      {
+        "Key": "io_m7kni_exporter_collector_name",
+        "Value": "inventory"
       },
       {
         "Key": "scope",
