@@ -22,6 +22,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -506,16 +507,11 @@ func (c *Collector) CollectPolicySetsAt(
 // PolicySetsJob returns an opt-in organization-scoped scheduler.Job (defaulting
 // to scheduler.ClassStandard) that polls /organizations/{org}/policy-sets.
 func (c *Collector) PolicySetsJob(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
-	jo := jobOptions{
-		interval:                  c.interval,
-		capabilityRecheckInterval: c.capabilityRecheckInterval,
-		class:                     scheduler.ClassStandard,
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&jo)
-		}
-	}
+	jo := schedule.JobOptions{
+		Class:                     scheduler.ClassStandard,
+		Interval:                  c.interval,
+		CapabilityRecheckInterval: c.capabilityRecheckInterval,
+	}.With(opts...)
 
 	orgID := org.ID
 	if orgID == "" {
@@ -523,51 +519,22 @@ func (c *Collector) PolicySetsJob(org config.OrganizationConfig, client *transpo
 			orgID = inv.OrganizationID
 		}
 	}
-	orgID = scheduler.OrganizationPartitionID(orgID, org)
-	origin := org.EffectiveAPIURL()
-	if client != nil {
-		origin = client.Origin()
-	}
-
-	return scheduler.Job{
-		Partition: snapshot.PartitionKey{
-			Product:        productName,
-			Host:           extractHost(origin, org.EffectiveAPIURL()),
-			OrganizationID: orgID,
-			Collector:      collectorName,
-			Scope:          telemetry.ScopeOrganization,
-		},
-		Organization:              org.EffectiveName(),
-		Principal:                 org.EffectivePrincipal(),
-		Class:                     jo.class,
-		Interval:                  jo.interval,
-		Timeout:                   jo.timeout,
-		MaxJitter:                 jo.maxJitter,
-		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
-		Run: func(ctx context.Context, rc scheduler.RunContext) error {
-			now := c.clock().UTC()
-			if rc.Clock != nil {
-				now = rc.Clock.Now().UTC()
-			}
-			_, err := c.CollectPolicySetsAt(ctx, org, client, now, jo.interval)
-			return err
-		},
-	}
+	job := schedule.OrganizationJob(collectorName, org, client, orgID, jo)
+	job.Run = schedule.RunAt(c.clock, func(ctx context.Context, now time.Time) error {
+		_, err := c.CollectPolicySetsAt(ctx, org, client, now, jo.Interval)
+		return err
+	})
+	return job
 }
 
 // Job returns a ClassDetail (or ClassStandard when configured) scheduler.Job
 // ready to register on scheduler.Scheduler.
 func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
-	jo := jobOptions{
-		interval:                  c.interval,
-		capabilityRecheckInterval: c.capabilityRecheckInterval,
-		class:                     c.jobClass,
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&jo)
-		}
-	}
+	jo := schedule.JobOptions{
+		Class:                     c.jobClass,
+		Interval:                  c.interval,
+		CapabilityRecheckInterval: c.capabilityRecheckInterval,
+	}.With(opts...)
 
 	orgID := org.ID
 	if orgID == "" {
@@ -575,36 +542,12 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 			orgID = inv.OrganizationID
 		}
 	}
-	orgID = scheduler.OrganizationPartitionID(orgID, org)
-	origin := org.EffectiveAPIURL()
-	if client != nil {
-		origin = client.Origin()
-	}
-
-	return scheduler.Job{
-		Partition: snapshot.PartitionKey{
-			Product:        productName,
-			Host:           extractHost(origin, org.EffectiveAPIURL()),
-			OrganizationID: orgID,
-			Collector:      collectorName,
-			Scope:          telemetry.ScopeOrganization,
-		},
-		Organization:              org.EffectiveName(),
-		Principal:                 org.EffectivePrincipal(),
-		Class:                     jo.class,
-		Interval:                  jo.interval,
-		Timeout:                   jo.timeout,
-		MaxJitter:                 jo.maxJitter,
-		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
-		Run: func(ctx context.Context, rc scheduler.RunContext) error {
-			now := c.clock().UTC()
-			if rc.Clock != nil {
-				now = rc.Clock.Now().UTC()
-			}
-			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
-			return err
-		},
-	}
+	job := schedule.OrganizationJob(collectorName, org, client, orgID, jo)
+	job.Run = schedule.RunAt(c.clock, func(ctx context.Context, now time.Time) error {
+		_, err := c.CollectAt(ctx, org, client, now, jo.Interval)
+		return err
+	})
+	return job
 }
 
 // StreamKey returns the canonical checkpoint.StreamKey used by the policy
@@ -3368,7 +3311,7 @@ func (c *Collector) resolveOrgContext(
 	client *transport.Client,
 	st *orgRuntimeState,
 ) (resolvedOrgContext, error) {
-	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
 	inv, hasInv := c.lookupInventory(org)
 
 	orgID := org.ID
@@ -3517,15 +3460,3 @@ func terminalTFEvalKey(id string) string      { return "terminal:tfeval:" + id }
 func terminalPolicyEvalKey(id string) string  { return "terminal:peval:" + id }
 func terminalTaskStageKey(id string) string   { return "terminal:tstage:" + id }
 func terminalTaskResultKey(id string) string  { return "terminal:tresult:" + id }
-
-func extractHost(origin, fallbackURL string) string {
-	for _, raw := range []string{origin, fallbackURL} {
-		if raw == "" {
-			continue
-		}
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			return u.Host
-		}
-	}
-	return telemetry.ValueUnknown
-}

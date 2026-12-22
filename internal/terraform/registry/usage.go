@@ -16,6 +16,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -28,13 +29,9 @@ func (c *Collector) ModuleJob(org config.OrganizationConfig, client *transport.C
 	job := c.Job(org, client, opts...)
 	job.Partition.Collector = ModuleCollectorName
 	interval := job.Interval
-	job.Run = func(ctx context.Context, rc scheduler.RunContext) error {
-		now := c.clock().UTC()
-		if rc.Clock != nil {
-			now = rc.Clock.Now().UTC()
-		}
+	job.Run = schedule.RunAt(c.clock, func(ctx context.Context, now time.Time) error {
 		return c.collectModules(ctx, org, client, now, interval)
-	}
+	})
 	return job
 }
 
@@ -60,7 +57,7 @@ func (c *Collector) collectModules(ctx context.Context, org config.OrganizationC
 	if err != nil {
 		return err
 	}
-	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
 	update := snapshot.PartitionUpdate{
 		Key: snapshot.PartitionKey{
 			Product: productName, Host: host, OrganizationID: orgID,
