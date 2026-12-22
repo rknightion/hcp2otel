@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/rknightion/hcp2otel/compare/v0.2.0...v0.2.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **deps:** update google.golang.org/genproto/googleapis/rpc digest to 6871568 ([#196](https://github.com/rknightion/hcp2otel/issues/196)) ([0a9d309](https://github.com/rknightion/hcp2otel/commit/0a9d30926d11fadf5fb511056fc1207f98b638b3))
+* **otlp:** do not follow redirects on OTLP/HTTP exports ([#209](https://github.com/rknightion/hcp2otel/issues/209)) ([48be646](https://github.com/rknightion/hcp2otel/commit/48be6465bfcecafa02983fa971ba8748b95969ce))
+
 ## [0.2.0](https://github.com/rknightion/hcp2otel/releases/tag/v0.2.0) (2026-12-17)
 
 
