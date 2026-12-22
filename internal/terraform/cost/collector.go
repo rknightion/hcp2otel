@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
-	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -323,7 +323,7 @@ func (c *Collector) OnRunsChanged(_ context.Context, org config.OrganizationConf
 		host = inv.Host
 	}
 	if host == "" {
-		host = extractHost("", org.EffectiveAPIURL())
+		host = schedule.Host("", org.EffectiveAPIURL())
 	}
 	streamKey := StreamKey(host, orgID)
 	_ = c.ensureRestoredLocked(st, streamKey)
@@ -672,15 +672,11 @@ func (c *Collector) CollectAt(
 
 // Job returns a ClassDetail scheduler.Job ready to register on scheduler.Scheduler.
 func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
-	jo := jobOptions{
-		interval:                  c.interval,
-		capabilityRecheckInterval: c.capabilityRecheckInterval,
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&jo)
-		}
-	}
+	jo := schedule.JobOptions{
+		Class:                     scheduler.ClassDetail,
+		Interval:                  c.interval,
+		CapabilityRecheckInterval: c.capabilityRecheckInterval,
+	}.With(opts...)
 
 	orgID := org.ID
 	if orgID == "" {
@@ -688,36 +684,12 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 			orgID = inv.OrganizationID
 		}
 	}
-	orgID = scheduler.OrganizationPartitionID(orgID, org)
-	origin := org.EffectiveAPIURL()
-	if client != nil {
-		origin = client.Origin()
-	}
-
-	return scheduler.Job{
-		Partition: snapshot.PartitionKey{
-			Product:        productName,
-			Host:           extractHost(origin, org.EffectiveAPIURL()),
-			OrganizationID: orgID,
-			Collector:      collectorName,
-			Scope:          telemetry.ScopeOrganization,
-		},
-		Organization:              org.EffectiveName(),
-		Principal:                 org.EffectivePrincipal(),
-		Class:                     scheduler.ClassDetail,
-		Interval:                  jo.interval,
-		Timeout:                   jo.timeout,
-		MaxJitter:                 jo.maxJitter,
-		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
-		Run: func(ctx context.Context, rc scheduler.RunContext) error {
-			now := c.clock().UTC()
-			if rc.Clock != nil {
-				now = rc.Clock.Now().UTC()
-			}
-			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
-			return err
-		},
-	}
+	job := schedule.OrganizationJob(collectorName, org, client, orgID, jo)
+	job.Run = schedule.RunAt(c.clock, func(ctx context.Context, now time.Time) error {
+		_, err := c.CollectAt(ctx, org, client, now, jo.Interval)
+		return err
+	})
+	return job
 }
 
 func (c *Collector) popPendingBatch(st *orgRuntimeState) []pendingFetch {
@@ -970,7 +942,7 @@ func (c *Collector) resolveOrgContext(
 	st *orgRuntimeState,
 	collectedAt time.Time,
 ) (resolvedOrgContext, error) {
-	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
 	inv, hasInv := c.lookupInventory(org)
 
 	st.stateMu.Lock()
@@ -1508,18 +1480,6 @@ func validateCollectInputs(org config.OrganizationConfig, client *transport.Clie
 		return fmt.Errorf("cost: organization name must not be empty")
 	}
 	return nil
-}
-
-func extractHost(origin, fallbackURL string) string {
-	for _, raw := range []string{origin, fallbackURL} {
-		if raw == "" {
-			continue
-		}
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			return u.Host
-		}
-	}
-	return "unknown"
 }
 
 func (c *Collector) shouldReconcileInventory(rc resolvedOrgContext, collectedAt time.Time) bool {

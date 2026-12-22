@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -53,50 +53,17 @@ type Config struct {
 	Clock func() time.Time
 }
 
-// JobOption customizes the scheduler.Job returned by Collector.Job.
-type JobOption func(*jobOptions)
+// JobOption and the WithJob functions customize the scheduler.Job returned by
+// Collector.Job. They are shared by the Terraform collectors.
+type JobOption = schedule.JobOption
 
-type jobOptions struct {
-	interval                  time.Duration
-	timeout                   time.Duration
-	maxJitter                 time.Duration
-	capabilityRecheckInterval time.Duration
-}
-
-// WithJobInterval overrides the polling interval for the subscription job.
-func WithJobInterval(d time.Duration) JobOption {
-	return func(o *jobOptions) {
-		if d > 0 {
-			o.interval = d
-		}
-	}
-}
-
-// WithJobTimeout configures a per-run timeout on the scheduled job.
-func WithJobTimeout(d time.Duration) JobOption {
-	return func(o *jobOptions) {
-		if d > 0 {
-			o.timeout = d
-		}
-	}
-}
-
-// WithJobMaxJitter overrides initial startup jitter on the scheduled job
-// (pass scheduler.NoJitter to start immediately).
-func WithJobMaxJitter(d time.Duration) JobOption {
-	return func(o *jobOptions) {
-		o.maxJitter = d
-	}
-}
-
-// WithJobCapabilityRecheckInterval overrides the denied-read suspension interval.
-func WithJobCapabilityRecheckInterval(d time.Duration) JobOption {
-	return func(o *jobOptions) {
-		if d > 0 {
-			o.capabilityRecheckInterval = d
-		}
-	}
-}
+// Job option constructors, documented in the schedule package.
+var (
+	WithJobInterval                  = schedule.WithJobInterval
+	WithJobTimeout                   = schedule.WithJobTimeout
+	WithJobMaxJitter                 = schedule.WithJobMaxJitter
+	WithJobCapabilityRecheckInterval = schedule.WithJobCapabilityRecheckInterval
+)
 
 // OrgSubscriptionSummary is the immutable, privacy-safe summary returned by
 // Collect and CollectAt. It contains only allowlisted non-billing ceilings,
@@ -237,7 +204,7 @@ func (c *Collector) CollectAt(
 		interval = c.interval
 	}
 
-	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
 	effectiveName := org.EffectiveName()
 
 	orgMeta, err := c.fetchOrganizationMeta(ctx, org, client)
@@ -343,46 +310,18 @@ func (c *Collector) CollectAt(
 
 // Job returns a ClassStandard scheduler.Job ready to register on scheduler.Scheduler.
 func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
-	jo := jobOptions{
-		interval:                  c.interval,
-		capabilityRecheckInterval: c.capabilityRecheckInterval,
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&jo)
-		}
-	}
-
-	orgID := scheduler.OrganizationPartitionID(org.ID, org)
-	origin := org.EffectiveAPIURL()
-	if client != nil {
-		origin = client.Origin()
-	}
-
-	return scheduler.Job{
-		Partition: snapshot.PartitionKey{
-			Product:        productName,
-			Host:           extractHost(origin, org.EffectiveAPIURL()),
-			OrganizationID: orgID,
-			Collector:      CollectorName,
-			Scope:          telemetry.ScopeOrganization,
-		},
-		Organization:              org.EffectiveName(),
-		Principal:                 org.EffectivePrincipal(),
+	jo := schedule.JobOptions{
 		Class:                     scheduler.ClassStandard,
-		Interval:                  jo.interval,
-		Timeout:                   jo.timeout,
-		MaxJitter:                 jo.maxJitter,
-		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
-		Run: func(ctx context.Context, rc scheduler.RunContext) error {
-			now := c.clock().UTC()
-			if rc.Clock != nil {
-				now = rc.Clock.Now().UTC()
-			}
-			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
-			return err
-		},
-	}
+		Interval:                  c.interval,
+		CapabilityRecheckInterval: c.capabilityRecheckInterval,
+	}.With(opts...)
+
+	job := schedule.OrganizationJob(CollectorName, org, client, org.ID, jo)
+	job.Run = schedule.RunAt(c.clock, func(ctx context.Context, now time.Time) error {
+		_, err := c.CollectAt(ctx, org, client, now, jo.Interval)
+		return err
+	})
+	return job
 }
 
 type organizationMeta struct {
@@ -983,16 +922,4 @@ func safeErrorMessage(err error) string {
 		return ""
 	}
 	return sanitizeUpstreamError(err).Error()
-}
-
-func extractHost(origin, fallbackURL string) string {
-	for _, raw := range []string{origin, fallbackURL} {
-		if raw == "" {
-			continue
-		}
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			return u.Host
-		}
-	}
-	return "unknown"
 }

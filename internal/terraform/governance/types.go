@@ -6,6 +6,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 )
 
 const (
@@ -150,50 +151,17 @@ type Config struct {
 	Clock func() time.Time
 }
 
-// JobOption customizes the scheduler.Job returned by Collector.Job.
-type JobOption func(*jobOptions)
+// JobOption and the WithJob functions customize the scheduler.Job returned by
+// Collector.Job. They are shared by the Terraform collectors.
+type JobOption = schedule.JobOption
 
-type jobOptions struct {
-	interval                  time.Duration
-	timeout                   time.Duration
-	maxJitter                 time.Duration
-	capabilityRecheckInterval time.Duration
-}
-
-// WithJobInterval overrides the polling interval for the governance job.
-func WithJobInterval(d time.Duration) JobOption {
-	return func(o *jobOptions) {
-		if d > 0 {
-			o.interval = d
-		}
-	}
-}
-
-// WithJobTimeout configures a per-run timeout on the scheduled job.
-func WithJobTimeout(d time.Duration) JobOption {
-	return func(o *jobOptions) {
-		if d > 0 {
-			o.timeout = d
-		}
-	}
-}
-
-// WithJobMaxJitter overrides initial startup jitter on the scheduled job
-// (pass scheduler.NoJitter to start immediately).
-func WithJobMaxJitter(d time.Duration) JobOption {
-	return func(o *jobOptions) {
-		o.maxJitter = d
-	}
-}
-
-// WithJobCapabilityRecheckInterval overrides the denied-read suspension interval.
-func WithJobCapabilityRecheckInterval(d time.Duration) JobOption {
-	return func(o *jobOptions) {
-		if d > 0 {
-			o.capabilityRecheckInterval = d
-		}
-	}
-}
+// Job option constructors, documented in the schedule package.
+var (
+	WithJobInterval                  = schedule.WithJobInterval
+	WithJobTimeout                   = schedule.WithJobTimeout
+	WithJobMaxJitter                 = schedule.WithJobMaxJitter
+	WithJobCapabilityRecheckInterval = schedule.WithJobCapabilityRecheckInterval
+)
 
 // varsetCounts tracks deduplicated varset attachments per workspace.
 type varsetCounts struct {

@@ -20,6 +20,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -276,7 +277,7 @@ func (c *Collector) CollectAt(
 		interval = c.interval
 	}
 
-	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
 	effectiveName := org.EffectiveName()
 
 	orgID, orgRead, err := c.resolveOrganizationID(ctx, org, client)
@@ -869,15 +870,11 @@ func (c *Collector) CollectAt(
 // Job returns a ClassStandard scheduler.Job ready to register on scheduler.Scheduler
 // when org.Collectors.Tokens is enabled (opt-in, default 1h interval).
 func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
-	jo := jobOptions{
-		interval:                  c.interval,
-		capabilityRecheckInterval: c.capabilityRecheckInterval,
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&jo)
-		}
-	}
+	jo := schedule.JobOptions{
+		Class:                     scheduler.ClassStandard,
+		Interval:                  c.interval,
+		CapabilityRecheckInterval: c.capabilityRecheckInterval,
+	}.With(opts...)
 
 	orgID := org.ID
 	if orgID == "" && c.inventory != nil {
@@ -887,37 +884,12 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 			orgID = snap.OrganizationID
 		}
 	}
-	orgID = scheduler.OrganizationPartitionID(orgID, org)
-
-	origin := org.EffectiveAPIURL()
-	if client != nil {
-		origin = client.Origin()
-	}
-
-	return scheduler.Job{
-		Partition: snapshot.PartitionKey{
-			Product:        productName,
-			Host:           extractHost(origin, org.EffectiveAPIURL()),
-			OrganizationID: orgID,
-			Collector:      collectorName,
-			Scope:          telemetry.ScopeOrganization,
-		},
-		Organization:              org.EffectiveName(),
-		Principal:                 org.EffectivePrincipal(),
-		Class:                     scheduler.ClassStandard,
-		Interval:                  jo.interval,
-		Timeout:                   jo.timeout,
-		MaxJitter:                 jo.maxJitter,
-		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
-		Run: func(ctx context.Context, rc scheduler.RunContext) error {
-			now := c.clock().UTC()
-			if rc.Clock != nil {
-				now = rc.Clock.Now().UTC()
-			}
-			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
-			return err
-		},
-	}
+	job := schedule.OrganizationJob(collectorName, org, client, orgID, jo)
+	job.Run = schedule.RunAt(c.clock, func(ctx context.Context, now time.Time) error {
+		_, err := c.CollectAt(ctx, org, client, now, jo.Interval)
+		return err
+	})
+	return job
 }
 
 type organizationIDAttributes struct {
@@ -2034,16 +2006,4 @@ func safeErrorMessage(err error) string {
 		return ""
 	}
 	return sanitizeUpstreamError(err).Error()
-}
-
-func extractHost(origin, fallbackURL string) string {
-	for _, raw := range []string{origin, fallbackURL} {
-		if raw == "" {
-			continue
-		}
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			return u.Host
-		}
-	}
-	return "unknown"
 }

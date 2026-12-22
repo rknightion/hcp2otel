@@ -19,6 +19,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -648,15 +649,11 @@ func (c *Collector) ReconcileWorkspace(
 
 // Job returns a ClassEvent scheduler.Job ready to register on scheduler.Scheduler.
 func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
-	jo := jobOptions{
-		interval:                  c.interval,
-		capabilityRecheckInterval: c.capabilityRecheckInterval,
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&jo)
-		}
-	}
+	jo := schedule.JobOptions{
+		Class:                     scheduler.ClassEvent,
+		Interval:                  c.interval,
+		CapabilityRecheckInterval: c.capabilityRecheckInterval,
+	}.With(opts...)
 
 	orgID := org.ID
 	if orgID == "" {
@@ -664,36 +661,12 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 			orgID = inv.OrganizationID
 		}
 	}
-	orgID = scheduler.OrganizationPartitionID(orgID, org)
-	origin := org.EffectiveAPIURL()
-	if client != nil {
-		origin = client.Origin()
-	}
-
-	return scheduler.Job{
-		Partition: snapshot.PartitionKey{
-			Product:        productName,
-			Host:           extractHost(origin, org.EffectiveAPIURL()),
-			OrganizationID: orgID,
-			Collector:      collectorName,
-			Scope:          telemetry.ScopeOrganization,
-		},
-		Organization:              org.EffectiveName(),
-		Principal:                 org.EffectivePrincipal(),
-		Class:                     scheduler.ClassEvent,
-		Interval:                  jo.interval,
-		Timeout:                   jo.timeout,
-		MaxJitter:                 jo.maxJitter,
-		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
-		Run: func(ctx context.Context, rc scheduler.RunContext) error {
-			now := c.clock().UTC()
-			if rc.Clock != nil {
-				now = rc.Clock.Now().UTC()
-			}
-			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
-			return err
-		},
-	}
+	job := schedule.OrganizationJob(collectorName, org, client, orgID, jo)
+	job.Run = schedule.RunAt(c.clock, func(ctx context.Context, now time.Time) error {
+		_, err := c.CollectAt(ctx, org, client, now, jo.Interval)
+		return err
+	})
+	return job
 }
 
 type resolvedOrgContext struct {
@@ -714,7 +687,7 @@ func (c *Collector) resolveOrgContext(
 	client *transport.Client,
 	st *orgRuntimeState,
 ) (resolvedOrgContext, error) {
-	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
 	inv, hasInv := c.lookupInventory(org)
 
 	orgID := org.ID
@@ -2570,16 +2543,4 @@ func decodeActiveRunMeta(raw []byte) activeRunMeta {
 	var meta activeRunMeta
 	_ = json.Unmarshal(raw, &meta)
 	return meta
-}
-
-func extractHost(origin, fallbackURL string) string {
-	for _, raw := range []string{origin, fallbackURL} {
-		if raw == "" {
-			continue
-		}
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			return u.Host
-		}
-	}
-	return "unknown"
 }

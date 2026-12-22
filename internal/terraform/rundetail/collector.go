@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strconv"
 	"sync"
@@ -20,6 +19,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -485,7 +485,7 @@ func (c *Collector) OnRunsChanged(_ context.Context, org config.OrganizationConf
 		host := st.resolvedHost
 		st.metaMu.RUnlock()
 		if host == "" {
-			host = extractHost("", org.EffectiveAPIURL())
+			host = schedule.Host("", org.EffectiveAPIURL())
 		}
 		part := snapshot.PartitionKey{
 			Product:        productName,
@@ -785,15 +785,11 @@ func (c *Collector) CollectAt(
 
 // Job returns a ClassDetail scheduler.Job ready to register on scheduler.Scheduler.
 func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client, opts ...JobOption) scheduler.Job {
-	jo := jobOptions{
-		interval:                  c.interval,
-		capabilityRecheckInterval: c.capabilityRecheckInterval,
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&jo)
-		}
-	}
+	jo := schedule.JobOptions{
+		Class:                     scheduler.ClassDetail,
+		Interval:                  c.interval,
+		CapabilityRecheckInterval: c.capabilityRecheckInterval,
+	}.With(opts...)
 
 	orgID := org.ID
 	if orgID == "" {
@@ -805,46 +801,22 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 	// configured name. That key is scheduler identity only: it is never
 	// stored as the resolved ID, so nothing is published under it.
 	knownID := orgID != ""
-	orgID = scheduler.OrganizationPartitionID(orgID, org)
-	origin := org.EffectiveAPIURL()
-	if client != nil {
-		origin = client.Origin()
-	}
-	host := extractHost(origin, org.EffectiveAPIURL())
+	job := schedule.OrganizationJob(collectorName, org, client, orgID, jo)
 	st := c.getOrgState(org.EffectiveName())
 	st.metaMu.Lock()
 	if knownID && st.resolvedOrgID == "" {
-		st.resolvedOrgID = orgID
+		st.resolvedOrgID = job.Partition.OrganizationID
 	}
 	if st.resolvedHost == "" {
-		st.resolvedHost = host
+		st.resolvedHost = job.Partition.Host
 	}
 	st.metaMu.Unlock()
 
-	return scheduler.Job{
-		Partition: snapshot.PartitionKey{
-			Product:        productName,
-			Host:           host,
-			OrganizationID: orgID,
-			Collector:      collectorName,
-			Scope:          telemetry.ScopeOrganization,
-		},
-		Organization:              org.EffectiveName(),
-		Principal:                 org.EffectivePrincipal(),
-		Class:                     scheduler.ClassDetail,
-		Interval:                  jo.interval,
-		Timeout:                   jo.timeout,
-		MaxJitter:                 jo.maxJitter,
-		CapabilityRecheckInterval: jo.capabilityRecheckInterval,
-		Run: func(ctx context.Context, rc scheduler.RunContext) error {
-			now := c.clock().UTC()
-			if rc.Clock != nil {
-				now = rc.Clock.Now().UTC()
-			}
-			_, err := c.CollectAt(ctx, org, client, now, jo.interval)
-			return err
-		},
-	}
+	job.Run = schedule.RunAt(c.clock, func(ctx context.Context, now time.Time) error {
+		_, err := c.CollectAt(ctx, org, client, now, jo.Interval)
+		return err
+	})
+	return job
 }
 
 type fetchTarget struct {
@@ -1651,7 +1623,7 @@ func (c *Collector) resolveOrgContext(
 	st *orgRuntimeState,
 	batch []runs.ChangedRun,
 ) (resolvedOrgContext, error) {
-	host := extractHost(client.Origin(), org.EffectiveAPIURL())
+	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
 	inv, hasInv := c.lookupInventory(org)
 
 	orgID := org.ID
@@ -1959,16 +1931,4 @@ func validateCollectInputs(org config.OrganizationConfig, client *transport.Clie
 		return fmt.Errorf("rundetail: organization name must not be empty")
 	}
 	return nil
-}
-
-func extractHost(origin, fallbackURL string) string {
-	for _, raw := range []string{origin, fallbackURL} {
-		if raw == "" {
-			continue
-		}
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			return u.Host
-		}
-	}
-	return "unknown"
 }
