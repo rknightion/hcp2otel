@@ -75,7 +75,14 @@ jobs:
       - name: Check justfile dump
         run: just --dump --dump-format json > /dev/null </dev/null
       - name: Run local Go gate
+        env:
+          GO_TEST_REPORT: ${{ runner.temp }}/go-test.json
         run: just check </dev/null
+      - name: Slowest tests
+        if: ${{ !cancelled() }}
+        uses: rknightion/.github/.github/actions/test-timings@fe8d004133e266da966872cb0adebffbac4003ad # v1.57.0
+        with:
+          paths: ${{ runner.temp }}/go-test.json
 
   lint:
     name: golangci-lint
