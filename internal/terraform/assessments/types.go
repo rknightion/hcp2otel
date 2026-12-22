@@ -239,8 +239,8 @@ func (e DriftEvent) LogEvent() otlp.LogEvent {
 		prev = string(ResultUnknown)
 	}
 	attrs := map[string]string{
-		"previous_state": prev,
-		"current_state":  string(e.CurrentState),
+		"previous_result": prev,
+		"current_result":  string(e.CurrentState),
 	}
 	if telemetry.ValidateSafeValue(e.AssessmentID) == nil {
 		attrs["assessment_id"] = e.AssessmentID

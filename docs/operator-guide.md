@@ -68,7 +68,7 @@ Use `resource_count` and `current_rum_count` on the workspace record to compare 
 
 A health transition gives `previous_result` and `current_result`, plus `assessment_id` and resource counts when available. The first known result after startup or a gap in access establishes a baseline. Pending and denied reads do not create health changes. If delivery fails, the collector keeps one scan of health transitions in memory for retry. You can miss intermediate changes during a prolonged outage or restart.
 
-Drift events describe changes to the drift flag. A single assessment can trigger both event types, so count only one type when measuring changes.
+Drift events describe changes to the drift flag, with the same `previous_result` and `current_result`. A single assessment can trigger both event types, so count only one type when measuring changes.
 
 The `Hcp2OtelAssessmentFailuresRising` alert fires if the number of failed assessments stays above its value 30 minutes earlier for 15 minutes. Both readings must have fresh, healthy collector coverage.
 
