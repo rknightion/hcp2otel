@@ -103,3 +103,5 @@ Both `Dockerfile` (`STOPSIGNAL SIGTERM`) and `hcp2otel.service` (`KillSignal=SIG
 4. On restart against the same `/var/lib/hcp2otel` directory, `hcp2otel` restores its watermarks and cumulative counters so neither Prometheus scrapes nor OTLP exports double-count prior completions.
 
 On the first start after upgrading from a build that labelled series with the organisation name, `hcp2otel` drops those name-labelled persisted counters once and then writes state in the new format. For a name-only organisation whose resolved id equals its name, that one-off upgrade resets its counters too. Downgrading to an older build and upgrading again repeats the reset.
+
+A build that does not know a persisted metric refuses to start with `unknown instrument`. Back up `checkpoint.db` before you upgrade, and restore that copy if you have to go back to the earlier build.
