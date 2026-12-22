@@ -53,7 +53,9 @@ func BuildBinary(t *testing.T) string {
 	binPath := filepath.Join(t.TempDir(), "hcp2otel")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	args := []string{"build", "-trimpath"}
+	// No -trimpath: it changes every package's cache key, so the build would
+	// recompile all the dependencies go test has just compiled.
+	args := []string{"build"}
 	if proofRaceEnabled {
 		args = append(args, "-race")
 	}
