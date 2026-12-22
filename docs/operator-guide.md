@@ -145,7 +145,7 @@ The [offline checks](proof.md) use synthetic data. The live status in the table 
 
 The `collectors.organization_token` opt-in reads `GET /organizations/{organization_name}/authentication-token` (present in the go-tfe generated client, `v2/api/organizations/item_authentication_token_request_builder.go`); a 404 there means either "no organisation token" or "not authorised", so the collector keeps coverage healthy and emits no organisation `hcp.terraform.typed_token.count` series for that cycle (absence means unknown, not zero).
 
-Always-on exporter self-telemetry (`exporter`): `io.m7kni.exporter.collector.last_success.timestamp`, `io.m7kni.exporter.collector.duration`, `io.m7kni.exporter.collector.errors`, `hcp2otel.collection.age`, `hcp2otel.collection.status`, `hcp2otel.request.count`, `hcp2otel.export.dropped`, `hcp2otel.cardinality.excluded`, and `hcp2otel_target_info`.
+See the [metric reference](metrics.md) for exporter self-telemetry and [collector metrics](observability.md#read-the-collector-metrics) for interpreting collection results.
 
 ## Collection cost and API rate budgets
 
