@@ -327,14 +327,13 @@ webhook:
 
 	// Clean SIGTERM shutdown so we can inspect checkpoint.db on disk and measure DB size.
 	batchesBeforeStop := otlpRecv.MetricsCount()
-	stopStart := time.Now()
-	proc.StopSIGTERM(t, 10*time.Second)
+	stopElapsed := proc.StopSIGTERM(t)
 	batchesAfterStop := otlpRecv.MetricsCount()
 	if batchesAfterStop <= batchesBeforeStop {
 		t.Fatal("no metrics batch received during shutdown")
 	}
 	t.Logf("MEASUREMENT shutdown: elapsed=%s metrics_before=%d metrics_after=%d",
-		time.Since(stopStart).Round(time.Millisecond), batchesBeforeStop, batchesAfterStop)
+		stopElapsed, batchesBeforeStop, batchesAfterStop)
 
 	dbSizeBytes, err := DBSizeBytes(stateDir)
 	if err != nil {
@@ -516,7 +515,7 @@ webhook:
 
 	// Clean SIGTERM shutdown of proc1.
 	restartStart := time.Now()
-	proc1.StopSIGTERM(t, 10*time.Second)
+	proc1.StopSIGTERM(t)
 
 	// Restart compiled binary #2 against the EXACT SAME persistent bbolt state directory!
 	otlpRecv.Reset()
@@ -585,7 +584,7 @@ webhook:
 	_, hRaw, _ := HTTPGet(adminBase + "/healthz")
 	_, rRaw, _ := HTTPGet(adminBase + "/readyz")
 	_, sRaw, _ := HTTPGet(adminBase + "/status")
-	proc2.StopSIGTERM(t, 10*time.Second)
+	proc2.StopSIGTERM(t)
 
 	mRaw, lRaw, tRaw := otlpRecv.RawPayloads()
 	scanRes, err := ScanAllSurfaces(canaries, SurfaceData{
@@ -940,7 +939,7 @@ admin:
 	})
 
 	_, sRaw1, _ := HTTPGet(adminBase + "/status")
-	proc1.StopSIGTERM(t, 10*time.Second)
+	proc1.StopSIGTERM(t)
 
 	preRotWSReqs := len(up.RequestTimestamps("/api/v2/organizations/proof-org/workspaces"))
 	preRotRunsReqs := len(up.RequestTimestamps("/api/v2/organizations/proof-org/runs"))
@@ -1012,7 +1011,7 @@ admin:
 	_, hRaw, _ := HTTPGet(adminBase + "/healthz")
 	_, rRaw, _ := HTTPGet(adminBase + "/readyz")
 	_, sRaw2, _ := HTTPGet(adminBase + "/status")
-	proc2.StopSIGTERM(t, 10*time.Second)
+	proc2.StopSIGTERM(t)
 
 	mRaw, lRaw, tRaw := otlpRecv.RawPayloads()
 	scanRes, err := ScanAllSurfaces(canaries, SurfaceData{
