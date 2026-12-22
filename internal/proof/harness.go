@@ -21,6 +21,7 @@ import (
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
+	"github.com/rknightion/hcp2otel/internal/app"
 	"github.com/rknightion/hcp2otel/internal/checkpoint"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 )
@@ -135,21 +136,55 @@ func (p *RunningProc) PID() int {
 	return p.cmd.Process.Pid
 }
 
-// StopSIGTERM sends SIGTERM and waits up to timeout for a clean zero exit.
-func (p *RunningProc) StopSIGTERM(t *testing.T, timeout time.Duration) {
+// stopDeadline is the product's own shutdown bound plus time for the work it
+// does outside that bound (saving state, closing the store) and for a -race
+// binary's one second exit delay.
+const stopDeadline = app.DefaultShutdownTimeout + 5*time.Second
+
+// StopSIGTERM sends SIGTERM, waits up to stopDeadline for a clean zero exit and
+// returns the time that took. In GitHub Actions the time also goes to the job
+// summary, so a passing run shows it.
+func (p *RunningProc) StopSIGTERM(t *testing.T) time.Duration {
 	t.Helper()
+	start := time.Now()
 	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM: %v", err)
 	}
 	select {
 	case <-p.done:
+		elapsed := time.Since(start).Round(time.Millisecond)
+		reportShutdown(t, elapsed)
 		if p.exitErr != nil {
 			t.Fatalf("binary exited non-zero after SIGTERM: %v\nstdout:\n%s\nstderr:\n%s", p.exitErr, p.Stdout.String(), p.Stderr.String())
 		}
-	case <-time.After(timeout):
+		return elapsed
+	case <-time.After(stopDeadline):
 		_ = p.cmd.Process.Kill()
 		<-p.done
-		t.Fatalf("binary did not exit within %s after SIGTERM\nstdout:\n%s\nstderr:\n%s", timeout, p.Stdout.String(), p.Stderr.String())
+		reportShutdown(t, time.Since(start).Round(time.Millisecond))
+		t.Fatalf("binary did not exit within %s after SIGTERM\nstdout:\n%s\nstderr:\n%s", stopDeadline, p.Stdout.String(), p.Stderr.String())
+		return 0
+	}
+}
+
+func reportShutdown(t *testing.T, elapsed time.Duration) {
+	t.Helper()
+	line := fmt.Sprintf("shutdown of %s took %s (limit %s)", t.Name(), elapsed, stopDeadline)
+	t.Log("MEASUREMENT " + line)
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600) //nolint:gosec // path set by GitHub Actions
+	if err != nil {
+		t.Logf("write job summary: %v", err)
+		return
+	}
+	if _, err := fmt.Fprintf(f, "- %s\n", line); err != nil {
+		t.Logf("write job summary: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Logf("write job summary: %v", err)
 	}
 }
 

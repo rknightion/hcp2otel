@@ -129,7 +129,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		version:         defaultVersion,
 		clock:           scheduler.SystemClock{},
 		logger:          slog.Default(),
-		shutdownTimeout: defaultShutdownTimeout,
+		shutdownTimeout: DefaultShutdownTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {
