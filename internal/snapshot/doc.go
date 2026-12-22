@@ -12,7 +12,7 @@
 //     healthy series.
 //   - Stale gauges expire after three scheduled intervals (configurable) using
 //     an injected clock while freshness (hcp2otel.collection.age,
-//     hcp2otel.collection.last_success) and coverage
+//     io.m7kni.exporter.collector.last_success.timestamp) and coverage
 //     (hcp2otel.collection.status) continue to be emitted so a silent
 //     organization never looks healthy.
 //   - Valid empty scans publish explicit zero gauges with healthy coverage,

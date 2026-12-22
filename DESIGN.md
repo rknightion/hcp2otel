@@ -112,7 +112,10 @@ Use `service.name=hcp2otel`, build version in `service.version` and a unique `se
 | hcp.terraform.policy.count | gauge, {check} | enforcement, result |
 | hcp.terraform.token.count | gauge, {token} | expired, 0-7d, 7-30d, later, none, unknown |
 | hcp.terraform.cost.delta | gauge, currency units | currency |
-| hcp2otel.collection.age | gauge, s | collector |
+| io.m7kni.exporter.collector.last_success.timestamp | gauge, s | io.m7kni.exporter.collector.name |
+| io.m7kni.exporter.collector.duration | histogram, s | io.m7kni.exporter.collector.name, error.type (failed collections only) |
+| io.m7kni.exporter.collector.errors | counter, {error} | io.m7kni.exporter.collector.name, error.type |
+| hcp2otel.collection.age | gauge, s | io.m7kni.exporter.collector.name |
 | hcp2otel.request.count | counter, {request} | route template, status class |
 | hcp2otel.export.dropped | counter, {record} | signal, reason |
 | hcp2otel.export.failed | counter, {batch} | signal, reason |

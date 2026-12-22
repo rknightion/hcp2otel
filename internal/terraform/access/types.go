@@ -6,6 +6,7 @@ import (
 
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 )
@@ -13,32 +14,32 @@ import (
 // Extra OTLP metric names exported by ExtraInstruments() beyond the built-in
 // telemetry.MetricTokenCount instrument.
 const (
-	MetricTeamCount           = "hcp.terraform.team.count"
-	MetricMembershipCount     = "hcp.terraform.membership.count"
-	MetricGrantCount          = "hcp.terraform.grant.count"
-	MetricRevokedTokenCount   = "hcp.terraform.token.revoked.count"    //nolint:gosec // metric instrument name, not a credential
-	MetricTypedTokenCount     = "hcp.terraform.typed_token.count"      //nolint:gosec // metric instrument name, not a credential
-	MetricTokenTTLPolicyCount = "hcp.terraform.token_ttl_policy.count" //nolint:gosec // metric instrument name, not a credential
-	MetricTokenTTLMaxSeconds  = "hcp.terraform.token_ttl.max"          //nolint:gosec // metric instrument name, not a credential
+	MetricTeamCount           = semconv.TerraformTeamCountName
+	MetricMembershipCount     = semconv.TerraformMembershipCountName
+	MetricGrantCount          = semconv.TerraformGrantCountName
+	MetricRevokedTokenCount   = semconv.TerraformTokenRevokedCountName
+	MetricTypedTokenCount     = semconv.TerraformTypedTokenCountName
+	MetricTokenTTLPolicyCount = semconv.TerraformTokenTtlPolicyCountName
+	MetricTokenTTLMaxSeconds  = semconv.TerraformTokenTtlMaxName
 
-	MetricOrganizationMembershipCount = "hcp.terraform.organization_membership.count"
-	MetricRunTaskCount                = "hcp.terraform.run_task.count"
-	MetricProjectTeamAccessCount      = "hcp.terraform.project.team_access.count"
+	MetricOrganizationMembershipCount = semconv.TerraformOrganizationMembershipCountName
+	MetricRunTaskCount                = semconv.TerraformRunTaskCountName
+	MetricProjectTeamAccessCount      = semconv.TerraformProjectTeamAccessCountName
 )
 
 // Bounded dimension keys for access collector extra instruments.
 const (
-	AttrVisibility  = "visibility"
-	AttrTokenAccess = "token_access" //nolint:gosec // metric attribute key, not a credential
-	AttrMemberType  = "member_type"
-	AttrGrantType   = "grant_type"
-	AttrTokenType   = "token_type" //nolint:gosec // metric attribute key, not a credential
+	AttrVisibility  = string(semconv.VisibilityKey)
+	AttrTokenAccess = string(semconv.TokenAccessKey)
+	AttrMemberType  = string(semconv.MemberTypeKey)
+	AttrGrantType   = string(semconv.GrantTypeKey)
+	AttrTokenType   = string(semconv.TokenTypeKey)
 
-	AttrRunTaskEnabled     = "enabled"
-	AttrRunTaskGlobal      = "global"
-	AttrRunTaskEnforcement = "enforcement"
+	AttrRunTaskEnabled     = string(semconv.EnabledKey)
+	AttrRunTaskGlobal      = string(semconv.GlobalKey)
+	AttrRunTaskEnforcement = string(semconv.EnforcementKey)
 
-	AttrAccess = "access"
+	AttrAccess = string(semconv.AccessKey)
 )
 
 // ProjectTeamAccessProjectLimit caps how many projects one scan reads team
@@ -76,9 +77,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	defs := []telemetry.Instrument{
 		{
 			Name:          MetricTeamCount,
-			Description:   "Number of visible HCP Terraform teams partitioned by visibility and token endpoint accessibility.",
+			Description:   semconv.TerraformTeamCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{team}",
+			Unit:          semconv.TerraformTeamCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -103,9 +104,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricMembershipCount,
-			Description:   "Number of team memberships across visible HCP Terraform teams where membership counts are accessible.",
+			Description:   semconv.TerraformMembershipCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{membership}",
+			Unit:          semconv.TerraformMembershipCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -123,9 +124,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricGrantCount,
-			Description:   "Number of enabled organization-level access and token-management grants across visible teams.",
+			Description:   semconv.TerraformGrantCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{grant}",
+			Unit:          semconv.TerraformGrantCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -143,9 +144,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricRevokedTokenCount,
-			Description:   "Number of revoked team authentication tokens separated from active expiry bands.",
+			Description:   semconv.TerraformTokenRevokedCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{token}",
+			Unit:          semconv.TerraformTokenRevokedCountUnit,
 			AllowedScopes: orgOnly,
 			Collector:     "tokens",
 			Default:       telemetry.DefaultOptIn,
@@ -154,9 +155,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricTypedTokenCount,
-			Description:   "Number of visible organization and agent authentication tokens grouped by token type and UTC expiry band without token identifiers.",
+			Description:   semconv.TerraformTypedTokenCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{token}",
+			Unit:          semconv.TerraformTypedTokenCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -181,9 +182,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricTokenTTLPolicyCount,
-			Description:   "Number of configured organization maximum token TTL policies by bounded token type.",
+			Description:   semconv.TerraformTokenTtlPolicyCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{policy}",
+			Unit:          semconv.TerraformTokenTtlPolicyCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -201,9 +202,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricTokenTTLMaxSeconds,
-			Description:   "Configured maximum token time-to-live in seconds by bounded token type.",
+			Description:   semconv.TerraformTokenTtlMaxDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "s",
+			Unit:          semconv.TerraformTokenTtlMaxUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -221,9 +222,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricOrganizationMembershipCount,
-			Description:   "Number of organization memberships (seats) by membership status, read from meta.status-counts without listing members.",
+			Description:   semconv.TerraformOrganizationMembershipCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{membership}",
+			Unit:          semconv.TerraformOrganizationMembershipCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -241,9 +242,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricRunTaskCount,
-			Description:   "Number of organization run tasks by enabled state, global configuration and global enforcement level, without task names, URLs or HMAC keys.",
+			Description:   semconv.TerraformRunTaskCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{task}",
+			Unit:          semconv.TerraformRunTaskCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -275,9 +276,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricProjectTeamAccessCount,
-			Description:   "Number of team access grants on projects by access level, per project and summed across the organization, without team or project names.",
+			Description:   semconv.TerraformProjectTeamAccessCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{grant}",
+			Unit:          semconv.TerraformProjectTeamAccessCountUnit,
 			AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization, telemetry.ScopeProject},
 			Dimensions: []telemetry.DimensionSpec{
 				{

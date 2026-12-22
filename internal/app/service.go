@@ -253,28 +253,33 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 	}
 
 	orgIDByName := make(map[string]string, len(normCfg.Terraform.Organizations))
+	nameOnlyOrgs := make(map[string]bool)
 	for _, org := range normCfg.Terraform.Organizations {
 		if org.ID != "" {
 			orgIDByName[org.EffectiveName()] = org.ID
+		} else {
+			nameOnlyOrgs[org.EffectiveName()] = true
 		}
 	}
 	// The inventory collector learns the immutable ID of organisations
 	// configured without one; it is created after the adapter, so look it up late.
 	var invForOrgIDs *inventory.Collector
+	resolveOrgID := func(name string) string {
+		if invForOrgIDs == nil {
+			return ""
+		}
+		return invForOrgIDs.ResolvedOrganizationID(name)
+	}
 	transportAdapter := schedule.NewTransportAdapter(budget,
 		schedule.WithOrganizationIDs(orgIDByName),
-		schedule.WithOrganizationIDResolver(func(name string) string {
-			if invForOrgIDs == nil {
-				return ""
-			}
-			return invForOrgIDs.ResolvedOrganizationID(name)
-		}))
+		schedule.WithOrganizationIDResolver(resolveOrgID))
 
 	clientOpts := transport.OrgClientOptions{
-		Version:    so.version,
-		Clock:      so.clock,
-		BudgetHook: transportAdapter,
-		Observer:   transportAdapter,
+		Version:       so.version,
+		Clock:         so.clock,
+		BudgetHook:    transportAdapter,
+		Observer:      transportAdapter,
+		ReadErrorHook: schedule.CountReadError,
 	}
 	if so.transportRetry != nil {
 		clientOpts.Retry = *so.transportRetry
@@ -294,16 +299,22 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		Clock:         so.clock,
 		ClassifyError: schedule.ClassifyError,
 		Budget:        budget,
-		OnJobResult: func(p snapshot.PartitionKey, k scheduler.ErrorKind) {
-			snapStore.RecordFailureClass(p, string(k))
+		OnJobResult: func(r scheduler.JobResult) {
+			snapStore.RecordFailureClass(r.Partition, string(r.Kind))
+			orgID := r.Partition.OrganizationID
+			if nameOnlyOrgs[orgID] {
+				orgID = resolveOrgID(orgID)
+			}
+			errorCounts := make(map[string]int, len(r.Errors))
+			for kind, n := range r.Errors {
+				errorCounts[string(kind)] = n
+			}
+			if err := snapStore.RecordCollection(orgID, r.Partition.Collector, string(r.Kind), r.Duration, errorCounts); err != nil {
+				so.logger.Warn("collection metrics not recorded", "collector", r.Partition.Collector, "error", err)
+			}
 		},
 	}
-	snapStore.SetOrganizationIDResolver(func(name string) string {
-		if invForOrgIDs == nil {
-			return ""
-		}
-		return invForOrgIDs.ResolvedOrganizationID(name)
-	})
+	snapStore.SetOrganizationIDResolver(resolveOrgID)
 	if so.hasInitialJitter {
 		schedCfg.InitialJitter = so.initialJitter
 	}
@@ -1518,6 +1529,7 @@ func buildOrgClients(org config.OrganizationConfig, opts transport.OrgClientOpti
 		Sleep:            opts.Sleep,
 		BudgetHook:       opts.BudgetHook,
 		Observer:         opts.Observer,
+		ReadErrorHook:    opts.ReadErrorHook,
 		BaseTransport:    tracedBase(),
 	})
 	if err != nil {
@@ -1551,6 +1563,7 @@ func buildOrgClients(org config.OrganizationConfig, opts transport.OrgClientOpti
 			Sleep:            opts.Sleep,
 			BudgetHook:       opts.BudgetHook,
 			Observer:         opts.Observer,
+			ReadErrorHook:    opts.ReadErrorHook,
 			BaseTransport:    tracedBase(),
 		})
 		if err != nil {
@@ -1580,6 +1593,7 @@ func buildOrgClients(org config.OrganizationConfig, opts transport.OrgClientOpti
 			Sleep:            opts.Sleep,
 			BudgetHook:       opts.BudgetHook,
 			Observer:         opts.Observer,
+			ReadErrorHook:    opts.ReadErrorHook,
 			BaseTransport:    tracedBase(),
 		})
 		if err != nil {

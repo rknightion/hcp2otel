@@ -11,6 +11,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/otlp"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 )
@@ -27,7 +28,7 @@ const (
 	// MetricAssessmentLastSuccessAge is an optional extra gauge instrument
 	// exported by ExtraInstruments reporting the age in seconds of the most
 	// recent successful health assessment.
-	MetricAssessmentLastSuccessAge = "hcp.terraform.assessment.last_success.age"
+	MetricAssessmentLastSuccessAge = semconv.TerraformAssessmentLastSuccessAgeName
 )
 
 // ExtraInstruments returns optional assessment telemetry instruments beyond the
@@ -37,9 +38,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:        MetricAssessmentLastSuccessAge,
-			Description: "Age in seconds since the last successful workspace health assessment (max age for project and organization scopes).",
+			Description: semconv.TerraformAssessmentLastSuccessAgeDescription,
 			Kind:        telemetry.KindGauge,
-			Unit:        "s",
+			Unit:        semconv.TerraformAssessmentLastSuccessAgeUnit,
 			AllowedScopes: []telemetry.Scope{
 				telemetry.ScopeOrganization,
 				telemetry.ScopeProject,

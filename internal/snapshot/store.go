@@ -1026,16 +1026,6 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 					).WithObservedAt(now),
 				)
 			}
-		} else if s.hasLastSuccess {
-			freshnessObs = append(freshnessObs,
-				telemetry.NewGauge(
-					telemetry.MetricCollectionLastSuccess,
-					telemetry.ScopeOrganization,
-					rk.orgID,
-					0,
-					collectorAttr,
-				).WithObservedAt(now),
-			)
 		}
 
 		if s.hasStatusMetric {

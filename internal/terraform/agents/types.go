@@ -8,6 +8,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/config"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 )
@@ -23,17 +24,17 @@ const (
 	DefaultInventoryMaxAge = time.Duration(snapshot.DefaultStaleMultiplier) * config.DefaultInventoryInterval
 
 	// MetricPoolQueuedRuns counts queued/pending agent-mode workspace runs per pool.
-	MetricPoolQueuedRuns = "hcp.terraform.agent.pool.queued_runs"
+	MetricPoolQueuedRuns = semconv.TerraformAgentPoolQueuedRunsName
 	// MetricPoolWorkspaces counts visible agent-mode workspaces assigned to each pool.
-	MetricPoolWorkspaces = "hcp.terraform.agent.pool.workspaces"
+	MetricPoolWorkspaces = semconv.TerraformAgentPoolWorkspacesName
 	// MetricPoolIdleCapacity counts observed online idle agents per pool (distinct from unknown plan limits).
-	MetricPoolIdleCapacity = "hcp.terraform.agent.pool.idle_capacity"
+	MetricPoolIdleCapacity = semconv.TerraformAgentPoolIdleCapacityName
 	// MetricPoolOffline counts offline or stale-contact agents per pool.
-	MetricPoolOffline = "hcp.terraform.agent.pool.offline"
+	MetricPoolOffline = semconv.TerraformAgentPoolOfflineName
 	// MetricPoolLastContactAge measures seconds since the most recent agent last-ping-at per pool.
-	MetricPoolLastContactAge = "hcp.terraform.agent.pool.last_contact_age"
+	MetricPoolLastContactAge = semconv.TerraformAgentPoolLastContactAgeName
 	// MetricPoolSaturation measures (online_busy + queued_runs) / online_agents per pool when capacity > 0.
-	MetricPoolSaturation = "hcp.terraform.agent.pool.saturation"
+	MetricPoolSaturation = semconv.TerraformAgentPoolSaturationName
 )
 
 // ExtraInstruments returns the additional pool capacity, last-contact, queued-work,
@@ -54,9 +55,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricPoolQueuedRuns,
-			Description:   "Number of queued or pending agent-mode workspace runs targeting an agent pool.",
+			Description:   semconv.TerraformAgentPoolQueuedRunsDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{run}",
+			Unit:          semconv.TerraformAgentPoolQueuedRunsUnit,
 			AllowedScopes: orgOnly,
 			Dimensions:    poolDim,
 			Collector:     collectorName,
@@ -66,9 +67,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPoolWorkspaces,
-			Description:   "Number of visible agent-mode workspaces assigned to an agent pool.",
+			Description:   semconv.TerraformAgentPoolWorkspacesDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformAgentPoolWorkspacesUnit,
 			AllowedScopes: orgOnly,
 			Dimensions:    poolDim,
 			Collector:     collectorName,
@@ -78,9 +79,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPoolIdleCapacity,
-			Description:   "Observed online idle agents with fresh last-ping-at contact in an agent pool (distinct from unknown plan concurrency limits).",
+			Description:   semconv.TerraformAgentPoolIdleCapacityDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{agent}",
+			Unit:          semconv.TerraformAgentPoolIdleCapacityUnit,
 			AllowedScopes: orgOnly,
 			Dimensions:    poolDim,
 			Collector:     collectorName,
@@ -90,9 +91,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPoolOffline,
-			Description:   "Number of offline agents in an agent pool (exited, errored, unknown, or stale last-ping-at beyond the offline threshold).",
+			Description:   semconv.TerraformAgentPoolOfflineDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{agent}",
+			Unit:          semconv.TerraformAgentPoolOfflineUnit,
 			AllowedScopes: orgOnly,
 			Dimensions:    poolDim,
 			Collector:     collectorName,
@@ -102,9 +103,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPoolLastContactAge,
-			Description:   "Seconds elapsed since the most recent agent last-ping-at contact in an agent pool.",
+			Description:   semconv.TerraformAgentPoolLastContactAgeDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "s",
+			Unit:          semconv.TerraformAgentPoolLastContactAgeUnit,
 			AllowedScopes: orgOnly,
 			Dimensions:    poolDim,
 			Collector:     collectorName,
@@ -114,9 +115,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPoolSaturation,
-			Description:   "Pool demand ratio (online busy agents plus queued runs divided by online agents) when online agent capacity > 0.",
+			Description:   semconv.TerraformAgentPoolSaturationDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "1",
+			Unit:          semconv.TerraformAgentPoolSaturationUnit,
 			AllowedScopes: orgOnly,
 			Dimensions:    poolDim,
 			Collector:     collectorName,

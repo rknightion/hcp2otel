@@ -332,7 +332,7 @@ func TestProof_CompiledBinary_SnapshotRefreshWithoutExplorer(t *testing.T) {
 		var err error
 		fams, _, err = ScrapeProm(url)
 		return err == nil && slices.ContainsFunc(fams["hcp2otel_collection_status"].GetMetric(), func(m *dto.Metric) bool {
-			return PromLabel(m, "collector") == "module_usage" && PromLabel(m, "coverage") == "denied" && m.GetGauge().GetValue() == 1
+			return PromLabel(m, "io_m7kni_exporter_collector_name") == "module_usage" && PromLabel(m, "coverage") == "denied" && m.GetGauge().GetValue() == 1
 		})
 	})
 	if n, ok := SumPromScope(fams, "hcp_terraform_resource_all_count", telemetry.ScopeOrganization, "org-proof-01"); !ok || n != 20 {

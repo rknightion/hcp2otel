@@ -508,7 +508,7 @@ func TestEmptyVsUnknownSemantics(t *testing.T) {
 	}
 	assertCollectionStatus(t, view, "org-empty", "inventory", snapshot.CoverageHealthy)
 
-	// Denied org: no domain token_count fabricated, denied=1, healthy=0, last_success=0, age omitted.
+	// Denied org: no domain token_count fabricated, denied=1, healthy=0, last_success and age omitted.
 	for _, obs := range view.Gauges {
 		if obs.OrganizationID == "org-denied" && obs.Instrument == telemetry.MetricTokenCount {
 			t.Fatalf("denied org must not fabricate %s: got %+v", telemetry.MetricTokenCount, obs)
@@ -516,8 +516,8 @@ func TestEmptyVsUnknownSemantics(t *testing.T) {
 	}
 	assertCollectionStatus(t, view, "org-denied", "tokens", snapshot.CoverageDenied)
 	if ls, ok := findGauge(t, view, telemetry.MetricCollectionLastSuccess, telemetry.ScopeOrganization, "org-denied", "",
-		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "tokens"}); !ok || ls.Value != 0 {
-		t.Fatalf("org-denied last_success = (%+v, %v), want 0", ls, ok)
+		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "tokens"}); ok {
+		t.Fatalf("org-denied must omit last_success before the first success, got %+v", ls)
 	}
 	if _, ok := findGauge(t, view, telemetry.MetricCollectionAge, telemetry.ScopeOrganization, "org-denied", "",
 		telemetry.Attribute{Key: telemetry.AttrCollector, Value: "tokens"}); ok {

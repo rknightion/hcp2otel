@@ -623,6 +623,7 @@ type OrgClientOptions struct {
 	Sleep            SleepFunc
 	BudgetHook       BudgetHook
 	Observer         RequestObserver
+	ReadErrorHook    ReadErrorHook
 }
 
 // OrgClients groups the strictly isolated transport clients for a single
@@ -658,6 +659,7 @@ func NewOrgClients(org config.OrganizationConfig, opts OrgClientOptions) (*OrgCl
 		Sleep:            opts.Sleep,
 		BudgetHook:       opts.BudgetHook,
 		Observer:         opts.Observer,
+		ReadErrorHook:    opts.ReadErrorHook,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("organization %q api client: %w", orgName, err)
@@ -690,6 +692,7 @@ func NewOrgClients(org config.OrganizationConfig, opts OrgClientOptions) (*OrgCl
 			Sleep:            opts.Sleep,
 			BudgetHook:       opts.BudgetHook,
 			Observer:         opts.Observer,
+			ReadErrorHook:    opts.ReadErrorHook,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("organization %q audit client: %w", orgName, err)
@@ -718,6 +721,7 @@ func NewOrgClients(org config.OrganizationConfig, opts OrgClientOptions) (*OrgCl
 			Sleep:            opts.Sleep,
 			BudgetHook:       opts.BudgetHook,
 			Observer:         opts.Observer,
+			ReadErrorHook:    opts.ReadErrorHook,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("organization %q native metrics client: %w", orgName, err)

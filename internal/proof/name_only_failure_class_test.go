@@ -57,7 +57,7 @@ func TestProof_InProcess_NameOnlyOrganisationFailureClassUsesImmutableID(t *test
 			return false
 		}
 		for _, m := range fams["hcp2otel_collection_failure"].GetMetric() {
-			if PromLabel(m, "hcp_organization_id") == orgID && PromLabel(m, "collector") == "stacks" &&
+			if PromLabel(m, "hcp_organization_id") == orgID && PromLabel(m, "io_m7kni_exporter_collector_name") == "stacks" &&
 				PromLabel(m, "failure_class") == "unavailable" && m.GetGauge().GetValue() == 1 {
 				return true
 			}

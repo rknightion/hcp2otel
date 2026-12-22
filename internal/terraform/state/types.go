@@ -7,6 +7,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/config"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 )
@@ -26,24 +27,24 @@ const (
 	ManagedResourceBreakdownAvailable = false
 
 	// MetricStateSerial is the current state serial gauge per workspace.
-	MetricStateSerial = "hcp.terraform.state.serial"
+	MetricStateSerial = semconv.TerraformStateSerialName
 	// MetricStateAge is the elapsed time in seconds since the current state
 	// version was created.
-	MetricStateAge = "hcp.terraform.state.age"
+	MetricStateAge = semconv.TerraformStateAgeName
 	// MetricStateSize is the size in bytes of the current state version.
-	MetricStateSize = "hcp.terraform.state.size"
+	MetricStateSize = semconv.TerraformStateSizeName
 	// MetricStateResourceDelta is the net resource count change between
 	// consecutive observations with known resource counts.
-	MetricStateResourceDelta = "hcp.terraform.state.resource.delta"
+	MetricStateResourceDelta = semconv.TerraformStateResourceDeltaName
 	// MetricStateResourceChanges is the cumulative count of resource additions
 	// and removals inferred across consecutive observations.
-	MetricStateResourceChanges = "hcp.terraform.state.resource.changes"
+	MetricStateResourceChanges = semconv.TerraformStateResourceChangesName
 	// MetricStateSerialResets is the cumulative count of detected state serial
 	// regressions (newSerial < prevSerial).
-	MetricStateSerialResets = "hcp.terraform.state.serial.resets"
+	MetricStateSerialResets = semconv.TerraformStateSerialResetsName
 
 	// AttrDirection partitions cumulative resource changes into added and removed.
-	AttrDirection = "direction"
+	AttrDirection = string(semconv.DirectionKey)
 )
 
 // Directions lists the bounded values for AttrDirection on
@@ -64,9 +65,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricStateSerial,
-			Description:   "Current Terraform state version serial per admitted workspace.",
+			Description:   semconv.TerraformStateSerialDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{serial}",
+			Unit:          semconv.TerraformStateSerialUnit,
 			AllowedScopes: wsOnly,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -75,9 +76,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStateAge,
-			Description:   "Elapsed seconds since the current Terraform state version was created.",
+			Description:   semconv.TerraformStateAgeDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "s",
+			Unit:          semconv.TerraformStateAgeUnit,
 			AllowedScopes: wsOnly,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -86,9 +87,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStateSize,
-			Description:   "Size in bytes of the current Terraform state version.",
+			Description:   semconv.TerraformStateSizeDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "By",
+			Unit:          semconv.TerraformStateSizeUnit,
 			AllowedScopes: orgProjWS,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -97,9 +98,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStateResourceDelta,
-			Description:   "Net managed resource count delta since the prior observation when both counts are known.",
+			Description:   semconv.TerraformStateResourceDeltaDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformStateResourceDeltaUnit,
 			AllowedScopes: orgProjWS,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -108,9 +109,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStateResourceChanges,
-			Description:   "Cumulative count of managed resource additions and removals inferred across state observations.",
+			Description:   semconv.TerraformStateResourceChangesDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformStateResourceChangesUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -128,9 +129,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricStateSerialResets,
-			Description:   "Cumulative count of detected Terraform state serial resets (new serial < previous serial).",
+			Description:   semconv.TerraformStateSerialResetsDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{reset}",
+			Unit:          semconv.TerraformStateSerialResetsUnit,
 			AllowedScopes: orgProjWS,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,

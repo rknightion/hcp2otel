@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 const (
@@ -14,22 +15,22 @@ const (
 
 // Canonical OTLP metric names exported by the rundetail collector.
 const (
-	MetricPlanCount                   = "hcp.terraform.plan.count"
-	MetricPlanResourceChanges         = "hcp.terraform.plan.resource_changes"
-	MetricPlanDuration                = "hcp.terraform.plan.duration"
-	MetricApplyCount                  = "hcp.terraform.apply.count"
-	MetricApplyResourceChanges        = "hcp.terraform.apply.resource_changes"
-	MetricApplyDuration               = "hcp.terraform.apply.duration"
-	MetricConfigVersionCount          = "hcp.terraform.configuration_version.count"
-	MetricConfigVersionUploadFailures = "hcp.terraform.configuration_version.upload_failures"
+	MetricPlanCount                   = semconv.TerraformPlanCountName
+	MetricPlanResourceChanges         = semconv.TerraformPlanResourceChangesName
+	MetricPlanDuration                = semconv.TerraformPlanDurationName
+	MetricApplyCount                  = semconv.TerraformApplyCountName
+	MetricApplyResourceChanges        = semconv.TerraformApplyResourceChangesName
+	MetricApplyDuration               = semconv.TerraformApplyDurationName
+	MetricConfigVersionCount          = semconv.TerraformConfigurationVersionCountName
+	MetricConfigVersionUploadFailures = semconv.TerraformConfigurationVersionUploadFailuresName
 )
 
 // Extra bounded dimension keys used by rundetail instruments.
 const (
-	AttrChangeType    = "change_type"
-	AttrHasChanges    = "has_changes"
-	AttrSource        = "source"
-	AttrFailureReason = "failure_reason"
+	AttrChangeType    = string(semconv.ChangeTypeKey)
+	AttrHasChanges    = string(semconv.HasChangesKey)
+	AttrSource        = string(semconv.SourceKey)
+	AttrFailureReason = string(semconv.FailureReasonKey)
 )
 
 // Bounded enumeration sets for rundetail dimensions. Every slice includes
@@ -142,9 +143,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricPlanCount,
-			Description:   "Cumulative count of HCP Terraform plan status observations by status and change indicator.",
+			Description:   semconv.TerraformPlanCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{plan}",
+			Unit:          semconv.TerraformPlanCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -169,9 +170,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPlanResourceChanges,
-			Description:   "Cumulative planned resource operations across terminal plans by change type.",
+			Description:   semconv.TerraformPlanResourceChangesDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformPlanResourceChangesUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -189,9 +190,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricPlanDuration,
-			Description:   "Distribution of HCP Terraform plan phase durations computed strictly from ordered source timestamps.",
+			Description:   semconv.TerraformPlanDurationDescription,
 			Kind:          telemetry.KindHistogram,
-			Unit:          "s",
+			Unit:          semconv.TerraformPlanDurationUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -217,9 +218,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricApplyCount,
-			Description:   "Cumulative count of HCP Terraform apply status observations by status.",
+			Description:   semconv.TerraformApplyCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{apply}",
+			Unit:          semconv.TerraformApplyCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -237,9 +238,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricApplyResourceChanges,
-			Description:   "Cumulative applied resource operations across terminal applies by change type.",
+			Description:   semconv.TerraformApplyResourceChangesDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformApplyResourceChangesUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -257,9 +258,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricApplyDuration,
-			Description:   "Distribution of HCP Terraform apply phase durations computed strictly from ordered source timestamps.",
+			Description:   semconv.TerraformApplyDurationDescription,
 			Kind:          telemetry.KindHistogram,
-			Unit:          "s",
+			Unit:          semconv.TerraformApplyDurationUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -285,9 +286,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricConfigVersionCount,
-			Description:   "Cumulative count of HCP Terraform configuration version status observations by source and status.",
+			Description:   semconv.TerraformConfigurationVersionCountDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{configuration_version}",
+			Unit:          semconv.TerraformConfigurationVersionCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -312,9 +313,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricConfigVersionUploadFailures,
-			Description:   "Cumulative count of HCP Terraform configuration version upload or fetch failures by source and bounded reason.",
+			Description:   semconv.TerraformConfigurationVersionUploadFailuresDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{failure}",
+			Unit:          semconv.TerraformConfigurationVersionUploadFailuresUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{

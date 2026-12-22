@@ -205,6 +205,16 @@ func (a *TransportAdapter) ObserveRequest(ctx context.Context, event transport.R
 	})
 }
 
+// CountReadError is a transport.ReadErrorHook that counts a failed read against
+// the job run that ctx belongs to. A 404 for a resource that may not exist is
+// left out, because collectors read some resources to learn whether they exist.
+func CountReadError(ctx context.Context, err error) {
+	if transport.IsAbsent(err) {
+		return
+	}
+	scheduler.RecordError(ctx, ClassifyError(err).Kind)
+}
+
 // ClassifyError implements scheduler.ErrorClassifier for HCP Terraform
 // transport errors.
 func ClassifyError(err error) scheduler.ErrorClassification {

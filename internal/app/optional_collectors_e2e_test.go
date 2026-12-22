@@ -1051,7 +1051,7 @@ admin:
 
 	// Verify telemetry.CollectorNames includes all optional collectors cleanly on collection status.
 	for _, colName := range []string{"subscription", "vcs", "policy", "cost", "run_details", "stacks", "registry", "governance", "state", "tokens"} {
-		if !hasLabelValue(lastFams["hcp2otel_collection_status"], "org-full-01", "collector", colName) {
+		if !hasLabelValue(lastFams["hcp2otel_collection_status"], "org-full-01", "io_m7kni_exporter_collector_name", colName) {
 			t.Errorf("expected hcp2otel_collection_status with collector=%q for org-full-01", colName)
 		}
 	}

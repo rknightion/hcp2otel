@@ -9,6 +9,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 // CollectorName is the canonical snapshot collector name for HCP native metrics.
@@ -16,24 +17,24 @@ const CollectorName = "native_metrics"
 
 // Canonical OTLP metric names exported by ExtraInstruments().
 const (
-	MetricNativeAgentCount                     = "hcp.terraform.native.agent.count"
-	MetricNativeWorkspaceCurrentRunStatusCount = "hcp.terraform.native.workspace.current_run_status.count"
-	MetricNativeRunTransitions                 = "hcp.terraform.native.run.transitions"
-	MetricNativeRunCompleted                   = "hcp.terraform.native.run.completed"
-	MetricNativeRunConcurrent                  = "hcp.terraform.native.run.concurrent"
-	MetricNativeWorkspaceManagedResources      = "hcp.terraform.native.workspace.managed_resources"
-	MetricNativeStacksBillableResources        = "hcp.terraform.native.stacks.billable_resources"
-	MetricNativeVCSIngressRequests             = "hcp.terraform.native.vcs.ingress.requests"
-	MetricNativeVCSEgressRequests              = "hcp.terraform.native.vcs.egress.requests"
-	MetricNativeTeamTokenAgeCount              = "hcp.terraform.native.team_token.age.count" //nolint:gosec // metric instrument name, not a credential
-	MetricNativeProjectCount                   = "hcp.terraform.native.project.count"
-	MetricNativeFamiliesUnmatched              = "hcp.terraform.native.families.unmatched"
+	MetricNativeAgentCount                     = semconv.TerraformNativeAgentCountName
+	MetricNativeWorkspaceCurrentRunStatusCount = semconv.TerraformNativeWorkspaceCurrentRunStatusCountName
+	MetricNativeRunTransitions                 = semconv.TerraformNativeRunTransitionsName
+	MetricNativeRunCompleted                   = semconv.TerraformNativeRunCompletedName
+	MetricNativeRunConcurrent                  = semconv.TerraformNativeRunConcurrentName
+	MetricNativeWorkspaceManagedResources      = semconv.TerraformNativeWorkspaceManagedResourcesName
+	MetricNativeStacksBillableResources        = semconv.TerraformNativeStacksBillableResourcesName
+	MetricNativeVCSIngressRequests             = semconv.TerraformNativeVcsIngressRequestsName
+	MetricNativeVCSEgressRequests              = semconv.TerraformNativeVcsEgressRequestsName
+	MetricNativeTeamTokenAgeCount              = semconv.TerraformNativeTeamTokenAgeCountName
+	MetricNativeProjectCount                   = semconv.TerraformNativeProjectCountName
+	MetricNativeFamiliesUnmatched              = semconv.TerraformNativeFamiliesUnmatchedName
 )
 
 // Additional bounded attribute keys specific to native metrics instruments.
 const (
-	AttrVCSProvider = "vcs_provider"
-	AttrAgeBucket   = "age_bucket"
+	AttrVCSProvider = string(semconv.VcsProviderKey)
+	AttrAgeBucket   = string(semconv.AgeBucketKey)
 )
 
 // Bounded enumeration values for native-metrics-only dimensions.
@@ -316,9 +317,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricNativeProjectCount,
-			Description:   "Native HCP Terraform metric: number of projects in the organisation.",
+			Description:   semconv.TerraformNativeProjectCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{project}",
+			Unit:          semconv.TerraformNativeProjectCountUnit,
 			AllowedScopes: orgOnly,
 			Collector:     CollectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -327,9 +328,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeFamiliesUnmatched,
-			Description:   "Number of terraform_ metric families in the last native metrics scrape that no mapping recognises. A non-zero value after a steady zero means upstream renamed or added a family.",
+			Description:   semconv.TerraformNativeFamiliesUnmatchedDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{family}",
+			Unit:          semconv.TerraformNativeFamiliesUnmatchedUnit,
 			AllowedScopes: orgOnly,
 			Collector:     CollectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -338,9 +339,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeAgentCount,
-			Description:   "Native HCP Terraform metric: number of agents by pool and status (used when API agents partition is unavailable or native overlap emission is enabled).",
+			Description:   semconv.TerraformNativeAgentCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{agent}",
+			Unit:          semconv.TerraformNativeAgentCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -365,9 +366,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeWorkspaceCurrentRunStatusCount,
-			Description:   "Native HCP Terraform metric: number of workspaces grouped by current run status (used when API inventory partition is unavailable or native overlap emission is enabled).",
+			Description:   semconv.TerraformNativeWorkspaceCurrentRunStatusCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformNativeWorkspaceCurrentRunStatusCountUnit,
 			AllowedScopes: orgProj,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -385,9 +386,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeRunTransitions,
-			Description:   "Native HCP Terraform metric: cumulative count of run transitions into each execution phase.",
+			Description:   semconv.TerraformNativeRunTransitionsDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{transition}",
+			Unit:          semconv.TerraformNativeRunTransitionsUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -405,9 +406,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeRunCompleted,
-			Description:   "Native HCP Terraform metric: cumulative count of completed runs by final status (used when API runs partition is unavailable or native overlap emission is enabled).",
+			Description:   semconv.TerraformNativeRunCompletedDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{run}",
+			Unit:          semconv.TerraformNativeRunCompletedUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -425,9 +426,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeRunConcurrent,
-			Description:   "Native HCP Terraform metric: number of concurrent remote runs.",
+			Description:   semconv.TerraformNativeRunConcurrentDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{run}",
+			Unit:          semconv.TerraformNativeRunConcurrentUnit,
 			AllowedScopes: orgProj,
 			Collector:     CollectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -436,9 +437,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeWorkspaceManagedResources,
-			Description:   "Native HCP Terraform metric: current number of managed resources per workspace (used when API inventory partition is unavailable or native overlap emission is enabled).",
+			Description:   semconv.TerraformNativeWorkspaceManagedResourcesDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformNativeWorkspaceManagedResourcesUnit,
 			AllowedScopes: orgProjWS,
 			Collector:     CollectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -447,9 +448,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeStacksBillableResources,
-			Description:   "Native HCP Terraform metric: number of billable resources under management across Stacks in the organisation.",
+			Description:   semconv.TerraformNativeStacksBillableResourcesDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformNativeStacksBillableResourcesUnit,
 			AllowedScopes: orgOnly,
 			Collector:     CollectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -458,9 +459,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeVCSIngressRequests,
-			Description:   "Native HCP Terraform metric: cumulative count of webhook requests from VCS providers to HCP Terraform.",
+			Description:   semconv.TerraformNativeVcsIngressRequestsDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{request}",
+			Unit:          semconv.TerraformNativeVcsIngressRequestsUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -485,9 +486,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeVCSEgressRequests,
-			Description:   "Native HCP Terraform metric: cumulative count of requests from HCP Terraform to VCS providers.",
+			Description:   semconv.TerraformNativeVcsEgressRequestsDescription,
 			Kind:          telemetry.KindCounter,
-			Unit:          "{request}",
+			Unit:          semconv.TerraformNativeVcsEgressRequestsUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -512,9 +513,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNativeTeamTokenAgeCount,
-			Description:   "Native HCP Terraform metric: number of team tokens grouped by age bucket (age does not indicate token expiry).",
+			Description:   semconv.TerraformNativeTeamTokenAgeCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{token}",
+			Unit:          semconv.TerraformNativeTeamTokenAgeCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{

@@ -1,34 +1,37 @@
 package governance
 
-import "github.com/rknightion/hcp2otel/internal/telemetry"
+import (
+	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
+)
 
 // Canonical OTLP metric names exported by ExtraInstruments.
 const (
-	MetricExecutionCount                    = "hcp.terraform.governance.execution.count"
-	MetricRetentionCount                    = "hcp.terraform.governance.retention.count"
-	MetricAssessmentsCount                  = "hcp.terraform.governance.assessments.count"
-	MetricVCSCount                          = "hcp.terraform.governance.vcs.count"
-	MetricRunTriggerCount                   = "hcp.terraform.governance.run_trigger.count"
-	MetricVarsetAttachmentCount             = "hcp.terraform.governance.varset.attachment.count"
-	MetricNotificationDeliveryCount         = "hcp.terraform.governance.notification.delivery.count"
-	MetricRecoverableItemCount              = "hcp.terraform.governance.recoverable_item.count"
-	MetricRecoverableUnmanagedResourceCount = "hcp.terraform.governance.recoverable_item.unmanaged_resource.count"
-	MetricWorkspaceTransferCount            = "hcp.terraform.governance.workspace_transfer.count"
-	MetricHYOKConfigurationCount            = "hcp.terraform.governance.hyok.configuration.count"
-	MetricHYOKKeyVersionCount               = "hcp.terraform.governance.hyok.key_version.count"
-	MetricHYOKWorkspacesSecuredCount        = "hcp.terraform.governance.hyok.workspaces_secured.count"
+	MetricExecutionCount                    = semconv.TerraformGovernanceExecutionCountName
+	MetricRetentionCount                    = semconv.TerraformGovernanceRetentionCountName
+	MetricAssessmentsCount                  = semconv.TerraformGovernanceAssessmentsCountName
+	MetricVCSCount                          = semconv.TerraformGovernanceVcsCountName
+	MetricRunTriggerCount                   = semconv.TerraformGovernanceRunTriggerCountName
+	MetricVarsetAttachmentCount             = semconv.TerraformGovernanceVarsetAttachmentCountName
+	MetricNotificationDeliveryCount         = semconv.TerraformGovernanceNotificationDeliveryCountName
+	MetricRecoverableItemCount              = semconv.TerraformGovernanceRecoverableItemCountName
+	MetricRecoverableUnmanagedResourceCount = semconv.TerraformGovernanceRecoverableItemUnmanagedResourceCountName
+	MetricWorkspaceTransferCount            = semconv.TerraformGovernanceWorkspaceTransferCountName
+	MetricHYOKConfigurationCount            = semconv.TerraformGovernanceHyokConfigurationCountName
+	MetricHYOKKeyVersionCount               = semconv.TerraformGovernanceHyokKeyVersionCountName
+	MetricHYOKWorkspacesSecuredCount        = semconv.TerraformGovernanceHyokWorkspacesSecuredCountName
 )
 
 // Governance-specific bounded dimension keys.
 const (
-	AttrAutoApply       = "auto_apply"
-	AttrRetentionMode   = "retention_mode"
-	AttrSetting         = "setting"
-	AttrVCSState        = "vcs_state"
-	AttrDirection       = "direction"
-	AttrAttachmentScope = "attachment_scope"
-	AttrDeliveryStatus  = "delivery_status"
-	AttrPrimary         = "primary"
+	AttrAutoApply       = string(semconv.AutoApplyKey)
+	AttrRetentionMode   = string(semconv.RetentionModeKey)
+	AttrSetting         = string(semconv.SettingKey)
+	AttrVCSState        = string(semconv.VcsStateKey)
+	AttrDirection       = string(semconv.DirectionKey)
+	AttrAttachmentScope = string(semconv.AttachmentScopeKey)
+	AttrDeliveryStatus  = string(semconv.DeliveryStatusKey)
+	AttrPrimary         = string(semconv.PrimaryKey)
 )
 
 // Bounded enumeration values for governance dimensions.
@@ -79,9 +82,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	return []telemetry.Instrument{
 		{
 			Name:          MetricExecutionCount,
-			Description:   "Number of visible HCP Terraform workspaces by execution mode and auto-apply setting.",
+			Description:   semconv.TerraformGovernanceExecutionCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformGovernanceExecutionCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -106,9 +109,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricRetentionCount,
-			Description:   "Number of visible HCP Terraform workspaces by effective data retention policy mode.",
+			Description:   semconv.TerraformGovernanceRetentionCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformGovernanceRetentionCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -126,9 +129,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricAssessmentsCount,
-			Description:   "Number of visible HCP Terraform workspaces by health assessments configuration state.",
+			Description:   semconv.TerraformGovernanceAssessmentsCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformGovernanceAssessmentsCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -146,9 +149,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricVCSCount,
-			Description:   "Number of visible HCP Terraform workspaces by VCS repository connection health.",
+			Description:   semconv.TerraformGovernanceVcsCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformGovernanceVcsCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -166,9 +169,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricRunTriggerCount,
-			Description:   "Number of configured HCP Terraform workspace run triggers by direction.",
+			Description:   semconv.TerraformGovernanceRunTriggerCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{trigger}",
+			Unit:          semconv.TerraformGovernanceRunTriggerCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -186,9 +189,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricVarsetAttachmentCount,
-			Description:   "Number of variable set attachments per workspace scope using relationship IDs only.",
+			Description:   semconv.TerraformGovernanceVarsetAttachmentCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{varset}",
+			Unit:          semconv.TerraformGovernanceVarsetAttachmentCountUnit,
 			AllowedScopes: orgProjWS,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -206,9 +209,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricNotificationDeliveryCount,
-			Description:   "Availability status of notification delivery metadata (explicitly excluded when endpoints expose secrets).",
+			Description:   semconv.TerraformGovernanceNotificationDeliveryCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{surface}",
+			Unit:          semconv.TerraformGovernanceNotificationDeliveryCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -226,9 +229,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricRecoverableItemCount,
-			Description:   "Number of soft-deleted recoverable items in the organization by bounded expiry band.",
+			Description:   semconv.TerraformGovernanceRecoverableItemCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{item}",
+			Unit:          semconv.TerraformGovernanceRecoverableItemCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -246,9 +249,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricRecoverableUnmanagedResourceCount,
-			Description:   "Total unmanaged resources across visible soft-deleted recoverable items.",
+			Description:   semconv.TerraformGovernanceRecoverableItemUnmanagedResourceCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{resource}",
+			Unit:          semconv.TerraformGovernanceRecoverableItemUnmanagedResourceCountUnit,
 			AllowedScopes: orgOnly,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,
@@ -257,9 +260,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricWorkspaceTransferCount,
-			Description:   "Number of workspace transfers scoped to the monitored organization by bounded status.",
+			Description:   semconv.TerraformGovernanceWorkspaceTransferCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{transfer}",
+			Unit:          semconv.TerraformGovernanceWorkspaceTransferCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -277,9 +280,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricHYOKConfigurationCount,
-			Description:   "Number of HYOK configurations by status and primary flag (excluding kek-id, kms-options, name, and error text).",
+			Description:   semconv.TerraformGovernanceHyokConfigurationCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{configuration}",
+			Unit:          semconv.TerraformGovernanceHyokConfigurationCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -304,9 +307,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricHYOKKeyVersionCount,
-			Description:   "Number of HYOK customer key versions across visible HYOK configurations by status.",
+			Description:   semconv.TerraformGovernanceHyokKeyVersionCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{key_version}",
+			Unit:          semconv.TerraformGovernanceHyokKeyVersionCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -324,9 +327,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricHYOKWorkspacesSecuredCount,
-			Description:   "Total workspaces secured across visible HYOK customer key versions.",
+			Description:   semconv.TerraformGovernanceHyokWorkspacesSecuredCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformGovernanceHyokWorkspacesSecuredCountUnit,
 			AllowedScopes: orgOnly,
 			Collector:     collectorName,
 			Default:       telemetry.DefaultOptIn,

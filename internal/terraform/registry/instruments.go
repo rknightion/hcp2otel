@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 const (
@@ -12,21 +13,21 @@ const (
 	DefaultInterval = 30 * time.Minute
 
 	// OTLP metric names exported by ExtraInstruments.
-	MetricVersionCount            = "hcp.terraform.version.count"
-	MetricRegistryCount           = "hcp.terraform.registry.count"
-	MetricDependencyCount         = "hcp.terraform.dependency.count"
-	MetricDependencyOutdatedCount = "hcp.terraform.dependency.outdated.count"
-	MetricModuleWorkspaceCount    = "hcp.terraform.module.workspace.count"
-	MetricModuleLatestVersionInfo = "hcp.terraform.module.latest_version.info"
-	MetricModuleAdoptionCount     = "hcp.terraform.module.adoption.count"
+	MetricVersionCount            = semconv.TerraformVersionCountName
+	MetricRegistryCount           = semconv.TerraformRegistryCountName
+	MetricDependencyCount         = semconv.TerraformDependencyCountName
+	MetricDependencyOutdatedCount = semconv.TerraformDependencyOutdatedCountName
+	MetricModuleWorkspaceCount    = semconv.TerraformModuleWorkspaceCountName
+	MetricModuleLatestVersionInfo = semconv.TerraformModuleLatestVersionInfoName
+	MetricModuleAdoptionCount     = semconv.TerraformModuleAdoptionCountName
 
 	// Bounded dimension attribute keys.
-	AttrDependencyKind = "dependency_kind"
-	AttrSourceType     = "source_type"
-	AttrVersionStatus  = "version_status"
-	AttrModule         = "module"
-	AttrModuleVersion  = "module_version"
-	AttrAdoption       = "adoption"
+	AttrDependencyKind = string(semconv.DependencyKindKey)
+	AttrSourceType     = string(semconv.SourceTypeKey)
+	AttrVersionStatus  = string(semconv.VersionStatusKey)
+	AttrModule         = string(semconv.ModuleKey)
+	AttrModuleVersion  = string(semconv.ModuleVersionKey)
+	AttrAdoption       = string(semconv.AdoptionKey)
 
 	// Bounded dependency_kind values.
 	KindTerraform = "terraform"
@@ -69,9 +70,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	raw := []telemetry.Instrument{
 		{
 			Name:          MetricModuleWorkspaceCount,
-			Description:   "Distinct workspaces using a module version. The other bucket sums usage across excluded pairs.",
+			Description:   semconv.TerraformModuleWorkspaceCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformModuleWorkspaceCountUnit,
 			AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization, telemetry.ScopeProject},
 			Dimensions: append(slices.Clone(pair),
 				telemetry.DimensionSpec{Key: AttrSourceType, Description: "Module source category.", Kind: telemetry.DimensionEnum, AllowedValues: append(slices.Clone(SourceTypes), SourceNonRegistry), Required: true},
@@ -83,9 +84,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricModuleLatestVersionInfo,
-			Description:   "Latest stable version of a private registry module with an admitted usage pair. The value is 1.",
+			Description:   semconv.TerraformModuleLatestVersionInfoDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{module}",
+			Unit:          semconv.TerraformModuleLatestVersionInfoUnit,
 			AllowedScopes: orgOnly,
 			Dimensions:    pair,
 			Collector:     ModuleCollectorName,
@@ -95,9 +96,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricModuleAdoptionCount,
-			Description:   "Distinct workspaces using a private module across all versions, including versions beyond the metric limit. A workspace is latest only when every use is on the latest stable version.",
+			Description:   semconv.TerraformModuleAdoptionCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformModuleAdoptionCountUnit,
 			AllowedScopes: []telemetry.Scope{telemetry.ScopeOrganization, telemetry.ScopeProject},
 			Dimensions: []telemetry.DimensionSpec{
 				{Key: AttrModule, Description: "Private registry coordinate with at least one admitted module and version pair.", Kind: telemetry.DimensionBoundedEntity, CardinalityClass: telemetry.CardinalityModulePair, Required: true},
@@ -110,9 +111,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricVersionCount,
-			Description:   "Number of visible HCP Terraform workspaces grouped by bounded Terraform version adoption status.",
+			Description:   semconv.TerraformVersionCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformVersionCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -130,9 +131,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricRegistryCount,
-			Description:   "Number of modules and providers registered in the organization's Terraform registry.",
+			Description:   semconv.TerraformRegistryCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{entry}",
+			Unit:          semconv.TerraformRegistryCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -157,9 +158,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricDependencyCount,
-			Description:   "Number of deduplicated workspace dependency adoptions grouped by kind, source type, and version status.",
+			Description:   semconv.TerraformDependencyCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{dependency}",
+			Unit:          semconv.TerraformDependencyCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -191,9 +192,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricDependencyOutdatedCount,
-			Description:   "Number of deduplicated dependencies confirmed outdated where both current and latest comparable stable SemVer releases exist.",
+			Description:   semconv.TerraformDependencyOutdatedCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{dependency}",
+			Unit:          semconv.TerraformDependencyOutdatedCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{

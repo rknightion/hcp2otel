@@ -1,0 +1,372 @@
+# Attributes hcp2otel records on its own metrics. The allowed values of each one, and the limits on
+# IDs and names, live in the instrument catalogue in internal/telemetry and internal/terraform.
+groups:
+  - id: registry.hcp
+    type: attribute_group
+    brief: Attributes hcp2otel records on its metrics.
+    attributes:
+      - id: scope
+        type: string
+        stability: development
+        brief: "Rollup level of the series. Filter to one scope before summing."
+        examples: ["global", "organization", "project", "workspace"]
+      - id: hcp.organization.id
+        type: string
+        stability: development
+        brief: "Immutable HCP Terraform organisation ID. Never the organisation name."
+        examples: ["org-example-01"]
+      - id: hcp.project.id
+        type: string
+        stability: development
+        brief: "HCP Terraform project ID."
+        examples: ["prj-example-01"]
+      - id: hcp.workspace.id
+        type: string
+        stability: development
+        brief: "HCP Terraform workspace ID."
+        examples: ["ws-example-01"]
+      - id: execution_mode
+        type: string
+        stability: development
+        brief: "Workspace execution mode."
+        examples: ["remote", "local"]
+      - id: lock_state
+        type: string
+        stability: development
+        brief: "Workspace lock state."
+        examples: ["locked", "unlocked"]
+      - id: workspace_name
+        type: string
+        stability: development
+        brief: "Current workspace name."
+        examples: ["example-workspace"]
+      - id: project_name
+        type: string
+        stability: development
+        brief: "Current project name."
+        examples: ["example-project"]
+      - id: idle_band
+        type: string
+        stability: development
+        brief: "Time since the workspace latest change; unknown when the upstream timestamp is missing."
+        examples: ["0-7d", "7-30d"]
+      - id: setting
+        type: string
+        stability: development
+        brief: "Workspace setting the count is for."
+        examples: ["queue_all_runs", "speculative_enabled"]
+      - id: enabled
+        type: string
+        stability: development
+        brief: "Whether the counted item is enabled."
+        examples: ["true", "false"]
+      - id: terraform_version_minor
+        type: string
+        stability: development
+        brief: "Terraform MAJOR.MINOR version (for a constraint, the first version in it), latest, or unknown when the setting is empty or unparseable."
+        examples: ["0.11", "0.12"]
+      - id: version_constraint
+        type: string
+        stability: development
+        brief: "Whether the workspace pins an exact version or sets a constraint such as ~> 1.15 or latest."
+        examples: ["exact", "constraint"]
+      - id: workflow
+        type: string
+        stability: development
+        brief: "vcs when the workspace has a VCS repository, otherwise api_or_cli."
+        examples: ["vcs", "api_or_cli"]
+      - id: vcs_provider
+        type: string
+        stability: development
+        brief: "VCS provider."
+        examples: ["github", "github_enterprise"]
+      - id: phase
+        type: string
+        stability: development
+        brief: "Phase of a run, plan or apply."
+        examples: ["pending", "queued"]
+      - id: outcome
+        type: string
+        stability: development
+        brief: "How the counted item ended."
+        examples: ["applied", "planned_and_finished"]
+      - id: operation
+        type: string
+        stability: development
+        brief: "Run operation type."
+        examples: ["plan_apply", "plan_only"]
+      - id: source
+        type: string
+        stability: development
+        brief: "Where a run or configuration version came from."
+        examples: ["tfe-configuration-version", "tfe-api"]
+      - id: result
+        type: string
+        stability: development
+        brief: "Result of an assessment or policy evaluation."
+        examples: ["clean", "drifted"]
+      - id: drift_state
+        type: string
+        stability: development
+        brief: "Assessment resource classification. Unknown counts produce no point."
+        examples: ["drifted", "undrifted"]
+      - id: pool
+        type: string
+        stability: development
+        brief: "Agent pool identifier."
+        examples: ["apool-example-01"]
+      - id: status
+        type: string
+        stability: development
+        brief: "Status of the counted item."
+        examples: ["idle", "busy"]
+      - id: enforcement
+        type: string
+        stability: development
+        brief: "Enforcement level."
+        examples: ["advisory", "soft_mandatory"]
+      - id: expiry_band
+        type: string
+        stability: development
+        brief: "Time left until expiry, in bands."
+        examples: ["expired", "0-7d"]
+      - id: currency
+        type: string
+        stability: development
+        brief: "ISO-4217 currency code."
+        examples: ["USD", "EUR"]
+      - id: coverage
+        type: string
+        stability: development
+        brief: "Collector visibility and freshness state."
+        examples: ["healthy", "partial"]
+      - id: failure_class
+        type: string
+        stability: development
+        brief: "Scheduler failure class of the collector's last run."
+        examples: ["none", "transient"]
+      - id: route_template
+        type: string
+        stability: development
+        brief: "Bounded upstream API route template (never a raw URL)."
+        examples: ["explorer_workspaces", "organizations_workspaces"]
+      - id: status_class
+        type: string
+        stability: development
+        brief: "HTTP response status class or transport outcome."
+        examples: ["2xx", "3xx"]
+      - id: signal
+        type: string
+        stability: development
+        brief: "Affected OpenTelemetry signal."
+        examples: ["metrics", "logs"]
+      - id: reason
+        type: string
+        stability: development
+        brief: "Why the counted item was dropped, rejected or failed."
+        examples: ["queue_full", "timeout"]
+      - id: entity_type
+        type: string
+        stability: development
+        brief: "Bounded entity category subject to admission."
+        examples: ["workspace", "project"]
+      - id: visibility
+        type: string
+        stability: development
+        brief: "Team visibility scope."
+        examples: ["organization", "secret"]
+      - id: token_access
+        type: string
+        stability: development
+        brief: "Whether the team's authentication tokens endpoint was accessible."
+        examples: ["accessible", "denied"]
+      - id: member_type
+        type: string
+        stability: development
+        brief: "Membership account category when reported separately."
+        examples: ["user", "service_account"]
+      - id: grant_type
+        type: string
+        stability: development
+        brief: "Category of team access grant."
+        examples: ["organization_access", "token_management"]
+      - id: token_type
+        type: string
+        stability: development
+        brief: "Authentication token category."
+        examples: ["organization", "team"]
+      - id: global
+        type: string
+        stability: development
+        brief: "Whether the counted item applies to the whole organisation."
+        examples: ["true", "false"]
+      - id: access
+        type: string
+        stability: development
+        brief: "Team access level on the project; unknown holds any value outside the documented levels."
+        examples: ["read", "write"]
+      - id: age_bucket
+        type: string
+        stability: development
+        brief: "Team token age bucket."
+        examples: ["0-30d", "30-90d"]
+      - id: kind
+        type: string
+        stability: development
+        brief: "Policy framework kind."
+        examples: ["sentinel", "opa"]
+      - id: policy_scope
+        type: string
+        stability: development
+        brief: "Policy set attachment scope."
+        examples: ["global", "project"]
+      - id: overridable
+        type: string
+        stability: development
+        brief: "Whether a policy failure can be overridden."
+        examples: ["true", "false"]
+      - id: policy_kind
+        type: string
+        stability: development
+        brief: "Policy framework kind."
+        examples: ["sentinel", "opa"]
+      - id: stage
+        type: string
+        stability: development
+        brief: "Run stage the policy evaluation or run task belongs to."
+        examples: ["pre_plan", "post_plan"]
+      - id: has_changes
+        type: string
+        stability: development
+        brief: "Whether the plan reported infrastructure or output changes."
+        examples: ["true", "false"]
+      - id: change_type
+        type: string
+        stability: development
+        brief: "Resource operation category."
+        examples: ["addition", "change"]
+      - id: failure_reason
+        type: string
+        stability: development
+        brief: "Bounded upload or fetch failure reason classification (never raw error text)."
+        examples: ["vcs_fetch_failed", "upload_timeout"]
+      - id: module
+        type: string
+        stability: development
+        brief: "Private registry module coordinate, non_registry or other."
+        examples: ["example-org/network/aws"]
+      - id: module_version
+        type: string
+        stability: development
+        brief: "Exact semantic version, unknown or other."
+        examples: ["1.2.0"]
+      - id: source_type
+        type: string
+        stability: development
+        brief: "Where a module or dependency comes from."
+        examples: ["private", "public"]
+      - id: version_status
+        type: string
+        stability: development
+        brief: "Comparison with the latest known stable version."
+        examples: ["current", "outdated"]
+      - id: adoption
+        type: string
+        stability: development
+        brief: "Whether all uses are on the latest stable version."
+        examples: ["latest", "other"]
+      - id: dependency_kind
+        type: string
+        stability: development
+        brief: "Kind of registered package or dependency."
+        examples: ["module", "provider"]
+      - id: auto_apply
+        type: string
+        stability: development
+        brief: "Workspace auto-apply setting."
+        examples: ["enabled", "disabled"]
+      - id: retention_mode
+        type: string
+        stability: development
+        brief: "Workspace data retention policy mode derived from safe metadata."
+        examples: ["delete_older", "dont_delete"]
+      - id: vcs_state
+        type: string
+        stability: development
+        brief: "Workspace VCS connection state without exposing repository identifiers or URLs."
+        examples: ["connected", "disconnected"]
+      - id: direction
+        type: string
+        stability: development
+        brief: "Direction of a run trigger or of a resource count change."
+        examples: ["inbound", "outbound"]
+      - id: attachment_scope
+        type: string
+        stability: development
+        brief: "Variable set attachment scope (global, project, or workspace)."
+        examples: ["global", "project"]
+      - id: delivery_status
+        type: string
+        stability: development
+        brief: "Notification delivery metadata status."
+        examples: ["excluded", "unavailable"]
+      - id: primary
+        type: string
+        stability: development
+        brief: "Whether the HYOK configuration is marked primary."
+        examples: ["true", "false"]
+      - id: ceiling
+        type: string
+        stability: development
+        brief: "Bounded subscription or feature-set ceiling identifier."
+        examples: ["agents", "runs"]
+      - id: feature
+        type: string
+        stability: development
+        brief: "Bounded HCP Terraform feature entitlement or tier flag."
+        examples: ["assessments", "audit_logging"]
+      - id: level
+        type: string
+        stability: development
+        brief: "Bounded VCS event severity level."
+        examples: ["info", "warning"]
+      - id: suggested_action
+        type: string
+        stability: development
+        brief: "Bounded suggested remediation category (free-text messages and URLs are never emitted)."
+        examples: ["none", "reauthorize"]
+      - id: service_provider
+        type: string
+        stability: development
+        brief: "Bounded VCS OAuth service provider enum."
+        examples: ["github", "github_enterprise"]
+      - id: organization_scoped
+        type: string
+        stability: development
+        brief: "Whether the OAuth client is scoped to the whole organization."
+        examples: ["true", "false"]
+      - id: installation_type
+        type: string
+        stability: development
+        brief: "Bounded GitHub App installation target type."
+        examples: ["organization", "user"]
+      - id: health_status
+        type: string
+        stability: development
+        brief: "Bounded GitHub App installation health status derived from disconnected and suspended flags."
+        examples: ["connected", "disconnected"]
+      - id: hint_kind
+        type: string
+        stability: development
+        brief: "Reconciled hint kind (run, workspace, or assessment)."
+        examples: ["run", "workspace"]
+      - id: resource_type
+        type: string
+        stability: development
+        brief: "Audited resource type from the documented audit trail list."
+        examples: ["agent", "authentication_token"]
+      - id: action
+        type: string
+        stability: development
+        brief: "Audited action from the documented audit trail list."
+        examples: ["add_member", "add_team"]

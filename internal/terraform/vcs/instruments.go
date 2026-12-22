@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 )
 
 // CollectorName is the canonical collector stream name for VCS health.
@@ -11,20 +12,20 @@ const CollectorName = "vcs"
 
 // Canonical OTLP metric names exported by ExtraInstruments.
 const (
-	MetricVCSEventCount                 = "hcp.terraform.vcs.event.count"
-	MetricOAuthClientCount              = "hcp.terraform.oauth_client.count"
-	MetricOAuthClientAffectedWorkspaces = "hcp.terraform.oauth_client.affected_workspaces.count"
-	MetricGitHubAppInstallationCount    = "hcp.terraform.github_app.installation.count"
+	MetricVCSEventCount                 = semconv.TerraformVcsEventCountName
+	MetricOAuthClientCount              = semconv.TerraformOauthClientCountName
+	MetricOAuthClientAffectedWorkspaces = semconv.TerraformOauthClientAffectedWorkspacesCountName
+	MetricGitHubAppInstallationCount    = semconv.TerraformGithubAppInstallationCountName
 )
 
 // Bounded dimension attribute keys for VCS instruments.
 const (
-	AttrEventLevel         = "level"
-	AttrSuggestedAction    = "suggested_action"
-	AttrServiceProvider    = "service_provider"
-	AttrOrganizationScoped = "organization_scoped"
-	AttrInstallationType   = "installation_type"
-	AttrHealthStatus       = "health_status"
+	AttrEventLevel         = string(semconv.LevelKey)
+	AttrSuggestedAction    = string(semconv.SuggestedActionKey)
+	AttrServiceProvider    = string(semconv.ServiceProviderKey)
+	AttrOrganizationScoped = string(semconv.OrganizationScopedKey)
+	AttrInstallationType   = string(semconv.InstallationTypeKey)
+	AttrHealthStatus       = string(semconv.HealthStatusKey)
 )
 
 // Bounded enumeration values for VCS dimensions. Every slice includes
@@ -87,9 +88,9 @@ func ExtraInstruments() []telemetry.Instrument {
 	raw := []telemetry.Instrument{
 		{
 			Name:          MetricVCSEventCount,
-			Description:   "Number of visible organization VCS integration events grouped by severity level and bounded suggested action category.",
+			Description:   semconv.TerraformVcsEventCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{event}",
+			Unit:          semconv.TerraformVcsEventCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -114,9 +115,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricOAuthClientCount,
-			Description:   "Number of configured organization VCS OAuth clients grouped by service provider and organization-scoped posture.",
+			Description:   semconv.TerraformOauthClientCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{client}",
+			Unit:          semconv.TerraformOauthClientCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -141,9 +142,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricOAuthClientAffectedWorkspaces,
-			Description:   "Total affected workspaces reported across visible organization VCS OAuth clients by service provider and scope.",
+			Description:   semconv.TerraformOauthClientAffectedWorkspacesCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{workspace}",
+			Unit:          semconv.TerraformOauthClientAffectedWorkspacesCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
@@ -168,9 +169,9 @@ func ExtraInstruments() []telemetry.Instrument {
 		},
 		{
 			Name:          MetricGitHubAppInstallationCount,
-			Description:   "Number of organization GitHub App installations grouped by installation type and bounded connection health status.",
+			Description:   semconv.TerraformGithubAppInstallationCountDescription,
 			Kind:          telemetry.KindGauge,
-			Unit:          "{installation}",
+			Unit:          semconv.TerraformGithubAppInstallationCountUnit,
 			AllowedScopes: orgOnly,
 			Dimensions: []telemetry.DimensionSpec{
 				{
