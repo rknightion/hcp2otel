@@ -5,6 +5,8 @@ import 'semconv.just'
 # Keep this aligned with the vulnerability job in .github/workflows/ci.yml.
 # renovate: datasource=go depName=golang.org/x/vuln
 govulncheck_version := "v1.11.0"
+# renovate: datasource=go depName=gotest.tools/gotestsum
+gotestsum_version := "v1.13.0"
 
 # List available tasks.
 default:
@@ -75,11 +77,14 @@ test: build test-race
     ./bin/hcp2otel --version | grep -Ex 'hcp2otel .+'
     ./bin/hcp2otel --help
 
-# Run Go tests with the race detector.
+# Run Go tests with the race detector. GO_TEST_REPORT=<file> also writes a go test -json report.
 [group('check')]
 [no-exit-message]
 test-race:
-    pkgs=(); while IFS= read -r dir; do pkgs+=("$dir"); done < <(find . -name '*.go' -not -path './.tools/*' -not -path './codex/*' -not -path './vendor/*' -exec dirname {} + | sort -u); [ ${#pkgs[@]} -eq 0 ] || CGO_ENABLED=1 go test -race "${pkgs[@]}"
+    pkgs=(); while IFS= read -r dir; do pkgs+=("$dir"); done < <(find . -name '*.go' -not -path './.tools/*' -not -path './codex/*' -not -path './vendor/*' -exec dirname {} + | sort -u); [ ${#pkgs[@]} -eq 0 ] && exit 0; \
+    export CGO_ENABLED=1; \
+    if [ -z "${GO_TEST_REPORT:-}" ]; then go test -race "${pkgs[@]}"; \
+    else go run gotest.tools/gotestsum@{{ gotestsum_version }} --format standard-quiet --hide-summary=skipped --jsonfile "$GO_TEST_REPORT" -- -race "${pkgs[@]}"; fi
 
 # Verify module checksums and ensure go.mod and go.sum are tidy.
 [group('check')]

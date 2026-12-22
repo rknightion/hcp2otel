@@ -162,7 +162,7 @@ func TestProof_CompiledBinary_SignalSwitches(t *testing.T) {
 				}
 				return marker != nil && (!tc.health.logs || len(eventLogs(sink, healthEvent)) > 0)
 			})
-			proc.StopSIGTERM(t, 10*time.Second)
+			proc.StopSIGTERM(t)
 			for metric, want := range map[string]bool{
 				"hcp.terraform.workspace.info":             tc.names.metrics,
 				"hcp.terraform.project.info":               tc.names.metrics,
@@ -351,5 +351,5 @@ func TestProof_CompiledBinary_SnapshotRefreshWithoutExplorer(t *testing.T) {
 	if len(promIDs)+len(otlpIDs) != 0 || len(eventLogs(sink, moduleEvent)) != 0 {
 		t.Error("unexpected workspace metrics or module log")
 	}
-	proc.StopSIGTERM(t, 10*time.Second)
+	proc.StopSIGTERM(t)
 }

@@ -21,7 +21,6 @@ import (
 
 const (
 	defaultVersion              = "dev"
-	defaultShutdownTimeout      = 15 * time.Second
 	defaultMaxOTLPMetricsPeriod = 15 * time.Second
 	defaultMinOTLPMetricsPeriod = 100 * time.Millisecond
 	defaultMaxOutboxDrainPeriod = 2 * time.Second
@@ -29,6 +28,10 @@ const (
 	defaultMaxStateSavePeriod   = 30 * time.Second
 	defaultMinStateSavePeriod   = 250 * time.Millisecond
 )
+
+// DefaultShutdownTimeout bounds graceful shutdown unless WithShutdownTimeout
+// sets another value.
+const DefaultShutdownTimeout = 15 * time.Second
 
 // CollectorDependencies exposes the shared composed dependencies of a Service
 // to pluggable collector factories (such as run detail, policy, cost, or future
