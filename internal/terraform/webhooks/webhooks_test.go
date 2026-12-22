@@ -492,13 +492,18 @@ func TestOversizedPayloadRejectedWithoutFullBuffering(t *testing.T) {
 	}
 
 	// 2. Streaming/chunked oversized body (ContentLength == -1) via httptest.NewTLSServer
-	// with a counting reader proves the handler stops reading once MaxBytesReader trips.
-	ts := httptest.NewTLSServer(srv.Handler())
+	// proves the handler stops reading once MaxBytesReader trips. Count what the
+	// handler reads: the client also counts what sits in the socket buffers, which
+	// can be several MiB.
+	var readBytes atomic.Int64
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = &countingBody{ReadCloser: r.Body, read: &readBytes}
+		srv.Handler().ServeHTTP(w, r)
+	}))
 	t.Cleanup(ts.Close)
 
 	const totalStream = 4 << 20 // 4 MiB
-	var readBytes atomic.Int64
-	streamReader := &countingZeroReader{limit: totalStream, read: &readBytes}
+	streamReader := io.LimitReader(zeroReader{}, totalStream)
 
 	req, err := http.NewRequest(http.MethodPost, ts.URL+"/webhooks/terraform/example-org", streamReader)
 	if err != nil {
@@ -530,27 +535,22 @@ func TestOversizedPayloadRejectedWithoutFullBuffering(t *testing.T) {
 	}
 }
 
-type countingZeroReader struct {
-	limit int64
-	sent  int64
-	read  *atomic.Int64
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
-func (r *countingZeroReader) Read(p []byte) (int, error) {
-	if r.sent >= r.limit {
-		return 0, io.EOF
-	}
-	rem := r.limit - r.sent
-	n := len(p)
-	if int64(n) > rem {
-		n = int(rem)
-	}
-	for i := range n {
-		p[i] = 'x'
-	}
-	r.sent += int64(n)
-	r.read.Add(int64(n))
-	return n, nil
+type countingBody struct {
+	io.ReadCloser
+	read *atomic.Int64
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.read.Add(int64(n))
+	return n, err
 }
 
 func TestReplaySuppressionBoundedAndReorderedDeliveries(t *testing.T) {
