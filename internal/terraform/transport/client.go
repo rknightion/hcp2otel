@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -624,6 +625,9 @@ type OrgClientOptions struct {
 	BudgetHook       BudgetHook
 	Observer         RequestObserver
 	ReadErrorHook    ReadErrorHook
+	// NewBaseTransport supplies a separate underlying transport for each
+	// client. If nil, each client uses the default transport construction.
+	NewBaseTransport func() http.RoundTripper
 }
 
 // OrgClients groups the strictly isolated transport clients for a single
@@ -643,24 +647,32 @@ func NewOrgClients(org config.OrganizationConfig, opts OrgClientOptions) (*OrgCl
 	orgName := org.EffectiveName()
 	principal := org.EffectivePrincipal()
 
-	apiClient, err := NewClient(ClientConfig{
-		Origin:           org.EffectiveAPIURL(),
-		Organization:     orgName,
-		Principal:        principal,
-		AuthScope:        AuthScopeAPI,
-		Token:            org.Token,
-		UserAgent:        opts.UserAgent,
-		Version:          opts.Version,
-		RequestTimeout:   opts.RequestTimeout,
-		MaxResponseBytes: opts.MaxResponseBytes,
-		MaxPages:         opts.MaxPages,
-		Retry:            opts.Retry,
-		Clock:            opts.Clock,
-		Sleep:            opts.Sleep,
-		BudgetHook:       opts.BudgetHook,
-		Observer:         opts.Observer,
-		ReadErrorHook:    opts.ReadErrorHook,
-	})
+	clientConfig := func(origin string, scope AuthScope, token config.Secret) ClientConfig {
+		cfg := ClientConfig{
+			Origin:           origin,
+			Organization:     orgName,
+			Principal:        principal,
+			AuthScope:        scope,
+			Token:            token,
+			UserAgent:        opts.UserAgent,
+			Version:          opts.Version,
+			RequestTimeout:   opts.RequestTimeout,
+			MaxResponseBytes: opts.MaxResponseBytes,
+			MaxPages:         opts.MaxPages,
+			Retry:            opts.Retry,
+			Clock:            opts.Clock,
+			Sleep:            opts.Sleep,
+			BudgetHook:       opts.BudgetHook,
+			Observer:         opts.Observer,
+			ReadErrorHook:    opts.ReadErrorHook,
+		}
+		if opts.NewBaseTransport != nil {
+			cfg.BaseTransport = opts.NewBaseTransport()
+		}
+		return cfg
+	}
+
+	apiClient, err := NewClient(clientConfig(org.EffectiveAPIURL(), AuthScopeAPI, org.Token))
 	if err != nil {
 		return nil, fmt.Errorf("organization %q api client: %w", orgName, err)
 	}
@@ -676,24 +688,7 @@ func NewOrgClients(org config.OrganizationConfig, opts OrgClientOptions) (*OrgCl
 		if auditOrigin == "" {
 			auditOrigin = org.EffectiveAPIURL()
 		}
-		auditClient, err := NewAuditClient(ClientConfig{
-			Origin:           auditOrigin,
-			Organization:     orgName,
-			Principal:        principal,
-			AuthScope:        AuthScopeAudit,
-			Token:            org.Audit.Token,
-			UserAgent:        opts.UserAgent,
-			Version:          opts.Version,
-			RequestTimeout:   opts.RequestTimeout,
-			MaxResponseBytes: opts.MaxResponseBytes,
-			MaxPages:         opts.MaxPages,
-			Retry:            opts.Retry,
-			Clock:            opts.Clock,
-			Sleep:            opts.Sleep,
-			BudgetHook:       opts.BudgetHook,
-			Observer:         opts.Observer,
-			ReadErrorHook:    opts.ReadErrorHook,
-		})
+		auditClient, err := NewAuditClient(clientConfig(auditOrigin, AuthScopeAudit, org.Audit.Token))
 		if err != nil {
 			return nil, fmt.Errorf("organization %q audit client: %w", orgName, err)
 		}
@@ -705,24 +700,7 @@ func NewOrgClients(org config.OrganizationConfig, opts OrgClientOptions) (*OrgCl
 		if nmOrigin == "" {
 			nmOrigin = config.DefaultNativeMetricsAPIURL
 		}
-		nmClient, err := NewNativeMetricsClient(ClientConfig{
-			Origin:           nmOrigin,
-			Organization:     orgName,
-			Principal:        principal,
-			AuthScope:        AuthScopeNativeMetrics,
-			Token:            org.NativeMetrics.Token,
-			UserAgent:        opts.UserAgent,
-			Version:          opts.Version,
-			RequestTimeout:   opts.RequestTimeout,
-			MaxResponseBytes: opts.MaxResponseBytes,
-			MaxPages:         opts.MaxPages,
-			Retry:            opts.Retry,
-			Clock:            opts.Clock,
-			Sleep:            opts.Sleep,
-			BudgetHook:       opts.BudgetHook,
-			Observer:         opts.Observer,
-			ReadErrorHook:    opts.ReadErrorHook,
-		})
+		nmClient, err := NewNativeMetricsClient(clientConfig(nmOrigin, AuthScopeNativeMetrics, org.NativeMetrics.Token))
 		if err != nil {
 			return nil, fmt.Errorf("organization %q native metrics client: %w", orgName, err)
 		}

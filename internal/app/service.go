@@ -284,10 +284,19 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 	if so.transportRetry != nil {
 		clientOpts.Retry = *so.transportRetry
 	}
+	if otlpPipeline.TracesEnabled() {
+		clientOpts.NewBaseTransport = func() http.RoundTripper {
+			base := http.DefaultTransport
+			if dt, ok := base.(*http.Transport); ok && dt != nil {
+				base = dt.Clone()
+			}
+			return otlpPipeline.HTTPTransport(base)
+		}
+	}
 
 	orgClients := make(map[string]*transport.OrgClients, len(normCfg.Terraform.Organizations))
 	for _, org := range normCfg.Terraform.Organizations {
-		oc, clientErr := buildOrgClients(org, clientOpts, otlpPipeline)
+		oc, clientErr := transport.NewOrgClients(org, clientOpts)
 		if clientErr != nil {
 			return nil, fmt.Errorf("app: build transport clients for %q: %w", org.EffectiveName(), clientErr)
 		}
@@ -1529,116 +1538,6 @@ func populateProgrammaticOTLP(cfg *config.Config) {
 	resolve(&cfg.OTLP.Resolved.Metrics, cfg.OTLP.MetricsEnabled(), cfg.OTLP.Metrics)
 	resolve(&cfg.OTLP.Resolved.Logs, cfg.OTLP.LogsEnabled(), cfg.OTLP.Logs)
 	resolve(&cfg.OTLP.Resolved.Traces, cfg.OTLP.TracesEnabled(), cfg.OTLP.Traces)
-}
-
-func buildOrgClients(org config.OrganizationConfig, opts transport.OrgClientOptions, pipe *otlp.Pipeline) (*transport.OrgClients, error) {
-	if pipe == nil || !pipe.TracesEnabled() {
-		return transport.NewOrgClients(org, opts)
-	}
-
-	orgName := org.EffectiveName()
-	principal := org.EffectivePrincipal()
-	tracedBase := func() http.RoundTripper {
-		return pipe.HTTPTransport(cloneDefaultHTTPTransport())
-	}
-
-	apiClient, err := transport.NewClient(transport.ClientConfig{
-		Origin:           org.EffectiveAPIURL(),
-		Organization:     orgName,
-		Principal:        principal,
-		AuthScope:        transport.AuthScopeAPI,
-		Token:            org.Token,
-		UserAgent:        opts.UserAgent,
-		Version:          opts.Version,
-		RequestTimeout:   opts.RequestTimeout,
-		MaxResponseBytes: opts.MaxResponseBytes,
-		MaxPages:         opts.MaxPages,
-		Retry:            opts.Retry,
-		Clock:            opts.Clock,
-		Sleep:            opts.Sleep,
-		BudgetHook:       opts.BudgetHook,
-		Observer:         opts.Observer,
-		ReadErrorHook:    opts.ReadErrorHook,
-		BaseTransport:    tracedBase(),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("organization %q api client: %w", orgName, err)
-	}
-
-	bundle := &transport.OrgClients{
-		Organization: orgName,
-		Principal:    principal,
-		API:          apiClient,
-	}
-
-	if org.Audit.Enabled {
-		auditOrigin := org.Audit.APIURL
-		if auditOrigin == "" {
-			auditOrigin = org.EffectiveAPIURL()
-		}
-		auditClient, err := transport.NewAuditClient(transport.ClientConfig{
-			Origin:           auditOrigin,
-			Organization:     orgName,
-			Principal:        principal,
-			AuthScope:        transport.AuthScopeAudit,
-			Token:            org.Audit.Token,
-			UserAgent:        opts.UserAgent,
-			Version:          opts.Version,
-			RequestTimeout:   opts.RequestTimeout,
-			MaxResponseBytes: opts.MaxResponseBytes,
-			MaxPages:         opts.MaxPages,
-			Retry:            opts.Retry,
-			Clock:            opts.Clock,
-			Sleep:            opts.Sleep,
-			BudgetHook:       opts.BudgetHook,
-			Observer:         opts.Observer,
-			ReadErrorHook:    opts.ReadErrorHook,
-			BaseTransport:    tracedBase(),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("organization %q audit client: %w", orgName, err)
-		}
-		bundle.Audit = auditClient
-	}
-
-	if org.NativeMetrics.Enabled {
-		nmOrigin := org.NativeMetrics.APIURL
-		if nmOrigin == "" {
-			nmOrigin = config.DefaultNativeMetricsAPIURL
-		}
-		nmClient, err := transport.NewNativeMetricsClient(transport.ClientConfig{
-			Origin:           nmOrigin,
-			Organization:     orgName,
-			Principal:        principal,
-			AuthScope:        transport.AuthScopeNativeMetrics,
-			Token:            org.NativeMetrics.Token,
-			UserAgent:        opts.UserAgent,
-			Version:          opts.Version,
-			RequestTimeout:   opts.RequestTimeout,
-			MaxResponseBytes: opts.MaxResponseBytes,
-			MaxPages:         opts.MaxPages,
-			Retry:            opts.Retry,
-			Clock:            opts.Clock,
-			Sleep:            opts.Sleep,
-			BudgetHook:       opts.BudgetHook,
-			Observer:         opts.Observer,
-			ReadErrorHook:    opts.ReadErrorHook,
-			BaseTransport:    tracedBase(),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("organization %q native metrics client: %w", orgName, err)
-		}
-		bundle.NativeMetrics = nmClient
-	}
-
-	return bundle, nil
-}
-
-func cloneDefaultHTTPTransport() http.RoundTripper {
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		return dt.Clone()
-	}
-	return http.DefaultTransport
 }
 
 func resolveLoopIntervals(cfg config.Config, so serviceOptions) (metricsInt, outboxInt, stateInt time.Duration) {
