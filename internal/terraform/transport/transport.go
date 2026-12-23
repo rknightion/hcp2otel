@@ -768,7 +768,11 @@ func (b *baseClient) executeGETWithRetry(
 
 		statusClass := StatusClassFromHTTP(statusCode)
 
-		if readErr != nil {
+		// The status alone classifies a 429. An unreadable or oversized body carries
+		// on below, so its Retry-After reaches the budget and the scheduler.
+		limited := statusCode == http.StatusTooManyRequests
+
+		if readErr != nil && !limited {
 			te := b.classifyTransportError(ctx, attemptCtx, route, attempt, readErr)
 			te.StatusCode = statusCode
 			b.observe(ctx, RequestEvent{
@@ -795,7 +799,7 @@ func (b *baseClient) executeGETWithRetry(
 			return nil, te
 		}
 
-		if oversized {
+		if oversized && !limited {
 			te := &Error{
 				Class:         ClassMalformed,
 				AuthScope:     b.scope,
