@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rknightion/hcp2otel/internal/app"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/registry"
 )
@@ -25,6 +26,23 @@ func referenceCatalogue(t *testing.T) *telemetry.Catalogue {
 		t.Fatal(err)
 	}
 	return cat
+}
+
+func TestMetricReferenceCoversServiceCatalogue(t *testing.T) {
+	cat, err := app.BuildCatalogue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "metrics.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(raw)
+	for _, inst := range cat.Instruments() {
+		if !strings.Contains(doc, "\n### `"+inst.Name+"`\n") {
+			t.Errorf("metric reference missing service family %q", inst.Name)
+		}
+	}
 }
 
 func TestMetricReferenceUpToDate(t *testing.T) {
