@@ -482,6 +482,8 @@ func (c *Collector) CollectAt(
 	}
 
 	toFetch := c.popPendingBatch(st)
+	// Compact earlier unresolved items into the consumed prefix for cancellation recovery.
+	unresolved := toFetch[:0]
 
 	var (
 		attempted        int
@@ -498,11 +500,11 @@ func (c *Collector) CollectAt(
 		deniedItems      []pendingFetch
 	)
 
-	for idx, item := range toFetch {
+	for ; len(toFetch) > 0; toFetch = toFetch[1:] {
 		if ctx.Err() != nil {
-			c.requeueFront(st, append([]pendingFetch{item}, toFetch[idx+1:]...))
-			return CollectResult{}, ctx.Err()
+			break
 		}
+		item := toFetch[0]
 
 		// Skip duplicate fetch if an earlier item in the batch already resolved
 		// this cost estimate to a terminal status.
@@ -535,8 +537,7 @@ func (c *Collector) CollectAt(
 		}
 
 		if ctx.Err() != nil {
-			c.requeueFront(st, append([]pendingFetch{item}, toFetch[idx+1:]...))
-			return CollectResult{}, ctx.Err()
+			break
 		}
 
 		var te *transport.Error
@@ -546,24 +547,27 @@ func (c *Collector) CollectAt(
 			c.recordUnavailable404(st, item, collectedAt)
 			continue
 		}
-		if transport.IsDenied(err) {
-			failed++
+		failed++
+		switch {
+		case transport.IsDenied(err):
 			sawDenied = true
 			lastDeniedErr = sanitizeTransportError(err)
 			deniedItems = append(deniedItems, item)
-			continue
-		}
-		if transport.IsRetryable(err) {
-			failed++
+		case transport.IsRetryable(err):
 			sawTransient = true
 			lastTransientErr = sanitizeTransportError(err)
 			retryItems = append(retryItems, item)
+		default:
+			sawMalformed = true
+			c.applyNonFetchStatus(st, item, StatusUnknown, false, collectedAt)
 			continue
 		}
+		unresolved = append(unresolved, item)
+	}
 
-		failed++
-		sawMalformed = true
-		c.applyNonFetchStatus(st, item, StatusUnknown, false, collectedAt)
+	if len(toFetch) > 0 {
+		c.requeueFront(st, append(unresolved, toFetch...))
+		return CollectResult{}, ctx.Err()
 	}
 
 	if len(retryItems) > 0 {

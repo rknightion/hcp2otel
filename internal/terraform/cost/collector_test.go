@@ -3,6 +3,7 @@ package cost_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -1449,6 +1450,148 @@ func TestRestartRestoresTrackedEstimatesAndPendingRetries(t *testing.T) {
 			t.Fatalf("expected restored complete count 1, got %+v", res2.StatusCounts)
 		}
 	})
+}
+
+func TestCancelledCostBatchPreservesRetriesThroughRestart(t *testing.T) {
+	const (
+		done            = "ce-done"
+		transient       = "ce-transient"
+		denied          = "ce-denied"
+		interrupted     = "ce-interrupted"
+		tail            = "ce-tail"
+		seed            = "seed"
+		cancelBatch     = "cancel batch"
+		checkpointBatch = "checkpoint batch"
+		restarted       = "restarted"
+	)
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	cat := extendedCatalogue(t)
+	cpDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	phase := seed
+	var requests []string
+	nextPhase := func(next string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := requests
+		requests, phase = nil, next
+		return got
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/v2/cost-estimates/")
+		mu.Lock()
+		requests = append(requests, id)
+		current := phase
+		mu.Unlock()
+		switch {
+		case current == cancelBatch && id == interrupted:
+			cancel()
+			return
+		case current == cancelBatch && id == denied:
+			w.WriteHeader(http.StatusForbidden)
+			return
+		case current == cancelBatch && id == transient,
+			current == checkpointBatch && (id == transient || id == denied):
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		status := "finished"
+		if current == seed {
+			status = "pending"
+		}
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		fmt.Fprintf(w, `{"data":{"id":%q,"type":"cost-estimates","attributes":{"status":%q,"delta-monthly-cost":"1.00"}}}`, id, status)
+	}))
+	t.Cleanup(ts.Close)
+	org := config.OrganizationConfig{Name: "example", ID: "org-1", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.Name, clk)
+	openCollector := func() (*cost.Collector, *checkpoint.Store, *snapshot.Store) {
+		t.Helper()
+		cp, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cp.Close() })
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		collector, err := cost.NewCollector(cost.Config{
+			Writer: store, Checkpoints: cp, Catalogue: cat, Clock: clk.Now, MaxFetchesPerTick: 5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return collector, cp, store
+	}
+
+	collector, cp, _ := openCollector()
+	job := collector.Job(org, client)
+	notify := func(status string, ids ...string) {
+		var changes []runs.ChangedRun
+		for _, id := range ids {
+			changes = append(changes, runs.ChangedRun{ObservedAt: clk.Now(), Run: runs.RunRecord{
+				ID: "run-" + id, OrganizationID: org.ID, WorkspaceID: "ws-" + id, ProjectID: "prj-1",
+				Status: status, CostEstimateID: id,
+			}})
+		}
+		collector.OnRunsChanged(context.Background(), org, changes)
+	}
+	// Cache non-terminal estimates so restart cannot reconstruct lost retries from missing estimates.
+	notify("planning", transient, denied)
+	if err := job.Run(context.Background(), scheduler.RunContext{}); err != nil {
+		t.Fatalf("seed pending estimates: %v", err)
+	}
+	nextPhase(cancelBatch)
+	clk.Advance(time.Minute)
+	notify("applied", done, transient, denied, interrupted, tail)
+	if err := job.Run(ctx, scheduler.RunContext{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled job: got %v, want context.Canceled", err)
+	}
+	if got, want := nextPhase(checkpointBatch), []string{done, transient, denied, interrupted}; !slices.Equal(got, want) {
+		t.Fatalf("cancelled batch: got %v, want %v", got, want)
+	}
+
+	// The interrupted and untouched requests now succeed while the earlier two still need retries.
+	checkpointAt := clk.Advance(time.Minute)
+	if err := job.Run(context.Background(), scheduler.RunContext{}); err != nil {
+		t.Fatalf("checkpoint job: %v", err)
+	}
+	key := cost.StreamKey(mustURLHost(t, ts.URL), org.ID)
+	if cursor, ok, err := cp.Cursor(key); err != nil || !ok || !cursor.UpdatedAt.Equal(checkpointAt) {
+		t.Fatalf("want checkpoint at %v, got %v (found=%v, err=%v)", checkpointAt, cursor.UpdatedAt, ok, err)
+	}
+	if err := cp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkpointRequests := nextPhase(restarted)
+
+	collector, _, store := openCollector()
+	job = collector.Job(org, client)
+	clk.Advance(time.Minute)
+	if err := job.Run(context.Background(), scheduler.RunContext{}); err != nil {
+		t.Fatalf("restarted job: %v", err)
+	}
+	if got, want := nextPhase(restarted), []string{transient, denied}; !slices.Equal(got, want) {
+		t.Fatalf("queued retries after restart: got %v, want %v", got, want)
+	}
+	if want := []string{transient, denied, interrupted, tail}; !slices.Equal(checkpointRequests, want) {
+		t.Fatalf("checkpoint batch: got %v, want %v", checkpointRequests, want)
+	}
+	counts := findObservations(store.ReadAt(clk.Now()).Gauges, cost.MetricCostEstimateCount, telemetry.ScopeOrganization)
+	if len(counts) != 1 || attrVal(counts[0], telemetry.AttrStatus) != string(cost.StatusComplete) || counts[0].Value != 5 {
+		t.Fatalf("want five complete estimates after restart, got %+v", counts)
+	}
+	clk.Advance(time.Minute)
+	if err := job.Run(context.Background(), scheduler.RunContext{}); err != nil {
+		t.Fatalf("job after retries drained: %v", err)
+	}
+	if got := nextPhase(restarted); len(got) != 0 {
+		t.Fatalf("duplicate fetches after retries drained: %v", got)
+	}
 }
 
 func TestInventoryReconciliationPrunesDisappearedWorkspaces(t *testing.T) {
