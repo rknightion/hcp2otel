@@ -30,6 +30,124 @@ func (t trackingRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	return t.base.RoundTrip(req)
 }
 
+// advanceWhenParked moves clk to its next deadline, but only when no loopback
+// HTTP call is mid-flight and every running worker has parked on a FakeClock
+// budget or retry timer. Otherwise it returns so that the caller can try again
+// with fresh stats. st is the caller's latest result from stats.
+func advanceWhenParked(
+	ctx context.Context,
+	clk *scheduler.FakeClock,
+	stats func() scheduler.SchedulerStats,
+	st scheduler.SchedulerStats,
+	inFlightHTTP *atomic.Int32,
+	horizon time.Time,
+) {
+	if inFlightHTTP.Load() > 0 {
+		runtime.Gosched()
+		return
+	}
+	needWaiters := st.ActiveWorkers
+	if st.SuspendedJobs > 0 || st.ActiveWorkers < len(st.Jobs) {
+		needWaiters++ // coordinator timer
+	}
+	if needWaiters > 0 && clk.Waiters() < needWaiters {
+		wctx, wcancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		_ = clk.WaitForWaiters(wctx, needWaiters)
+		wcancel()
+		return
+	}
+	if inFlightHTTP.Load() > 0 {
+		runtime.Gosched()
+		return
+	}
+	// st may predate a dispatch, and then needWaiters is too low for the timers
+	// counted above. Trust the count only if no job was dispatched or finished
+	// since st was read.
+	if cur := stats(); cur.TotalDispatches != st.TotalDispatches || cur.ActiveWorkers != st.ActiveWorkers {
+		return
+	}
+	next, ok := clk.NextDeadline()
+	if !ok || next.After(horizon) {
+		runtime.Gosched()
+		return
+	}
+	clk.Set(next)
+}
+
+// TestAdvanceWhenParkedRejectsStaleStats forces the order in which the driver
+// reads the stats, the coordinator then dispatches, and one job parks on the
+// clock while another is still working. Moving the clock there would let a
+// request start before a 429 that has already arrived is recorded.
+func TestAdvanceWhenParkedRejectsStaleStats(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(start)
+	sched, err := scheduler.New(scheduler.Config{
+		Workers:       2,
+		InitialJitter: scheduler.NoJitter,
+		Clock:         clk,
+		Rand:          scheduler.ZeroRand,
+	})
+	if err != nil {
+		t.Fatalf("scheduler.New: %v", err)
+	}
+
+	working := make(chan struct{})
+	release := make(chan struct{})
+	for id, run := range map[string]scheduler.JobFunc{
+		"parked": func(ctx context.Context, _ scheduler.RunContext) error {
+			return clk.Sleep(ctx, time.Second)
+		},
+		"working": func(ctx context.Context, _ scheduler.RunContext) error {
+			close(working)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return clk.Sleep(ctx, 2*time.Second)
+		},
+	} {
+		if err := sched.Register(scheduler.Job{
+			ID: id, Class: scheduler.ClassInventory, Interval: time.Hour, Run: run,
+		}); err != nil {
+			t.Fatalf("Register(%s): %v", id, err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stale := sched.Stats() // read before the coordinator dispatches
+	if err := sched.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sched.Stop()
+	select {
+	case <-working:
+	case <-ctx.Done():
+		t.Fatal("working job did not start")
+	}
+	if err := clk.WaitForWaiters(ctx, 1); err != nil {
+		t.Fatalf("WaitForWaiters(1): %v", err)
+	}
+
+	var inFlight atomic.Int32
+	horizon := start.Add(time.Minute)
+	advanceWhenParked(ctx, clk, sched.Stats, stale, &inFlight, horizon)
+	if got := clk.Now(); !got.Equal(start) {
+		t.Fatalf("clock moved to %v while a job was still working, want %v", got, start)
+	}
+
+	// Once both jobs are parked the same step must move the clock.
+	close(release)
+	if err := clk.WaitForWaiters(ctx, 2); err != nil {
+		t.Fatalf("WaitForWaiters(2): %v", err)
+	}
+	advanceWhenParked(ctx, clk, sched.Stats, sched.Stats(), &inFlight, horizon)
+	if got, want := clk.Now(), start.Add(time.Second); !got.Equal(want) {
+		t.Fatalf("clock = %v after both jobs parked, want %v", got, want)
+	}
+}
+
 // TestTwoOrganizationsSharedPrincipalEndToEnd proves with a single FakeClock,
 // the offline Terraform fixture server, the read-only transport, and the
 // scheduler/budget stack that:
@@ -288,32 +406,7 @@ func TestTwoOrganizationsSharedPrincipalEndToEnd(t *testing.T) {
 			t.Fatalf("timed out waiting for jobs: alphaWS=%d betaWS=%d alphaRuns=%d stats=%+v",
 				alphaWSDone.Load(), betaWSDone.Load(), alphaRunsDone.Load(), st)
 		}
-		// Wait until no loopback HTTP call is mid-flight and all running workers
-		// have parked on their FakeClock budget/retry timers before advancing virtual time.
-		if inFlightHTTP.Load() > 0 {
-			runtime.Gosched()
-			continue
-		}
-		needWaiters := st.ActiveWorkers
-		if st.SuspendedJobs > 0 || st.ActiveWorkers < len(st.Jobs) {
-			needWaiters++ // coordinator timer
-		}
-		if needWaiters > 0 && clk.Waiters() < needWaiters {
-			wctx, wcancel := context.WithTimeout(ctx, 20*time.Millisecond)
-			_ = clk.WaitForWaiters(wctx, needWaiters)
-			wcancel()
-			continue
-		}
-		if inFlightHTTP.Load() > 0 {
-			runtime.Gosched()
-			continue
-		}
-		next, ok := clk.NextDeadline()
-		if !ok || next.After(horizon) {
-			runtime.Gosched()
-			continue
-		}
-		clk.Set(next)
+		advanceWhenParked(ctx, clk, sched.Stats, st, &inFlightHTTP, horizon)
 	}
 
 	if alphaWSDone.Load() < 1 || betaWSDone.Load() < 1 || alphaRunsDone.Load() < 1 {
