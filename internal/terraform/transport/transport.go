@@ -768,22 +768,32 @@ func (b *baseClient) executeGETWithRetry(
 
 		statusClass := StatusClassFromHTTP(statusCode)
 
+		// Parsed before the body is judged: a 429 must pause for its stated time
+		// even when the body is unreadable or too large.
+		rateLimitReset, hasReset := ParseRateLimitReset(headers.Get("X-RateLimit-Reset"))
+		retryAfter, hasRetryAfter := ParseRetryAfter(headers.Get("Retry-After"), now)
+		if !hasRetryAfter && hasReset {
+			retryAfter = max(rateLimitReset.Sub(now), 0)
+		}
+
 		if readErr != nil {
 			te := b.classifyTransportError(ctx, attemptCtx, route, attempt, readErr)
 			te.StatusCode = statusCode
 			b.observe(ctx, RequestEvent{
-				Organization:  b.organization,
-				Principal:     b.principal,
-				AuthScope:     b.scope,
-				RouteTemplate: route.RouteTemplate,
-				PathTemplate:  route.PathTemplate,
-				StatusClass:   "error",
-				StatusCode:    statusCode,
-				ErrorClass:    te.Class,
-				Duration:      duration,
-				Attempt:       attempt,
-				Page:          pageNum,
-				Err:           te,
+				Organization:   b.organization,
+				Principal:      b.principal,
+				AuthScope:      b.scope,
+				RouteTemplate:  route.RouteTemplate,
+				PathTemplate:   route.PathTemplate,
+				StatusClass:    "error",
+				StatusCode:     statusCode,
+				ErrorClass:     te.Class,
+				RetryAfter:     retryAfter,
+				RateLimitReset: rateLimitReset,
+				Duration:       duration,
+				Attempt:        attempt,
+				Page:           pageNum,
+				Err:            te,
 			})
 			lastErr = te
 			if te.Class == ClassTransient && attempt < maxAttempts {
@@ -806,26 +816,22 @@ func (b *baseClient) executeGETWithRetry(
 				Message:       fmt.Sprintf("response body exceeded %d byte limit", b.maxResponseBytes),
 			}
 			b.observe(ctx, RequestEvent{
-				Organization:  b.organization,
-				Principal:     b.principal,
-				AuthScope:     b.scope,
-				RouteTemplate: route.RouteTemplate,
-				PathTemplate:  route.PathTemplate,
-				StatusClass:   statusClass,
-				StatusCode:    statusCode,
-				ErrorClass:    te.Class,
-				Duration:      duration,
-				Attempt:       attempt,
-				Page:          pageNum,
-				Err:           te,
+				Organization:   b.organization,
+				Principal:      b.principal,
+				AuthScope:      b.scope,
+				RouteTemplate:  route.RouteTemplate,
+				PathTemplate:   route.PathTemplate,
+				StatusClass:    statusClass,
+				StatusCode:     statusCode,
+				ErrorClass:     te.Class,
+				RetryAfter:     retryAfter,
+				RateLimitReset: rateLimitReset,
+				Duration:       duration,
+				Attempt:        attempt,
+				Page:           pageNum,
+				Err:            te,
 			})
 			return nil, te
-		}
-
-		rateLimitReset, hasReset := ParseRateLimitReset(headers.Get("X-RateLimit-Reset"))
-		retryAfter, hasRetryAfter := ParseRetryAfter(headers.Get("Retry-After"), now)
-		if !hasRetryAfter && hasReset {
-			retryAfter = max(rateLimitReset.Sub(now), 0)
 		}
 
 		if statusCode >= 200 && statusCode <= 299 {
