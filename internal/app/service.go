@@ -1487,75 +1487,11 @@ func restoreSnapshotState(checkpoints *checkpoint.Store, snapStore *snapshot.Sto
 
 func normalizeConfig(cfg config.Config) (config.Config, error) {
 	cfg.ApplyDefaults()
-	populateProgrammaticOTLP(&cfg)
+	cfg.OTLP.ResolveProgrammaticSignals()
 	if err := cfg.Validate(); err != nil {
 		return config.Config{}, err
 	}
 	return cfg, nil
-}
-
-// populateProgrammaticOTLP fills OTLP.Resolved when a Config was constructed
-// directly in Go code instead of via config.Load/LoadBytes, while preserving
-// any signals already resolved by config.Load.
-func populateProgrammaticOTLP(cfg *config.Config) {
-	if !cfg.OTLP.IsEnabled() {
-		return
-	}
-	resolve := func(dst *config.ResolvedOTLPSignal, enabled bool, sig config.OTLPSignalConfig) {
-		if dst.Endpoint != "" || !enabled {
-			return
-		}
-		endpoint := sig.Endpoint
-		signalSpecific := sig.Endpoint != ""
-		if endpoint == "" {
-			endpoint = cfg.OTLP.Endpoint
-		}
-		if endpoint == "" {
-			return
-		}
-		headers := make(map[string]config.Secret)
-		for k, v := range cfg.OTLP.Headers {
-			headers[k] = v
-		}
-		for k, v := range sig.Headers {
-			headers[k] = v
-		}
-		insecure := false
-		if sig.TLS.Insecure != nil {
-			insecure = *sig.TLS.Insecure
-		} else if cfg.OTLP.TLS.Insecure != nil {
-			insecure = *cfg.OTLP.TLS.Insecure
-		}
-		ca := sig.TLS.CAFile
-		if ca == "" {
-			ca = cfg.OTLP.TLS.CAFile
-		}
-		cert := sig.TLS.CertFile
-		if cert == "" {
-			cert = cfg.OTLP.TLS.CertFile
-		}
-		key := sig.TLS.KeyFile
-		if key == "" {
-			key = cfg.OTLP.TLS.KeyFile
-		}
-		*dst = config.ResolvedOTLPSignal{
-			Enabled:                true,
-			Endpoint:               endpoint,
-			EndpointSignalSpecific: signalSpecific,
-			Protocol:               cfg.OTLP.Protocol,
-			Headers:                headers,
-			Timeout:                cfg.OTLP.Timeout.Std(),
-			Compression:            cfg.OTLP.Compression,
-			Insecure:               insecure,
-			CAFile:                 ca,
-			CertFile:               cert,
-			KeyFile:                key,
-		}
-	}
-
-	resolve(&cfg.OTLP.Resolved.Metrics, cfg.OTLP.MetricsEnabled(), cfg.OTLP.Metrics)
-	resolve(&cfg.OTLP.Resolved.Logs, cfg.OTLP.LogsEnabled(), cfg.OTLP.Logs)
-	resolve(&cfg.OTLP.Resolved.Traces, cfg.OTLP.TracesEnabled(), cfg.OTLP.Traces)
 }
 
 func resolveLoopIntervals(cfg config.Config, so serviceOptions) (metricsInt, outboxInt, stateInt time.Duration) {
