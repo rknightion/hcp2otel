@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rknightion/hcp2otel/internal/app"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 )
 
@@ -131,7 +132,7 @@ func sampleObservationFor(t *testing.T, inst telemetry.Instrument) telemetry.Obs
 }
 
 func TestCatalogueGoldenOTLPAndPrometheus(t *testing.T) {
-	cat := telemetry.DefaultCatalogue()
+	base := telemetry.DefaultCatalogue()
 
 	// Ensure every built-in family is present.
 	requiredNames := []string{
@@ -172,14 +173,18 @@ func TestCatalogueGoldenOTLPAndPrometheus(t *testing.T) {
 		telemetry.MetricCardinalityExcluded,
 	}
 	for _, name := range requiredNames {
-		if _, ok := cat.Lookup(name); !ok {
+		if _, ok := base.Lookup(name); !ok {
 			t.Fatalf("default catalogue missing required instrument %q", name)
 		}
 	}
-	if count := len(cat.Instruments()); count != len(requiredNames) {
+	if count := len(base.Instruments()); count != len(requiredNames) {
 		t.Fatalf("default catalogue has %d instruments, want %d", count, len(requiredNames))
 	}
-	cat = referenceCatalogue(t)
+
+	cat, err := app.BuildCatalogue()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, family := range map[string]string{
 		"hcp.terraform.module.workspace.count":     "hcp_terraform_module_workspace_count",
 		"hcp.terraform.module.latest_version.info": "hcp_terraform_module_latest_version_info",

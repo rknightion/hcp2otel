@@ -14,10 +14,10 @@ func (c *Catalogue) RenderMarkdownReference() (string, error) {
 	var b strings.Builder
 
 	b.WriteString("---\nkind: reference\nreader: operator\n---\n\n")
-	b.WriteString("<!-- Code generated from internal/telemetry. DO NOT EDIT. -->\n")
+	b.WriteString("<!-- Code generated from the service catalogue. DO NOT EDIT. -->\n")
 	b.WriteString("<!-- Regenerate with: UPDATE_DOCS=1 go test ./internal/telemetry -run TestMetricReferenceUpToDate -->\n\n")
 	b.WriteString("# Metric Reference\n\n")
-	b.WriteString("This reference is generated from the `internal/telemetry` instrument catalogue.\n")
+	b.WriteString("This reference lists the metric families in the service catalogue, including opt-in families.\n")
 	b.WriteString("OTLP push and Prometheus pull expose the same observations; do not ingest both copies into the same backend without filtering.\n\n")
 
 	b.WriteString("## Resource identity\n\n")
@@ -28,9 +28,9 @@ func (c *Catalogue) RenderMarkdownReference() (string, error) {
 	b.WriteString("| `service.instance.id` | `service_instance_id` | Unique RFC 4122 UUID v4 per process |\n\n")
 
 	b.WriteString("## Scoping, cardinality and privacy rules\n\n")
-	b.WriteString("- Every scoped observation carries `hcp.organization.id` and a mandatory `scope` label (`organization`, `project`, `workspace`, or `global`). Filter to one `scope` before summing to avoid double-counting rollups.\n")
+	b.WriteString("- Each observation carries `scope` (`organization`, `project`, `workspace`, or `global`). Non-global observations also carry `hcp.organization.id`. Global observations carry no organisation, project or workspace ID. Filter to one `scope` before summing to avoid double-counting rollups.\n")
 	fmt.Fprintf(&b, "- Workspace-scoped series admit the first %d visible workspace IDs per organization by default (configurable down to 0) in deterministic `SHA-256(org_id || 0x00 || workspace_id)` order. Organization and project rollups always stay complete, and overflow is reported via `hcp2otel.cardinality.excluded`.\n", DefaultWorkspaceLimit)
-	b.WriteString("- Histograms stay at `organization` scope and declare explicit bucket boundaries.\n")
+	b.WriteString("- The family details list the allowed scopes and bucket boundaries for each histogram. Collection and HTTP request duration can use `global` scope while the organisation ID is unknown.\n")
 	b.WriteString("- Only the two inventory info gauges carry display names. They expose one current name per ID by default. Names retain spaces and Unicode, drop control characters and stop at 128 UTF-8 bytes. Disable `signals.names.metrics` if your naming scheme includes sensitive information.\n")
 	b.WriteString("- Module metrics use registry coordinates and versions. `signals.module_usage.limit` bounds their distinct pairs per organisation. Usage beyond that limit counts towards `other`.\n")
 	b.WriteString("- Keep run IDs, actor IDs, free text, URLs, arbitrary tags, token identifiers, emails, IPs and raw payloads off metrics.\n")
