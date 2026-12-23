@@ -644,7 +644,7 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 
 	orgID := org.ID
 	if orgID == "" {
-		if inv, ok := c.lookupInventory(org); ok && inv.OrganizationID != "" {
+		if inv, ok := inventory.LookupSnapshot(c.inventory, org); ok && inv.OrganizationID != "" {
 			orgID = inv.OrganizationID
 		}
 	}
@@ -675,7 +675,7 @@ func (c *Collector) resolveOrgContext(
 	st *orgRuntimeState,
 ) (resolvedOrgContext, error) {
 	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
-	inv, hasInv := c.lookupInventory(org)
+	inv, hasInv := inventory.LookupSnapshot(c.inventory, org)
 
 	orgID := org.ID
 	if orgID != "" && hasInv && inv.OrganizationID != "" && orgID != inv.OrganizationID {
@@ -758,21 +758,6 @@ func (c *Collector) fetchOrganizationID(
 		}
 	}
 	return orgID, nil
-}
-
-func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.OrgInventory, bool) {
-	if c.inventory == nil {
-		return inventory.OrgInventory{}, false
-	}
-	if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok {
-		return snap, true
-	}
-	if org.Name != "" && org.Name != org.EffectiveName() {
-		if snap, ok := c.inventory.Snapshot(org.Name); ok {
-			return snap, true
-		}
-	}
-	return inventory.OrgInventory{}, false
 }
 
 func (c *Collector) scanCutoff(cursor checkpoint.Cursor, hasCursor bool, collectedAt time.Time) time.Time {
