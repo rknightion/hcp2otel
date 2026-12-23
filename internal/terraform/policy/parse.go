@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/timestamps"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -277,8 +278,8 @@ func decodePolicySetResource(item transport.Resource, orgID string) (PolicySetRe
 		StackCount:       attrs.StackCount,
 		Versioned:        attrs.Versioned,
 		AgentEnabled:     attrs.AgentEnabled,
-		CreatedAt:        parseOptionalTime(attrs.CreatedAt),
-		UpdatedAt:        parseOptionalTime(attrs.UpdatedAt),
+		CreatedAt:        timestamps.ParseOptional(attrs.CreatedAt),
+		UpdatedAt:        timestamps.ParseOptional(attrs.UpdatedAt),
 	}, nil
 }
 
@@ -621,9 +622,9 @@ func decodePolicySetOutcomeResource(
 	rawStatus := normalizeRawToken(attrs.Status)
 	explicitEnf := NormalizePolicyEnforcement(attrs.EnforcementLevel)
 
-	sourceTime := parseOptionalTime(attrs.UpdatedAt)
+	sourceTime := timestamps.ParseOptional(attrs.UpdatedAt)
 	if sourceTime.IsZero() {
-		sourceTime = parseOptionalTime(attrs.CreatedAt)
+		sourceTime = timestamps.ParseOptional(attrs.CreatedAt)
 	}
 	if sourceTime.IsZero() {
 		sourceTime = parent.SourceTime
@@ -747,7 +748,7 @@ func decodeTaskResultOutcomeResource(
 		}
 	}
 
-	sourceTime := parseOptionalTime(attrs.CreatedAt)
+	sourceTime := timestamps.ParseOptional(attrs.CreatedAt)
 	if sourceTime.IsZero() {
 		sourceTime = parent.SourceTime
 	}
@@ -800,32 +801,18 @@ func normalizeRawToken(raw string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "_")
 }
 
-func parseOptionalTime(raw string) time.Time {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return time.Time{}
-	}
-	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-		return t.UTC()
-	}
-	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
-		return t.UTC()
-	}
-	return time.Time{}
-}
-
 func bestTimestamp(statusTimestamps map[string]string, updatedAt, createdAt, rawStatus string) time.Time {
 	if len(statusTimestamps) > 0 && rawStatus != "" {
 		hyphenKey := strings.ReplaceAll(rawStatus, "_", "-") + "-at"
 		if raw, ok := statusTimestamps[hyphenKey]; ok {
-			if t := parseOptionalTime(raw); !t.IsZero() {
+			if t := timestamps.ParseOptional(raw); !t.IsZero() {
 				return t
 			}
 		}
 		// Pick the latest valid status timestamp if the exact key wasn't matched.
 		var latest time.Time
 		for _, raw := range statusTimestamps {
-			if t := parseOptionalTime(raw); t.After(latest) {
+			if t := timestamps.ParseOptional(raw); t.After(latest) {
 				latest = t
 			}
 		}
@@ -833,10 +820,10 @@ func bestTimestamp(statusTimestamps map[string]string, updatedAt, createdAt, raw
 			return latest
 		}
 	}
-	if t := parseOptionalTime(updatedAt); !t.IsZero() {
+	if t := timestamps.ParseOptional(updatedAt); !t.IsZero() {
 		return t
 	}
-	return parseOptionalTime(createdAt)
+	return timestamps.ParseOptional(createdAt)
 }
 
 // sanitizeTransportError strips raw upstream JSON:API error details and
