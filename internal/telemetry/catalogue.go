@@ -429,6 +429,21 @@ func (c *Catalogue) Lookup(name string) (Instrument, bool) {
 	return inst.Clone(), true
 }
 
+// LookupDimensionSpec returns a detached dimension specification. It uses
+// collector to prefix diagnostics for missing instruments or dimensions.
+func (c *Catalogue) LookupDimensionSpec(collector, instrument, key string) (DimensionSpec, error) {
+	dimensions, ok := c.dimsByName[instrument]
+	if !ok {
+		return DimensionSpec{}, fmt.Errorf("%s: instrument %q missing from catalogue", collector, instrument)
+	}
+	spec, ok := dimensions[key]
+	if !ok {
+		return DimensionSpec{}, fmt.Errorf("%s: dimension %q missing from instrument %q", collector, key, instrument)
+	}
+	spec.AllowedValues = slices.Clone(spec.AllowedValues)
+	return spec, nil
+}
+
 // Prometheus returns the Prometheus translation for an OTLP metric name.
 func (c *Catalogue) Prometheus(name string) (PrometheusTranslation, bool) {
 	tr, ok := c.translations[name]

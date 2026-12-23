@@ -220,7 +220,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 }
 
 func loadCatalogueSpecs(cat *telemetry.Catalogue) (catalogueSpecs, error) {
-	currencySpec, err := lookupDimensionSpec(cat, telemetry.MetricCostDelta, telemetry.AttrCurrency)
+	currencySpec, err := cat.LookupDimensionSpec("cost", telemetry.MetricCostDelta, telemetry.AttrCurrency)
 	if err != nil {
 		return catalogueSpecs{}, err
 	}
@@ -228,7 +228,7 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (catalogueSpecs, error) {
 		currency: currencySpec,
 	}
 	if _, ok := cat.Lookup(MetricCostEstimateCount); ok {
-		statusSpec, err := lookupDimensionSpec(cat, MetricCostEstimateCount, telemetry.AttrStatus)
+		statusSpec, err := cat.LookupDimensionSpec("cost", MetricCostEstimateCount, telemetry.AttrStatus)
 		if err != nil {
 			return catalogueSpecs{}, err
 		}
@@ -236,31 +236,18 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (catalogueSpecs, error) {
 		specs.hasCountMetric = true
 	}
 	if _, ok := cat.Lookup(MetricCostPrior); ok {
-		if _, err := lookupDimensionSpec(cat, MetricCostPrior, telemetry.AttrCurrency); err != nil {
+		if _, err := cat.LookupDimensionSpec("cost", MetricCostPrior, telemetry.AttrCurrency); err != nil {
 			return catalogueSpecs{}, err
 		}
 		specs.hasPriorMetric = true
 	}
 	if _, ok := cat.Lookup(MetricCostProposed); ok {
-		if _, err := lookupDimensionSpec(cat, MetricCostProposed, telemetry.AttrCurrency); err != nil {
+		if _, err := cat.LookupDimensionSpec("cost", MetricCostProposed, telemetry.AttrCurrency); err != nil {
 			return catalogueSpecs{}, err
 		}
 		specs.hasProposedMetric = true
 	}
 	return specs, nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("cost: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("cost: dimension %q missing from instrument %q", key, instrument)
 }
 
 // FinancialDetailEnabled reports whether monetary amounts are emitted.

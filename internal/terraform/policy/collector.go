@@ -170,11 +170,11 @@ func NewCollector(cfg Config) (*Collector, error) {
 		}
 	}
 
-	enfSpec, err := lookupDimensionSpec(cat, telemetry.MetricPolicyCount, telemetry.AttrEnforcement)
+	enfSpec, err := cat.LookupDimensionSpec("policy", telemetry.MetricPolicyCount, telemetry.AttrEnforcement)
 	if err != nil {
 		return nil, err
 	}
-	resSpec, err := lookupDimensionSpec(cat, telemetry.MetricPolicyCount, telemetry.AttrResult)
+	resSpec, err := cat.LookupDimensionSpec("policy", telemetry.MetricPolicyCount, telemetry.AttrResult)
 	if err != nil {
 		return nil, err
 	}
@@ -297,19 +297,6 @@ func enumSpec(vals []string) telemetry.DimensionSpec {
 		Kind:          telemetry.DimensionEnum,
 		AllowedValues: vals,
 	}
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("policy: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("policy: dimension %q missing from instrument %q", key, instrument)
 }
 
 // RegisterClient associates a read-only API transport client with orgName for

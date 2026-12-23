@@ -227,31 +227,31 @@ func NewCollector(cfg Config) (*Collector, error) {
 }
 
 func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, error) {
-	activePhase, err := lookupDimensionSpec(cat, telemetry.MetricRunActive, telemetry.AttrPhase)
+	activePhase, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunActive, telemetry.AttrPhase)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	outcome, err := lookupDimensionSpec(cat, telemetry.MetricRunCompleted, telemetry.AttrOutcome)
+	outcome, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunCompleted, telemetry.AttrOutcome)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	operation, err := lookupDimensionSpec(cat, telemetry.MetricRunCompleted, telemetry.AttrOperation)
+	operation, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunCompleted, telemetry.AttrOperation)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	durationPhase, err := lookupDimensionSpec(cat, telemetry.MetricRunDuration, telemetry.AttrPhase)
+	durationPhase, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunDuration, telemetry.AttrPhase)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	durationOutcome, err := lookupDimensionSpec(cat, telemetry.MetricRunDuration, telemetry.AttrOutcome)
+	durationOutcome, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunDuration, telemetry.AttrOutcome)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	createdSource, err := lookupDimensionSpec(cat, telemetry.MetricRunCreated, telemetry.AttrSource)
+	createdSource, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunCreated, telemetry.AttrSource)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	createdOperation, err := lookupDimensionSpec(cat, telemetry.MetricRunCreated, telemetry.AttrOperation)
+	createdOperation, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunCreated, telemetry.AttrOperation)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
@@ -268,19 +268,6 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, e
 		createdSource:    createdSource,
 		createdOperation: createdOperation,
 	}, slices.Clone(durInst.Buckets), nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("runs: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("runs: dimension %q missing from instrument %q", key, instrument)
 }
 
 // RegisterObserver registers a Wave 6 ChangeObserver to receive batches of

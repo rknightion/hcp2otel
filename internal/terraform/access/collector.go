@@ -97,7 +97,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		}
 	}
 
-	expiryBandSpec, err := lookupDimensionSpec(cat, telemetry.MetricTokenCount, telemetry.AttrExpiryBand)
+	expiryBandSpec, err := cat.LookupDimensionSpec("access", telemetry.MetricTokenCount, telemetry.AttrExpiryBand)
 	if err != nil {
 		return nil, err
 	}
@@ -134,11 +134,11 @@ func NewCollector(cfg Config) (*Collector, error) {
 	}
 
 	if _, ok := cat.Lookup(MetricTeamCount); ok {
-		visSpec, err := lookupDimensionSpec(cat, MetricTeamCount, AttrVisibility)
+		visSpec, err := cat.LookupDimensionSpec("access", MetricTeamCount, AttrVisibility)
 		if err != nil {
 			return nil, err
 		}
-		accSpec, err := lookupDimensionSpec(cat, MetricTeamCount, AttrTokenAccess)
+		accSpec, err := cat.LookupDimensionSpec("access", MetricTeamCount, AttrTokenAccess)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +147,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		c.tokenAccessSpec = accSpec
 	}
 	if _, ok := cat.Lookup(MetricMembershipCount); ok {
-		memSpec, err := lookupDimensionSpec(cat, MetricMembershipCount, AttrMemberType)
+		memSpec, err := cat.LookupDimensionSpec("access", MetricMembershipCount, AttrMemberType)
 		if err != nil {
 			return nil, err
 		}
@@ -155,7 +155,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		c.memberTypeSpec = memSpec
 	}
 	if _, ok := cat.Lookup(MetricGrantCount); ok {
-		grantSpec, err := lookupDimensionSpec(cat, MetricGrantCount, AttrGrantType)
+		grantSpec, err := cat.LookupDimensionSpec("access", MetricGrantCount, AttrGrantType)
 		if err != nil {
 			return nil, err
 		}
@@ -166,11 +166,11 @@ func NewCollector(cfg Config) (*Collector, error) {
 		c.hasRevokedMetric = true
 	}
 	if _, ok := cat.Lookup(MetricTypedTokenCount); ok {
-		typeSpec, err := lookupDimensionSpec(cat, MetricTypedTokenCount, AttrTokenType)
+		typeSpec, err := cat.LookupDimensionSpec("access", MetricTypedTokenCount, AttrTokenType)
 		if err != nil {
 			return nil, err
 		}
-		bandSpec, err := lookupDimensionSpec(cat, MetricTypedTokenCount, telemetry.AttrExpiryBand)
+		bandSpec, err := cat.LookupDimensionSpec("access", MetricTypedTokenCount, telemetry.AttrExpiryBand)
 		if err != nil {
 			return nil, err
 		}
@@ -179,7 +179,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		c.typedTokenBandSpec = bandSpec
 	}
 	if _, ok := cat.Lookup(MetricTokenTTLPolicyCount); ok {
-		typeSpec, err := lookupDimensionSpec(cat, MetricTokenTTLPolicyCount, AttrTokenType)
+		typeSpec, err := cat.LookupDimensionSpec("access", MetricTokenTTLPolicyCount, AttrTokenType)
 		if err != nil {
 			return nil, err
 		}
@@ -187,7 +187,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		c.ttlPolicyTypeSpec = typeSpec
 	}
 	if _, ok := cat.Lookup(MetricTokenTTLMaxSeconds); ok {
-		typeSpec, err := lookupDimensionSpec(cat, MetricTokenTTLMaxSeconds, AttrTokenType)
+		typeSpec, err := cat.LookupDimensionSpec("access", MetricTokenTTLMaxSeconds, AttrTokenType)
 		if err != nil {
 			return nil, err
 		}
@@ -195,7 +195,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		c.ttlMaxTypeSpec = typeSpec
 	}
 	if _, ok := cat.Lookup(MetricOrganizationMembershipCount); ok {
-		spec, err := lookupDimensionSpec(cat, MetricOrganizationMembershipCount, telemetry.AttrStatus)
+		spec, err := cat.LookupDimensionSpec("access", MetricOrganizationMembershipCount, telemetry.AttrStatus)
 		if err != nil {
 			return nil, err
 		}
@@ -203,15 +203,15 @@ func NewCollector(cfg Config) (*Collector, error) {
 		c.orgMembershipSpec = spec
 	}
 	if _, ok := cat.Lookup(MetricRunTaskCount); ok {
-		enabledSpec, err := lookupDimensionSpec(cat, MetricRunTaskCount, AttrRunTaskEnabled)
+		enabledSpec, err := cat.LookupDimensionSpec("access", MetricRunTaskCount, AttrRunTaskEnabled)
 		if err != nil {
 			return nil, err
 		}
-		globalSpec, err := lookupDimensionSpec(cat, MetricRunTaskCount, AttrRunTaskGlobal)
+		globalSpec, err := cat.LookupDimensionSpec("access", MetricRunTaskCount, AttrRunTaskGlobal)
 		if err != nil {
 			return nil, err
 		}
-		enforcementSpec, err := lookupDimensionSpec(cat, MetricRunTaskCount, AttrRunTaskEnforcement)
+		enforcementSpec, err := cat.LookupDimensionSpec("access", MetricRunTaskCount, AttrRunTaskEnforcement)
 		if err != nil {
 			return nil, err
 		}
@@ -222,7 +222,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 	}
 	if cfg.CollectProjectTeamAccess {
 		if _, ok := cat.Lookup(MetricProjectTeamAccessCount); ok {
-			spec, err := lookupDimensionSpec(cat, MetricProjectTeamAccessCount, AttrAccess)
+			spec, err := cat.LookupDimensionSpec("access", MetricProjectTeamAccessCount, AttrAccess)
 			if err != nil {
 				return nil, err
 			}
@@ -232,19 +232,6 @@ func NewCollector(cfg Config) (*Collector, error) {
 	}
 
 	return c, nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("access: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("access: dimension %q missing from instrument %q", key, instrument)
 }
 
 // Collect performs a complete access, membership, grant, and token expiry scan

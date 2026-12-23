@@ -73,27 +73,27 @@ func NewCollector(cfg Config) (*Collector, error) {
 		}
 	}
 
-	execModeSpec, err := lookupDimensionSpec(cat, MetricExecutionCount, telemetry.AttrExecutionMode)
+	execModeSpec, err := cat.LookupDimensionSpec("governance", MetricExecutionCount, telemetry.AttrExecutionMode)
 	if err != nil {
 		return nil, err
 	}
-	expiryBandSpec, err := lookupDimensionSpec(cat, MetricRecoverableItemCount, telemetry.AttrExpiryBand)
+	expiryBandSpec, err := cat.LookupDimensionSpec("governance", MetricRecoverableItemCount, telemetry.AttrExpiryBand)
 	if err != nil {
 		return nil, err
 	}
-	transferStatusSpec, err := lookupDimensionSpec(cat, MetricWorkspaceTransferCount, telemetry.AttrStatus)
+	transferStatusSpec, err := cat.LookupDimensionSpec("governance", MetricWorkspaceTransferCount, telemetry.AttrStatus)
 	if err != nil {
 		return nil, err
 	}
-	hyokStatusSpec, err := lookupDimensionSpec(cat, MetricHYOKConfigurationCount, telemetry.AttrStatus)
+	hyokStatusSpec, err := cat.LookupDimensionSpec("governance", MetricHYOKConfigurationCount, telemetry.AttrStatus)
 	if err != nil {
 		return nil, err
 	}
-	hyokPrimarySpec, err := lookupDimensionSpec(cat, MetricHYOKConfigurationCount, AttrPrimary)
+	hyokPrimarySpec, err := cat.LookupDimensionSpec("governance", MetricHYOKConfigurationCount, AttrPrimary)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := lookupDimensionSpec(cat, MetricHYOKKeyVersionCount, telemetry.AttrStatus); err != nil {
+	if _, err := cat.LookupDimensionSpec("governance", MetricHYOKKeyVersionCount, telemetry.AttrStatus); err != nil {
 		return nil, err
 	}
 
@@ -144,19 +144,6 @@ func NewCollector(cfg Config) (*Collector, error) {
 		clock:                     clk,
 		orgState:                  make(map[string]*orgRuntimeState),
 	}, nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("governance: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("governance: dimension %q missing from instrument %q", key, instrument)
 }
 
 // Collect performs a complete governance and integration health scan for org
