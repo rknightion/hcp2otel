@@ -491,6 +491,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			OnModuleSnapshot: onModules,
 			Writer:           snapStore,
 			Inventory:        invCollector,
+			InventoryMaxAge:  snapshot.DefaultStaleMultiplier * normCfg.Scheduler.InventoryInterval.Std(),
 			Catalogue:        cat,
 			Interval:         resolveOptionalInterval(so.optionalCollectors.RegistryInterval, normCfg.Scheduler.RegistryInterval.Std()),
 			Clock:            so.clock.Now,
