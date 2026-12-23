@@ -898,7 +898,7 @@ func (c *Collector) collectWithOptions(
 	}
 
 	if c.checkpoints != nil {
-		if hasPageCommitWork(pageCommit) {
+		if pageCommit.HasWork() {
 			if _, err := c.checkpoints.CommitPage(streamKey, pageCommit); err != nil {
 				c.requeueRuns(st, queuedRuns)
 				c.recordFailure(ctx, partKey, interval, collectedAt, err)
@@ -3440,16 +3440,6 @@ func (c *Collector) normalizeTime(t time.Time) time.Time {
 		return c.clock().UTC()
 	}
 	return t.UTC()
-}
-
-func hasPageCommitWork(pc checkpoint.PageCommit) bool {
-	return pc.Cursor != nil ||
-		len(pc.Events) > 0 ||
-		len(pc.DedupEntries) > 0 ||
-		len(pc.CounterDeltas) > 0 ||
-		len(pc.Outbox) > 0 ||
-		len(pc.ActiveUpserts) > 0 ||
-		len(pc.ActiveDeletes) > 0
 }
 
 func checkKey(source, id string) string {
