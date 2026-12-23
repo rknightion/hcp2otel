@@ -2,9 +2,11 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/url"
@@ -348,12 +350,12 @@ func (c *Config) resolveOTLPEnv(opts LoadOptions) error {
 		}
 	}
 
-	// Endpoint: explicit YAML > OTEL_EXPORTER_OTLP_ENDPOINT.
-	yamlBaseEndpoint := c.OTLP.Endpoint
-	baseEnvEndpoint, _ := lookupNonEmpty(opts.LookupEnv, "OTEL_EXPORTER_OTLP_ENDPOINT")
-	if c.OTLP.Endpoint == "" && baseEnvEndpoint != "" {
-		c.OTLP.Endpoint = baseEnvEndpoint
-	}
+	// Keep the original base endpoint so a signal environment endpoint can
+	// outrank the base environment endpoint, but not the base YAML endpoint.
+	base := c.OTLP.baseSignalSettings()
+	var baseEnv OTLPSignalConfig
+	baseEnv.Endpoint, _ = lookupNonEmpty(opts.LookupEnv, "OTEL_EXPORTER_OTLP_ENDPOINT")
+	c.OTLP.Endpoint = cmp.Or(base.Endpoint, baseEnv.Endpoint)
 
 	// Compression: explicit YAML > OTEL_EXPORTER_OTLP_COMPRESSION > default.
 	if c.OTLP.Compression == "" {
@@ -379,105 +381,100 @@ func (c *Config) resolveOTLPEnv(opts LoadOptions) error {
 		return err
 	}
 
-	baseHeaders, err := parseOTLPHeadersEnv(opts.LookupEnv, "OTEL_EXPORTER_OTLP_HEADERS")
+	const envPrefix = "OTEL_EXPORTER_OTLP"
+	var err error
+	baseEnv.Headers, err = parseOTLPHeadersEnv(opts.LookupEnv, envPrefix+"_HEADERS")
 	if err != nil {
 		return err
 	}
-	yamlBaseHeaders, err := normalizeYAMLHeaders("otlp.headers", c.OTLP.Headers)
+	base.Headers, err = normalizeYAMLHeaders("otlp.headers", base.Headers)
 	if err != nil {
 		return err
 	}
-	baseInsecure, err := parseBoolEnv(opts.LookupEnv, "OTEL_EXPORTER_OTLP_INSECURE")
+	baseEnv.TLS, err = loadOTLPTLSEnv(opts.LookupEnv, envPrefix)
 	if err != nil {
 		return err
 	}
-	baseCA, _ := lookupNonEmpty(opts.LookupEnv, "OTEL_EXPORTER_OTLP_CERTIFICATE")
-	baseCert, _ := lookupNonEmpty(opts.LookupEnv, "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE")
-	baseKey, _ := lookupNonEmpty(opts.LookupEnv, "OTEL_EXPORTER_OTLP_CLIENT_KEY")
 
-	enabled := c.OTLP.IsEnabled()
-	protocol := c.OTLP.Protocol
-	if protocol == "" {
-		protocol = DefaultOTLPProtocol
-	}
-	compression := c.OTLP.Compression
-	if compression == "" {
-		compression = DefaultOTLPCompression
-	}
-	timeout := c.OTLP.Timeout.Std()
-	if timeout == 0 {
-		timeout = DefaultOTLPTimeout
-	}
-
-	resolveSignal := func(sigEnabled bool, sig OTLPSignalConfig, sigField, prefix string) (ResolvedOTLPSignal, error) {
-		var out ResolvedOTLPSignal
-		out.Enabled = enabled && sigEnabled
-		out.Protocol = protocol
-		out.Compression = compression
-		out.Timeout = timeout
-
-		// Endpoint precedence: signal YAML > base YAML > signal env > base env.
-		sigEnvEndpoint, _ := lookupNonEmpty(opts.LookupEnv, prefix+"_ENDPOINT")
-		out.Endpoint = firstNonEmpty(sig.Endpoint, yamlBaseEndpoint, sigEnvEndpoint, baseEnvEndpoint)
-		out.EndpointSignalSpecific = sig.Endpoint != "" || (yamlBaseEndpoint == "" && sigEnvEndpoint != "")
-
-		// Headers precedence: base env -> signal env -> base YAML -> signal YAML.
-		sigEnvHeaders, err := parseOTLPHeadersEnv(opts.LookupEnv, prefix+"_HEADERS")
+	for _, signal := range c.OTLP.signals() {
+		prefix := envPrefix + "_" + strings.ToUpper(signal.name)
+		sig := signal.settings
+		var sigEnv OTLPSignalConfig
+		sigEnv.Endpoint, _ = lookupNonEmpty(opts.LookupEnv, prefix+"_ENDPOINT")
+		sigEnv.Headers, err = parseOTLPHeadersEnv(opts.LookupEnv, prefix+"_HEADERS")
 		if err != nil {
-			return out, err
+			return err
 		}
-		yamlSigHeaders, err := normalizeYAMLHeaders(sigField+".headers", sig.Headers)
+		sig.Headers, err = normalizeYAMLHeaders("otlp."+signal.name+".headers", sig.Headers)
 		if err != nil {
-			return out, err
+			return err
 		}
-		merged := make(map[string]Secret)
-		for _, src := range []map[string]Secret{baseHeaders, sigEnvHeaders, yamlBaseHeaders, yamlSigHeaders} {
-			for k, v := range src {
-				merged[k] = v
-			}
-		}
-		if len(merged) > 0 {
-			out.Headers = merged
-		}
-
-		// TLS precedence: base env -> signal env -> base YAML -> signal YAML.
-		sigEnvInsecure, err := parseBoolEnv(opts.LookupEnv, prefix+"_INSECURE")
+		sigEnv.TLS, err = loadOTLPTLSEnv(opts.LookupEnv, prefix)
 		if err != nil {
-			return out, err
+			return err
 		}
-		switch {
-		case sig.TLS.Insecure != nil:
-			out.Insecure = *sig.TLS.Insecure
-		case c.OTLP.TLS.Insecure != nil:
-			out.Insecure = *c.OTLP.TLS.Insecure
-		case sigEnvInsecure != nil:
-			out.Insecure = *sigEnvInsecure
-		case baseInsecure != nil:
-			out.Insecure = *baseInsecure
+		resolved := c.OTLP.resolveSignal(signal.enabled, base, sig, baseEnv, sigEnv)
+		// Loaded settings omit empty headers; programmatic settings keep a writable map.
+		if len(resolved.Headers) == 0 {
+			resolved.Headers = nil
 		}
-
-		sigEnvCA, _ := lookupNonEmpty(opts.LookupEnv, prefix+"_CERTIFICATE")
-		out.CAFile = firstNonEmpty(sig.TLS.CAFile, c.OTLP.TLS.CAFile, sigEnvCA, baseCA)
-
-		sigEnvCert, _ := lookupNonEmpty(opts.LookupEnv, prefix+"_CLIENT_CERTIFICATE")
-		out.CertFile = firstNonEmpty(sig.TLS.CertFile, c.OTLP.TLS.CertFile, sigEnvCert, baseCert)
-
-		sigEnvKey, _ := lookupNonEmpty(opts.LookupEnv, prefix+"_CLIENT_KEY")
-		out.KeyFile = firstNonEmpty(sig.TLS.KeyFile, c.OTLP.TLS.KeyFile, sigEnvKey, baseKey)
-
-		return out, nil
-	}
-
-	if c.OTLP.Resolved.Metrics, err = resolveSignal(c.OTLP.MetricsEnabled(), c.OTLP.Metrics, "otlp.metrics", "OTEL_EXPORTER_OTLP_METRICS"); err != nil {
-		return err
-	}
-	if c.OTLP.Resolved.Logs, err = resolveSignal(c.OTLP.LogsEnabled(), c.OTLP.Logs, "otlp.logs", "OTEL_EXPORTER_OTLP_LOGS"); err != nil {
-		return err
-	}
-	if c.OTLP.Resolved.Traces, err = resolveSignal(c.OTLP.TracesEnabled(), c.OTLP.Traces, "otlp.traces", "OTEL_EXPORTER_OTLP_TRACES"); err != nil {
-		return err
+		*signal.resolved = resolved
 	}
 	return nil
+}
+
+type otlpSignal struct {
+	name     string
+	enabled  bool
+	settings OTLPSignalConfig
+	resolved *ResolvedOTLPSignal
+}
+
+func (o *OTLPConfig) signals() [3]otlpSignal {
+	return [3]otlpSignal{
+		{"metrics", o.MetricsEnabled(), o.Metrics, &o.Resolved.Metrics},
+		{"logs", o.LogsEnabled(), o.Logs, &o.Resolved.Logs},
+		{"traces", o.TracesEnabled(), o.Traces, &o.Resolved.Traces},
+	}
+}
+
+func (o *OTLPConfig) baseSignalSettings() OTLPSignalConfig {
+	return OTLPSignalConfig{Endpoint: o.Endpoint, Headers: o.Headers, TLS: o.TLS}
+}
+
+// ResolveProgrammaticSignals fills enabled signals with configured endpoints
+// without reading the environment, normalising headers or replacing pre-resolved signals.
+func (o *OTLPConfig) ResolveProgrammaticSignals() {
+	base := o.baseSignalSettings()
+	for _, signal := range o.signals() {
+		if signal.resolved.Endpoint != "" || !signal.enabled || (signal.settings.Endpoint == "" && base.Endpoint == "") {
+			continue
+		}
+		*signal.resolved = o.resolveSignal(signal.enabled, base, signal.settings, OTLPSignalConfig{}, OTLPSignalConfig{})
+	}
+}
+
+func (o *OTLPConfig) resolveSignal(enabled bool, base, sig, baseEnv, sigEnv OTLPSignalConfig) ResolvedOTLPSignal {
+	// Explicit settings win over environment values; within each source,
+	// signal-specific values win over the base.
+	headers := make(map[string]Secret)
+	for _, src := range []map[string]Secret{baseEnv.Headers, sigEnv.Headers, base.Headers, sig.Headers} {
+		maps.Copy(headers, src)
+	}
+	insecure := cmp.Or(sig.TLS.Insecure, base.TLS.Insecure, sigEnv.TLS.Insecure, baseEnv.TLS.Insecure)
+	return ResolvedOTLPSignal{
+		Enabled:                enabled,
+		Endpoint:               cmp.Or(sig.Endpoint, base.Endpoint, sigEnv.Endpoint, baseEnv.Endpoint),
+		EndpointSignalSpecific: sig.Endpoint != "" || (base.Endpoint == "" && sigEnv.Endpoint != ""),
+		Protocol:               cmp.Or(o.Protocol, DefaultOTLPProtocol),
+		Headers:                headers,
+		Timeout:                cmp.Or(o.Timeout.Std(), DefaultOTLPTimeout),
+		Compression:            cmp.Or(o.Compression, DefaultOTLPCompression),
+		Insecure:               insecure != nil && *insecure,
+		CAFile:                 cmp.Or(sig.TLS.CAFile, base.TLS.CAFile, sigEnv.TLS.CAFile, baseEnv.TLS.CAFile),
+		CertFile:               cmp.Or(sig.TLS.CertFile, base.TLS.CertFile, sigEnv.TLS.CertFile, baseEnv.TLS.CertFile),
+		KeyFile:                cmp.Or(sig.TLS.KeyFile, base.TLS.KeyFile, sigEnv.TLS.KeyFile, baseEnv.TLS.KeyFile),
+	}
 }
 
 // Validate checks all configuration invariants, uniqueness rules, listeners,
@@ -631,14 +628,10 @@ func (c Config) Validate() error {
 		if err := validateResourceAttributes(c.OTLP.ResourceAttributes); err != nil {
 			return err
 		}
-		if err := validateSignal("otlp.metrics", c.OTLP.Protocol, c.OTLP.MetricsEnabled(), c.OTLP.Resolved.Metrics, c.OTLP.Metrics.Endpoint != "" || c.OTLP.Endpoint != ""); err != nil {
-			return err
-		}
-		if err := validateSignal("otlp.logs", c.OTLP.Protocol, c.OTLP.LogsEnabled(), c.OTLP.Resolved.Logs, c.OTLP.Logs.Endpoint != "" || c.OTLP.Endpoint != ""); err != nil {
-			return err
-		}
-		if err := validateSignal("otlp.traces", c.OTLP.Protocol, c.OTLP.TracesEnabled(), c.OTLP.Resolved.Traces, c.OTLP.Traces.Endpoint != "" || c.OTLP.Endpoint != ""); err != nil {
-			return err
+		for _, signal := range c.OTLP.signals() {
+			if err := validateSignal("otlp."+signal.name, c.OTLP.Protocol, signal.enabled, *signal.resolved); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -786,8 +779,7 @@ func validateCollectorFlags(prefix string, col OrganizationCollectorsConfig) err
 	return nil
 }
 
-func validateSignal(field, protocol string, enabled bool, resolved ResolvedOTLPSignal, hasYAMLEndpoint bool) error {
-	_ = hasYAMLEndpoint
+func validateSignal(field, protocol string, enabled bool, resolved ResolvedOTLPSignal) error {
 	if !enabled {
 		return nil
 	}
@@ -977,16 +969,20 @@ func normalizeYAMLHeaders(field string, raw map[string]Secret) (map[string]Secre
 	return out, nil
 }
 
-func parseBoolEnv(lookup func(string) (string, bool), key string) (*bool, error) {
-	raw, ok := lookupNonEmpty(lookup, key)
-	if !ok {
-		return nil, nil
+func loadOTLPTLSEnv(lookup func(string) (string, bool), prefix string) (OTLPTLSConfig, error) {
+	var tls OTLPTLSConfig
+	key := prefix + "_INSECURE"
+	if raw, ok := lookupNonEmpty(lookup, key); ok {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return tls, fmt.Errorf("%s: invalid boolean %q", key, raw)
+		}
+		tls.Insecure = &parsed
 	}
-	parsed, err := strconv.ParseBool(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%s: invalid boolean %q", key, raw)
-	}
-	return &parsed, nil
+	tls.CAFile, _ = lookupNonEmpty(lookup, prefix+"_CERTIFICATE")
+	tls.CertFile, _ = lookupNonEmpty(lookup, prefix+"_CLIENT_CERTIFICATE")
+	tls.KeyFile, _ = lookupNonEmpty(lookup, prefix+"_CLIENT_KEY")
+	return tls, nil
 }
 
 func lookupNonEmpty(lookup func(string) (string, bool), key string) (string, bool) {
@@ -999,15 +995,6 @@ func lookupNonEmpty(lookup func(string) (string, bool), key string) (string, boo
 		return "", false
 	}
 	return v, true
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 func boolPtr(v bool) *bool                  { return &v }
