@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: operator
+---
+
 # Offline scale, recovery and privacy checks
 
 Use the [offline harness](https://github.com/rknightion/hcp2otel/tree/main/internal/proof) to check both metric outputs and inspect what reaches an OTLP receiver. The measurements below use synthetic data. Your timings and log volume depend on the fields returned, the number of pages and how often the data changes.

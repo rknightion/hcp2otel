@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: contributor
+---
+
 # Terraform API surface classification
 
 Every pinned GET operation in [the read inventory](reads.md) (248 operations at OpenAPI revision `124db3db`) plus the three documented non-OpenAPI gaps (`explorer`, `native-metrics`, `webhooks`) is classified in [`api_surface_classification.json`](https://github.com/rknightion/hcp2otel/blob/main/internal/terraform/fixture/testdata/api_surface_classification.json) and checked against `catalogue.json` by automated tests.

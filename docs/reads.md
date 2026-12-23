@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: contributor
+---
+
 # Terraform read inventory
 
 The [pinned go-tfe snapshot](https://github.com/hashicorp/go-tfe/blob/52de2ac93fd064ab69d9a6a2ef19c73051a254a4/v2/openapi/spec.json) (revision `124db3db`) defines 248 GET operations across 338 paths including other methods. This is a coverage checklist. Only implement explicitly approved metadata reads. Exclude administrative operations, credential material and payload downloads. Check Explorer, webhook bodies and native metrics separately.
