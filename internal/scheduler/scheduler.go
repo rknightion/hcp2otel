@@ -873,10 +873,12 @@ func (s *Scheduler) finishItem(item dispatchItem, completedAt time.Time, duratio
 	// A canceled run is a shutdown artefact, not a collector result.
 	if s.onJobResult != nil && resultClass != ErrorCanceled {
 		s.onJobResult(JobResult{
-			Partition: entry.job.Partition,
-			Kind:      resultClass,
-			Duration:  duration,
-			Errors:    tally.result(resultClass),
+			JobID:       entry.id,
+			Partition:   entry.job.Partition,
+			CompletedAt: completedAt,
+			Kind:        resultClass,
+			Duration:    duration,
+			Errors:      tally.result(resultClass),
 		})
 	}
 

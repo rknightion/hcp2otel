@@ -82,7 +82,7 @@ The log panels match `hcp_organization_id`. Health and module panels also match 
 
 ### Check metric freshness
 
-Use one metric path per backend. Prometheus scrapes and OTLP pushes carry the same observations. The dashboard uses the Prometheus names in the [metric reference](metrics.md). OTLP gauge timestamps reflect export time, so subtract the last success of the collector from `time()` for the age of the underlying data:
+Use one metric path per backend. Prometheus scrapes and OTLP pushes carry the same observations. The dashboard uses the Prometheus names in the [metric reference](metrics.md). OTLP gauge timestamps reflect export time. To measure time since the collector last finished a job successfully, subtract its last success from `time()`. A job can publish a snapshot and then fail. In that case the snapshot's age and expiry follow publication, but the last success stays unchanged:
 
 ```promql
 time() - io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization"}

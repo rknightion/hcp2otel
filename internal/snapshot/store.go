@@ -22,6 +22,7 @@ type storeConfig struct {
 	staleMultiplier int
 	resource        telemetry.Resource
 	hasResource     bool
+	jobSuccess      map[PartitionKey]time.Time
 }
 
 // Option configures a Store created with NewStore.
@@ -40,6 +41,14 @@ func WithCatalogue(cat *telemetry.Catalogue) Option {
 func WithClock(clock Clock) Option {
 	return func(c *storeConfig) {
 		c.clock = clock
+	}
+}
+
+// WithScheduledCollections makes the last-success gauge wait for RecordJobSuccess.
+// For standalone stores a complete publication is the collection itself.
+func WithScheduledCollections() Option {
+	return func(c *storeConfig) {
+		c.jobSuccess = make(map[PartitionKey]time.Time)
 	}
 }
 
@@ -108,6 +117,7 @@ type Store struct {
 	// failureClass holds the scheduler's last job result class per partition. It is
 	// in-memory only and absent (none) until a job has reported after a restart.
 	failureClass map[PartitionKey]string
+	jobSuccess   map[PartitionKey]time.Time
 	// orgIDResolver maps a configured organisation name to its immutable ID (empty
 	// while unknown). Scheduler jobs of name-only organisations are keyed by name
 	// until the ID is learned, but partitions are published under the ID.
@@ -175,6 +185,7 @@ func NewStore(opts ...Option) (*Store, error) {
 		hasFailureMetric:   hasFailure,
 		failureClassVals:   failureClassVals,
 		failureClass:       make(map[PartitionKey]string),
+		jobSuccess:         cfg.jobSuccess,
 		catalogue:          cfg.catalogue,
 		clock:              cfg.clock,
 		staleMultiplier:    cfg.staleMultiplier,
@@ -306,9 +317,20 @@ func (s *Store) RemovePartition(key PartitionKey) bool {
 		return false
 	}
 	delete(s.partitions, key)
+	delete(s.jobSuccess, key)
 	delete(s.failureClass, key)
 	s.generation++
 	return true
+}
+
+// RecordJobSuccess records completion under the published partition key without
+// refreshing its data. A failed job may already have published a new snapshot.
+func (s *Store) RecordJobSuccess(key PartitionKey, completedAt time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.jobSuccess != nil && completedAt.After(s.jobSuccess[key]) {
+		s.jobSuccess[key] = completedAt
+	}
 }
 
 // RecordFailureClass records the scheduler's failure class for the partition's
@@ -879,6 +901,7 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 	for _, p := range s.partitions {
 		partitions = append(partitions, p)
 	}
+	jobSuccess := maps.Clone(s.jobSuccess)
 	rawFailureClasses := maps.Clone(s.failureClass)
 	resolveOrgID := s.orgIDResolver
 	counters := make([]CounterPoint, 0, len(s.counters))
@@ -933,10 +956,9 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 		collector string
 	}
 	type collectorRollup struct {
-		coverage       Coverage
-		failureClass   string
-		allHaveSuccess bool
-		oldestSuccess  time.Time
+		coverage      Coverage
+		failureClass  string
+		oldestSuccess time.Time
 	}
 	rollups := make(map[collectorRollupKey]*collectorRollup)
 
@@ -963,14 +985,17 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 				orgID:     p.key.OrganizationID,
 				collector: s.normalizeCollector(p.key.Collector),
 			}
+			success := st.LastSuccessAt
+			if jobSuccess != nil {
+				success = jobSuccess[p.key]
+			}
 			fc := failureClasses[p.key]
 			r, exists := rollups[rk]
 			if !exists {
 				r = &collectorRollup{
-					failureClass:   fc,
-					coverage:       st.Coverage,
-					allHaveSuccess: st.HasSuccess,
-					oldestSuccess:  st.LastSuccessAt,
+					failureClass:  fc,
+					coverage:      st.Coverage,
+					oldestSuccess: success,
 				}
 				rollups[rk] = r
 			} else {
@@ -980,11 +1005,9 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 				if failureClassSeverity(fc) > failureClassSeverity(r.failureClass) {
 					r.failureClass = fc
 				}
-				if !st.HasSuccess {
-					r.allHaveSuccess = false
-					r.oldestSuccess = time.Time{}
-				} else if r.allHaveSuccess && (r.oldestSuccess.IsZero() || st.LastSuccessAt.Before(r.oldestSuccess)) {
-					r.oldestSuccess = st.LastSuccessAt
+				// Zero sorts first: every partition must have succeeded.
+				if success.Before(r.oldestSuccess) {
+					r.oldestSuccess = success
 				}
 			}
 		}
@@ -1007,7 +1030,7 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 		r := rollups[rk]
 		collectorAttr := telemetry.Attribute{Key: telemetry.AttrCollector, Value: rk.collector}
 
-		if s.hasLastSuccess && r.allHaveSuccess && !r.oldestSuccess.IsZero() {
+		if s.hasLastSuccess && !r.oldestSuccess.IsZero() {
 			freshnessObs = append(freshnessObs,
 				telemetry.NewGauge(
 					telemetry.MetricCollectionLastSuccess,
