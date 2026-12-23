@@ -24,7 +24,7 @@ body:
     id: api_surface
     attributes:
       label: Upstream API surface (if applicable)
-      description: Link public HashiCorp API documentation or OpenAPI endpoints from `docs/reads.md`.
+      description: Link public HashiCorp API documentation or OpenAPI endpoints from `reference/reads.md`.
   - type: checkboxes
     id: privacy_check
     attributes:

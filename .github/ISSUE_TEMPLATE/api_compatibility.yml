@@ -22,7 +22,7 @@ body:
     id: endpoint
     attributes:
       label: Endpoint route template
-      description: Provide the parameterised route template from `docs/reads.md` (never include real org or workspace IDs).
+      description: Provide the parameterised route template from `reference/reads.md` (never include real org or workspace IDs).
       placeholder: "/api/v2/organizations/{organization_name}/runs"
     validations:
       required: true

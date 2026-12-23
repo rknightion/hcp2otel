@@ -1,15 +1,10 @@
----
-kind: reference
-reader: contributor
----
-
 # Terraform read inventory
 
 The [pinned go-tfe snapshot](https://github.com/hashicorp/go-tfe/blob/52de2ac93fd064ab69d9a6a2ef19c73051a254a4/v2/openapi/spec.json) (revision `124db3db`) defines 248 GET operations across 338 paths including other methods. This is a coverage checklist. Only implement explicitly approved metadata reads. Exclude administrative operations, credential material and payload downloads. Check Explorer, webhook bodies and native metrics separately.
 
 See [the API surface classification](api-surface.md) for availability, safe fields, privilege, edition, cost and collector/exclusion decisions across all 248 GET operations and documented gaps.
 
-For module usage, also budget for two paginated reads outside this list. The [Explorer modules view](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/explorer) reports versions in use. The [organisation registry list](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/private-registry/modules) supplies stable versions for comparison. See [module permissions and filters](operator-guide.md#module-usage-by-version).
+For module usage, also budget for two paginated reads outside this list. The [Explorer modules view](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/explorer) reports versions in use. The [organisation registry list](https://developer.hashicorp.com/terraform/cloud-docs/api-docs/private-registry/modules) supplies stable versions for comparison. See [module permissions and filters](../docs/operator-guide.md#module-usage-by-version).
 
 To refresh, select each entry in `paths` with a `get` operation and sort by first tag then path. Review additions and removals against the collector catalogue.
 

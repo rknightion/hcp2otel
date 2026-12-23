@@ -117,22 +117,22 @@ func TestAPISurfaceClassificationMatchesCatalogue(t *testing.T) {
 		}
 	}
 
-	// Verify docs/api-surface.md exists and is linked from docs/reads.md.
-	apiSurfacePath := filepath.Join("..", "..", "..", "docs", "api-surface.md")
+	// Verify reference/api-surface.md exists and is linked from reference/reads.md.
+	apiSurfacePath := filepath.Join("..", "..", "..", "reference", "api-surface.md")
 	apiSurfaceBytes, err := os.ReadFile(apiSurfacePath)
 	if err != nil {
 		t.Fatalf("read %s: %v", apiSurfacePath, err)
 	}
 	if !strings.Contains(string(apiSurfaceBytes), fixture.PinnedOpenAPIRevision) {
-		t.Errorf("docs/api-surface.md missing OpenAPI revision %q", fixture.PinnedOpenAPIRevision)
+		t.Errorf("reference/api-surface.md missing OpenAPI revision %q", fixture.PinnedOpenAPIRevision)
 	}
-	readsPath := filepath.Join("..", "..", "..", "docs", "reads.md")
+	readsPath := filepath.Join("..", "..", "..", "reference", "reads.md")
 	readsBytes, err := os.ReadFile(readsPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", readsPath, err)
 	}
 	if !strings.Contains(string(readsBytes), "api-surface.md") {
-		t.Errorf("docs/reads.md must link to api-surface.md")
+		t.Errorf("reference/reads.md must link to api-surface.md")
 	}
 }
 
