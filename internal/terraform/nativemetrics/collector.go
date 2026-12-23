@@ -315,7 +315,7 @@ func (c *Collector) collectWithClock(ctx context.Context, nowFn func() time.Time
 		c.orgID,
 		float64(parsed.Stats.UnmatchedFamilies),
 	).WithObservedAt(now))
-	slices.SortFunc(published, compareObservation)
+	slices.SortFunc(published, telemetry.CompareObservationSeries)
 	collectedAt := now
 	if mat.hasRetainedGaugeTS && !mat.oldestRetainedGaugeAt.IsZero() {
 		collectedAt = mat.oldestRetainedGaugeAt
@@ -521,8 +521,8 @@ func (c *Collector) materialize(
 		}
 	}
 
-	slices.SortFunc(gauges, compareObservation)
-	slices.SortFunc(counterDeltas, compareObservation)
+	slices.SortFunc(gauges, telemetry.CompareObservationSeries)
+	slices.SortFunc(counterDeltas, telemetry.CompareObservationSeries)
 	return materializeResult{
 		gauges:                   gauges,
 		counterDeltas:            counterDeltas,

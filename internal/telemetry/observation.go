@@ -100,6 +100,36 @@ type Observation struct {
 	ObservedAt     time.Time
 }
 
+// CompareObservationSeries orders observations by series identity, comparing
+// attributes in their supplied order and ignoring sample values and times.
+func CompareObservationSeries(a, b Observation) int {
+	if c := cmp.Compare(a.Instrument, b.Instrument); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Scope, b.Scope); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.OrganizationID, b.OrganizationID); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.ProjectID, b.ProjectID); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.WorkspaceID, b.WorkspaceID); c != 0 {
+		return c
+	}
+	n := min(len(a.Attributes), len(b.Attributes))
+	for i := 0; i < n; i++ {
+		if c := cmp.Compare(a.Attributes[i].Key, b.Attributes[i].Key); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Attributes[i].Value, b.Attributes[i].Value); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(len(a.Attributes), len(b.Attributes))
+}
+
 // NewGauge creates a gauge Observation with sorted extra attributes.
 func NewGauge(instrument string, scope Scope, orgID string, value float64, attrs ...Attribute) Observation {
 	return Observation{
