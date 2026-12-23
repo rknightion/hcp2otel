@@ -28,6 +28,14 @@ func (c skewClock) Now() time.Time {
 // inventory stays usable for as long as its configured interval allows.
 func TestService_RegistryKeepsInventoryMetricsBetweenSlowInventories(t *testing.T) {
 	var registryScans atomic.Int64
+	// The upstream holds one scan across the clock move, and the next scan until
+	// the test has scraped once. So the first scrape after two scans have asked
+	// for modules sees only what the scan from before the clock move published.
+	var holdNextScan atomic.Bool
+	var blockedScan atomic.Int64
+	held := make(chan struct{})
+	release := make(chan struct{})
+	scraped := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body string
 		switch r.URL.Path {
@@ -36,11 +44,27 @@ func TestService_RegistryKeepsInventoryMetricsBetweenSlowInventories(t *testing.
 		case "/api/v2/organizations/example-org/workspaces":
 			body = `{"data":[{"id":"ws-example-01","type":"workspaces","attributes":{"name":"app","terraform-version":"1.9.0"}}]}`
 		case "/api/v2/organizations/example-org/registry-modules":
+			if holdNextScan.CompareAndSwap(true, false) {
+				close(held)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			registryScans.Add(1)
 			body = `{"data":[]}`
+		case "/api/v2/organizations/example-org/registry-providers":
+			if n := blockedScan.Load(); n != 0 && registryScans.Load() >= n {
+				select {
+				case <-scraped:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			body = `{"data":[]}`
 		case "/api/v2/organizations/example-org/projects",
-			"/api/v2/organizations/example-org/explorer",
-			"/api/v2/organizations/example-org/registry-providers":
+			"/api/v2/organizations/example-org/explorer":
 			body = `{"data":[]}`
 		default:
 			http.NotFound(w, r)
@@ -100,14 +124,25 @@ func TestService_RegistryKeepsInventoryMetricsBetweenSlowInventories(t *testing.
 	}
 	waitUntil(t, 6*time.Second, "Terraform version metrics", hasVersions)
 
+	holdNextScan.Store(true)
+	select {
+	case <-held:
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for a registry scan to hold")
+	}
+
 	// Later than three default inventory intervals, but before the next
 	// configured inventory. Two more scans mean one has published since.
 	clock.offset.Store(int64(20 * time.Minute))
 	after := registryScans.Load() + 2
+	blockedScan.Store(after)
+	close(release)
 	waitUntil(t, 6*time.Second, "registry scans after the clock moved", func() bool {
 		return registryScans.Load() >= after
 	})
-	if !hasVersions() {
+	present := hasVersions()
+	close(scraped)
+	if !present {
 		t.Error("Terraform version metrics are gone before the next inventory is due")
 	}
 }
