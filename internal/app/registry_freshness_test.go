@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,28 +13,9 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 )
 
-// skewClock is the system clock moved forward by offset.
-type skewClock struct {
-	scheduler.SystemClock
-	offset *atomic.Int64
-}
-
-func (c skewClock) Now() time.Time {
-	return c.SystemClock.Now().Add(time.Duration(c.offset.Load()))
-}
-
 // TestService_RegistryKeepsInventoryMetricsBetweenSlowInventories checks that an
 // inventory stays usable for as long as its configured interval allows.
 func TestService_RegistryKeepsInventoryMetricsBetweenSlowInventories(t *testing.T) {
-	var registryScans atomic.Int64
-	// The upstream holds one scan across the clock move, and the next scan until
-	// the test has scraped once. So the first scrape after two scans have asked
-	// for modules sees only what the scan from before the clock move published.
-	var holdNextScan atomic.Bool
-	var blockedScan atomic.Int64
-	held := make(chan struct{})
-	release := make(chan struct{})
-	scraped := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body string
 		switch r.URL.Path {
@@ -43,28 +23,10 @@ func TestService_RegistryKeepsInventoryMetricsBetweenSlowInventories(t *testing.
 			body = `{"data":{"id":"org-example-01","type":"organizations","attributes":{"name":"example-org"}}}`
 		case "/api/v2/organizations/example-org/workspaces":
 			body = `{"data":[{"id":"ws-example-01","type":"workspaces","attributes":{"name":"app","terraform-version":"1.9.0"}}]}`
-		case "/api/v2/organizations/example-org/registry-modules":
-			if holdNextScan.CompareAndSwap(true, false) {
-				close(held)
-				select {
-				case <-release:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			registryScans.Add(1)
-			body = `{"data":[]}`
-		case "/api/v2/organizations/example-org/registry-providers":
-			if n := blockedScan.Load(); n != 0 && registryScans.Load() >= n {
-				select {
-				case <-scraped:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			body = `{"data":[]}`
 		case "/api/v2/organizations/example-org/projects",
-			"/api/v2/organizations/example-org/explorer":
+			"/api/v2/organizations/example-org/explorer",
+			"/api/v2/organizations/example-org/registry-modules",
+			"/api/v2/organizations/example-org/registry-providers":
 			body = `{"data":[]}`
 		default:
 			http.NotFound(w, r)
@@ -97,13 +59,13 @@ func TestService_RegistryKeepsInventoryMetricsBetweenSlowInventories(t *testing.
 			OrganizationRunsPerMinute: 120,
 			Workers:                   4,
 			InventoryInterval:         config.Duration(30 * time.Minute),
-			RegistryInterval:          config.Duration(200 * time.Millisecond),
+			RegistryInterval:          config.Duration(5 * time.Minute),
 		},
 		Checkpoint: config.CheckpointConfig{Directory: t.TempDir()},
 		Admin:      config.AdminConfig{Listen: config.DefaultAdminListen},
 	}
 
-	clock := skewClock{offset: &atomic.Int64{}}
+	clock := scheduler.NewFakeClock(time.Time{})
 	svc, err := app.New(cfg,
 		app.WithClock(clock),
 		app.WithAdminListen("127.0.0.1:0"),
@@ -118,31 +80,23 @@ func TestService_RegistryKeepsInventoryMetricsBetweenSlowInventories(t *testing.
 	}
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 
-	hasVersions := func() bool {
+	waitUntil(t, 6*time.Second, "Terraform version metrics", func() bool {
 		fams, _ := scrapePrometheus(t, svc.PrometheusURL())
 		return fams["hcp_terraform_version_count"] != nil
-	}
-	waitUntil(t, 6*time.Second, "Terraform version metrics", hasVersions)
-
-	holdNextScan.Store(true)
-	select {
-	case <-held:
-	case <-time.After(6 * time.Second):
-		t.Fatal("timed out waiting for a registry scan to hold")
-	}
+	})
 
 	// Later than three default inventory intervals, but before the next
-	// configured inventory. Two more scans mean one has published since.
-	clock.offset.Store(int64(20 * time.Minute))
-	after := registryScans.Load() + 2
-	blockedScan.Store(after)
-	close(release)
-	waitUntil(t, 6*time.Second, "registry scans after the clock moved", func() bool {
-		return registryScans.Load() >= after
+	// configured inventory. The first registry scan has expired by now, so any
+	// registry metric comes from the scan that the move made due. One scan
+	// publishes both metrics, so judge them in the same scrape.
+	clock.Advance(20 * time.Minute)
+	var versions bool
+	waitUntil(t, 6*time.Second, "a registry publication after the clock moved", func() bool {
+		fams, _ := scrapePrometheus(t, svc.PrometheusURL())
+		versions = fams["hcp_terraform_version_count"] != nil
+		return fams["hcp_terraform_registry_count"] != nil
 	})
-	present := hasVersions()
-	close(scraped)
-	if !present {
+	if !versions {
 		t.Error("Terraform version metrics are gone before the next inventory is due")
 	}
 }
