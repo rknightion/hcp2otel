@@ -2386,29 +2386,35 @@ func validateCollectInputs(org config.OrganizationConfig, client *transport.Clie
 }
 
 func (c *Collector) drainPendingMetricDeltas(streamKey checkpoint.StreamKey, st *orgRuntimeState) error {
-	records, err := c.checkpoints.PeekOutbox(streamKey, 0)
-	if err != nil {
-		return fmt.Errorf("peek outbox: %w", err)
-	}
+	const pageSize = 128
+	var after uint64
 	var ackSeqs []uint64
 	var newlyAppliedSeqs []uint64
 	var toApplyObs []telemetry.Observation
-	for _, rec := range records {
-		if rec.Payload.Kind != OutboxKindRunMetricDelta {
-			continue
+	// Page reads, not commits: replay and retire all deltas atomically.
+	for {
+		records, next, err := c.checkpoints.PeekOutboxAfter(streamKey, after, pageSize, OutboxKindRunMetricDelta)
+		if err != nil {
+			return fmt.Errorf("peek outbox: %w", err)
 		}
-		ackSeqs = append(ackSeqs, rec.Seq)
-		if st != nil && st.appliedMetricSeqs != nil {
-			if _, alreadyApplied := st.appliedMetricSeqs[rec.Seq]; alreadyApplied {
-				continue
+		for _, rec := range records {
+			ackSeqs = append(ackSeqs, rec.Seq)
+			if st != nil && st.appliedMetricSeqs != nil {
+				if _, alreadyApplied := st.appliedMetricSeqs[rec.Seq]; alreadyApplied {
+					continue
+				}
 			}
+			obs, decErr := decodePendingMetricDeltas(rec.Payload.Body)
+			if decErr != nil {
+				return fmt.Errorf("decode metric delta seq %d: %w", rec.Seq, decErr)
+			}
+			newlyAppliedSeqs = append(newlyAppliedSeqs, rec.Seq)
+			toApplyObs = append(toApplyObs, obs...)
 		}
-		obs, decErr := decodePendingMetricDeltas(rec.Payload.Body)
-		if decErr != nil {
-			return fmt.Errorf("decode metric delta seq %d: %w", rec.Seq, decErr)
+		if len(records) < pageSize {
+			break
 		}
-		newlyAppliedSeqs = append(newlyAppliedSeqs, rec.Seq)
-		toApplyObs = append(toApplyObs, obs...)
+		after = next
 	}
 	if len(ackSeqs) == 0 {
 		return nil
