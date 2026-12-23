@@ -100,34 +100,18 @@ func (s *Service) DrainOutbox(ctx context.Context) (DrainOutboxResult, error) {
 
 func (s *Service) drainRunTransitionStream(ctx context.Context, streamKey checkpoint.StreamKey) (DrainOutboxResult, error) {
 	var total DrainOutboxResult
+	var after uint64
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
 
-		records, err := s.checkpoints.PeekOutbox(streamKey, 0)
+		batch, next, err := s.checkpoints.PeekOutboxAfter(streamKey, after, outboxDrainBatchSize,
+			runs.OutboxKindRunTransition, policy.OutboxKindPolicyDecision, policy.OutboxKindTaskOutcome,
+			rundetail.OutboxKindPlanStatus, rundetail.OutboxKindApplyStatus, rundetail.OutboxKindConfigVersionStatus)
 		if err != nil {
 			return total, fmt.Errorf("app: peek outbox %s: %w", streamKey, err)
-		}
-
-		batch := make([]checkpoint.OutboxRecord, 0, min(len(records), outboxDrainBatchSize))
-		for _, rec := range records {
-			// NEVER touch runs.OutboxKindRunMetricDelta or unknown/audit kinds here.
-			switch rec.Payload.Kind {
-			case runs.OutboxKindRunTransition,
-				policy.OutboxKindPolicyDecision,
-				policy.OutboxKindTaskOutcome,
-				rundetail.OutboxKindPlanStatus,
-				rundetail.OutboxKindApplyStatus,
-				rundetail.OutboxKindConfigVersionStatus:
-			default:
-				continue
-			}
-			batch = append(batch, rec)
-			if len(batch) >= outboxDrainBatchSize {
-				break
-			}
 		}
 		if len(batch) == 0 {
 			return total, nil
@@ -170,6 +154,7 @@ func (s *Service) drainRunTransitionStream(ctx context.Context, streamKey checkp
 			}
 			return total, exportErr
 		}
+		after = next
 	}
 }
 

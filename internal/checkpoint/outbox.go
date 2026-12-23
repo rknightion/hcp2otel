@@ -3,6 +3,8 @@ package checkpoint
 import (
 	"container/heap"
 	"fmt"
+	"math"
+	"slices"
 	"sort"
 
 	"go.etcd.io/bbolt"
@@ -11,43 +13,74 @@ import (
 // PeekOutbox returns up to limit oldest pending outbox records for key in FIFO
 // sequence order without removing them. A limit <= 0 returns all pending records.
 func (s *Store) PeekOutbox(key StreamKey, limit int) ([]OutboxRecord, error) {
+	records, _, err := s.peekOutbox(key, 0, limit, 0, nil)
+	return records, err
+}
+
+// PeekOutboxAfter returns up to limit matching records in FIFO order, starting
+// strictly after the given sequence. Resume from the last scanned sequence,
+// including skipped kinds. The limit must be positive; no kinds matches all.
+// Each read transaction decodes at most 128 records.
+func (s *Store) PeekOutboxAfter(key StreamKey, after uint64, limit int, kinds ...string) ([]OutboxRecord, uint64, error) {
+	if limit <= 0 {
+		return nil, after, fmt.Errorf("%w: positive outbox limit required", ErrInvalidKey)
+	}
+	return s.peekOutbox(key, after, limit, 128, kinds)
+}
+
+func (s *Store) peekOutbox(key StreamKey, after uint64, limit, budget int, kinds []string) ([]OutboxRecord, uint64, error) {
 	if err := key.Validate(); err != nil {
-		return nil, err
+		return nil, after, err
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed {
-		return nil, ErrClosed
+		return nil, after, ErrClosed
 	}
 
 	var out []OutboxRecord
-	err := s.db.View(func(tx *bbolt.Tx) error {
-		sb := lookupStreamBucket(tx, key)
-		if sb == nil {
+	for after != math.MaxUint64 {
+		scanned := 0
+		more := false
+		err := s.db.View(func(tx *bbolt.Tx) error {
+			sb := lookupStreamBucket(tx, key)
+			if sb == nil {
+				return nil
+			}
+			c := sb.Bucket(bucketOutbox).Cursor()
+			for k, v := c.Seek(encodeSeqKey(after + 1)); k != nil; k, v = c.Next() {
+				if budget > 0 && scanned == budget {
+					more = true
+					break
+				}
+				var rec OutboxRecord
+				if err := decodeEnvelope(v, &rec); err != nil {
+					return err
+				}
+				scanned++
+				after = rec.Seq
+				if len(kinds) > 0 && !slices.Contains(kinds, rec.Payload.Kind) {
+					continue
+				}
+				rec.SizeBytes = int64(len(v))
+				out = append(out, rec)
+				if len(out) == limit {
+					break
+				}
+			}
 			return nil
+		})
+		if err != nil {
+			return nil, 0, err
 		}
-		ob := sb.Bucket(bucketOutbox)
-		c := ob.Cursor()
-		for k, v := c.First(); k != nil; k, v = c.Next() {
-			if limit > 0 && len(out) >= limit {
-				break
-			}
-			var rec OutboxRecord
-			if err := decodeEnvelope(v, &rec); err != nil {
-				return err
-			}
-			rec.SizeBytes = int64(len(v))
-			out = append(out, rec)
+		if s.faults != nil && s.faults.AfterOutboxPeek != nil {
+			s.faults.AfterOutboxPeek(scanned)
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		if !more {
+			break
+		}
 	}
-	if s.faults != nil && s.faults.AfterOutboxPeek != nil {
-		s.faults.AfterOutboxPeek(len(out))
-	}
-	return out, nil
+	return out, after, nil
 }
 
 // ListOutbox returns up to limit pending outbox records across all streams,
