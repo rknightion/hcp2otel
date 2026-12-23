@@ -214,10 +214,6 @@ func (c *Collector) CollectAt(
 	effectiveName := org.EffectiveName()
 	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
 
-	c.publishMu.Lock()
-	delete(c.pending, effectiveName)
-	c.publishMu.Unlock()
-
 	inv, hasInv := c.inventorySnapshot(org)
 
 	orgID, err := c.resolveOrganizationID(ctx, org, client, inv, hasInv)
@@ -385,9 +381,13 @@ func (c *Collector) CollectAt(
 	c.publishMu.Lock()
 	defer c.publishMu.Unlock()
 	snap, err := publish(ctx)
-	// Judge by what was published: the inventory may have landed since.
+	// Only a scan that fetched everything replaces the pending one, so a failed
+	// scan loses nothing. Judge by what was published: the inventory may have
+	// landed since.
 	if c.inventory != nil && !snap.InventoryAvailable {
 		c.pending[effectiveName] = publish
+	} else {
+		delete(c.pending, effectiveName)
 	}
 	return snap, err
 }
