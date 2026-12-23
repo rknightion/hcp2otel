@@ -514,7 +514,7 @@ func (c *Collector) fetchStacks(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("fetch stacks for %q: %w", orgName, err)
@@ -780,7 +780,7 @@ func (c *Collector) fetchStackConfigurationIDs(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -827,7 +827,7 @@ func (c *Collector) fetchDeploymentGroupIDs(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -888,7 +888,7 @@ func (c *Collector) fetchDeploymentRuns(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -937,7 +937,7 @@ func (c *Collector) fetchFailedStepCount(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -1040,7 +1040,7 @@ func (c *Collector) fetchStackDeployments(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -1103,7 +1103,7 @@ func (c *Collector) fetchDirectDeploymentRuns(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -1530,13 +1530,6 @@ func latestDeploymentRunTimestamp(attrs stackDeploymentRunAttributes) time.Time 
 		}
 	}
 	return latest
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(

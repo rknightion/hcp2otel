@@ -519,7 +519,7 @@ func (c *Collector) fetchWorkspaceGovernance(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	out := make(map[string]WorkspaceGovernance)
 	// An organisation that enforces health assessments assesses every
 	// compatible (non-local) workspace regardless of the workspace flag.
@@ -723,7 +723,7 @@ func (c *Collector) fetchRunTriggers(
 			totalPairs++
 			q := url.Values{}
 			q.Set("filter[run-trigger][type]", dir)
-			opts := c.listOptions(transport.WithNotFoundAsHidden(), transport.WithQuery(q))
+			opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden(), transport.WithQuery(q))
 
 			var count int
 			err := c.safeIterate(
@@ -806,7 +806,7 @@ func (c *Collector) fetchVarsetAttachments(
 	seenProject := make(map[string]map[string]struct{})
 	seenWorkspace := make(map[string]map[string]struct{})
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	err = c.safeIterate(
 		ctx,
 		client,
@@ -1008,7 +1008,7 @@ func (c *Collector) collectRecoverableItemsIfEnabled(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if status, ok := classifySubSurfaceAccessError(err); ok {
@@ -1104,7 +1104,7 @@ func (c *Collector) collectWorkspaceTransfersIfEnabled(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if status, ok := classifySubSurfaceAccessError(err); ok {
@@ -1229,7 +1229,7 @@ func (c *Collector) collectHYOKIfEnabled(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if status, ok := classifySubSurfaceAccessError(err); ok {
@@ -1285,7 +1285,7 @@ func (c *Collector) collectHYOKIfEnabled(
 				}
 				return nil
 			},
-			c.listOptions()...,
+			transport.FirstPageOptions(c.pageSize)...,
 		)
 		if kvErr != nil {
 			if _, ok := classifySubSurfaceAccessError(kvErr); ok {
@@ -1681,13 +1681,6 @@ func (c *Collector) safeIterate(
 		}
 	}
 	return client.IterateJSONAPI(ctx, rawPath, fn, opts...)
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(

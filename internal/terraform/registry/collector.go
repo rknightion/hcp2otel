@@ -539,7 +539,7 @@ func (c *Collector) fetchRegistryModules(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	pkgs := make(map[string]registryPackage)
 
 	err = client.IterateJSONAPI(
@@ -603,7 +603,7 @@ func (c *Collector) fetchRegistryProviders(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	pkgs := make(map[string]registryPackage)
 
 	err = client.IterateJSONAPI(
@@ -1590,13 +1590,6 @@ func (c *Collector) buildObservations(
 		}
 	}
 	return obsList, nil
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(

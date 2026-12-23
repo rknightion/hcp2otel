@@ -985,7 +985,7 @@ func (c *Collector) fetchPolicySets(
 	}
 
 	path := "/api/v2/organizations/" + escapedOrg + "/policy-sets"
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 
 	byID := make(map[string]PolicySetRecord)
 	var orderedIDs []string
@@ -3385,13 +3385,6 @@ func (c *Collector) getOrgState(effectiveName string) *orgRuntimeState {
 		c.orgState[effectiveName] = st
 	}
 	return st
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) partitionKey(host, orgID string) snapshot.PartitionKey {

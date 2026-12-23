@@ -1031,7 +1031,7 @@ func (c *Collector) fetchTeams(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	seen := make(map[string]struct{})
 	var teams []teamRecord
 
@@ -1180,7 +1180,7 @@ func (c *Collector) fetchOrgTeamTokens(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	seen := make(map[string]struct{})
 	var tokens []tokenRecord
 
@@ -1266,7 +1266,7 @@ func (c *Collector) fetchTokenTTLPolicies(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	seen := make(map[string]struct{})
 	var policies []tokenTTLPolicyRecord
 
@@ -1447,7 +1447,7 @@ func (c *Collector) fetchRunTasks(
 			}
 			return nil
 		},
-		c.listOptions(transport.WithNotFoundAsHidden())...,
+		transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())...,
 	)
 	if err != nil {
 		return classifyPostureError[runTasksResult](err, func(denied bool) runTasksResult {
@@ -1544,7 +1544,7 @@ func (c *Collector) fetchProjectTeamAccess(
 				}
 				return nil
 			},
-			c.listOptions(
+			transport.FirstPageOptions(c.pageSize,
 				transport.WithNotFoundAsHidden(),
 				transport.WithQuery(url.Values{"filter[project][id]": {id}}),
 			)...,
@@ -1694,7 +1694,7 @@ func (c *Collector) fetchAgentPoolsAndTokens(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	seenPools := make(map[string]struct{})
 	var poolIDs []string
 
@@ -1872,13 +1872,6 @@ func newBandCounter() map[string]int {
 		m[band] = 0
 	}
 	return m
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(

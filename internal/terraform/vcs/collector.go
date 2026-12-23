@@ -541,7 +541,7 @@ func (c *Collector) fetchVCSEvents(
 			counts[bucket]++
 		}
 		return nil
-	}, c.listOptions()...)
+	}, transport.FirstPageOptions(c.pageSize, transport.WithMaxPages(c.maxPages))...)
 
 	if err != nil {
 		status, fatal := classifySurfaceError(err)
@@ -600,9 +600,10 @@ func (c *Collector) fetchOAuthClients(
 	missingAffected := make(map[OAuthClientBucket]bool)
 	seen := make(map[string]struct{})
 
-	opts := append([]transport.RequestOption{
+	opts := transport.FirstPageOptions(c.pageSize,
 		transport.WithQuery(url.Values{"show_affected_workspaces": {"true"}}),
-	}, c.listOptions()...)
+		transport.WithMaxPages(c.maxPages),
+	)
 
 	err = client.IterateJSONAPI(ctx, rawPath, func(page *transport.JSONAPIPage) error {
 		for _, item := range page.Data {
@@ -718,7 +719,7 @@ func (c *Collector) fetchGitHubAppInstallations(
 			}]++
 		}
 		return nil
-	}, c.listOptions()...)
+	}, transport.FirstPageOptions(c.pageSize, transport.WithMaxPages(c.maxPages))...)
 
 	if err != nil {
 		status, fatal := classifySurfaceError(err)
@@ -1030,14 +1031,6 @@ func validateVCSEndpoint(rawPath string) error {
 		}
 	}
 	return fmt.Errorf("%w: path %q outside VCS safe-metadata allowlist", ErrUnsafeEndpoint, rawPath)
-}
-
-func (c *Collector) listOptions() []transport.RequestOption {
-	opts := []transport.RequestOption{transport.WithMaxPages(c.maxPages)}
-	if c.pageSize > 0 {
-		opts = append(opts, transport.WithPage(1, c.pageSize))
-	}
-	return opts
 }
 
 func (c *Collector) recordFailure(
