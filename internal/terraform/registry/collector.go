@@ -71,6 +71,12 @@ type Collector struct {
 
 	mu       sync.RWMutex
 	orgState map[string]*orgRuntimeState
+
+	// publishMu orders each publication against PublishPending, so an inventory
+	// that lands during a scan is never missed. It guards pending.
+	publishMu sync.Mutex
+	// pending holds, per organisation, the last scan that had no fresh inventory.
+	pending map[string]func(context.Context) (Snapshot, error)
 }
 
 // NewCollector constructs a validated registry and dependency adoption Collector.
@@ -153,6 +159,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		latestModuleVersions:      latestMods,
 		latestProviderVersions:    latestProvs,
 		orgState:                  make(map[string]*orgRuntimeState),
+		pending:                   make(map[string]func(context.Context) (Snapshot, error)),
 	}, nil
 }
 
@@ -207,14 +214,11 @@ func (c *Collector) CollectAt(
 	effectiveName := org.EffectiveName()
 	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
 
-	var inv inventory.OrgInventory
-	var hasInv bool
-	if c.inventory != nil {
-		inv, hasInv = c.inventory.Snapshot(effectiveName)
-		if !hasInv && org.Name != effectiveName {
-			inv, hasInv = c.inventory.Snapshot(org.Name)
-		}
-	}
+	c.publishMu.Lock()
+	delete(c.pending, effectiveName)
+	c.publishMu.Unlock()
+
+	inv, hasInv := c.inventorySnapshot(org)
 
 	orgID, err := c.resolveOrganizationID(ctx, org, client, inv, hasInv)
 	if err != nil {
@@ -261,116 +265,158 @@ func (c *Collector) CollectAt(
 		return Snapshot{}, err
 	}
 
-	httpSucceeded := 0
-	for _, denied := range []bool{regModsDenied, regProvsDenied, expModsDenied, expProvsDenied} {
-		if !denied {
-			httpSucceeded++
-		}
-	}
+	// publish reads the inventory afresh, so it can run again, without any
+	// further API request, once a late inventory arrives.
+	publish := func(ctx context.Context) (Snapshot, error) {
+		inv, hasInv := c.inventorySnapshot(org)
 
-	// If every upstream registry/Explorer surface was denied (or suspended) and we
-	// have no fresh inventory snapshot to contribute Terraform versions, record CoverageDenied
-	// and return the underlying denied error so the scheduler suspends the job.
-	invFresh := isInventoryFresh(inv, hasInv, collectedAt, c.inventoryMaxAge)
-	if httpSucceeded == 0 && !invFresh {
-		deniedErr := firstNonNilError(regModsErr, regProvsErr, expModsErr, expProvsErr)
-		if deniedErr == nil {
-			deniedErr = &transport.Error{
-				Class:   transport.ClassDenied,
-				Message: "registry and explorer access suspended",
+		httpSucceeded := 0
+		for _, denied := range []bool{regModsDenied, regProvsDenied, expModsDenied, expProvsDenied} {
+			if !denied {
+				httpSucceeded++
 			}
 		}
-		c.recordFailure(ctx, partKey, interval, collectedAt, deniedErr)
-		return Snapshot{}, deniedErr
-	}
 
-	tfCounts := map[string]int{}
-	if invFresh {
-		tfCounts = c.classifyTerraformVersions(inv.Workspaces)
-	}
+		// If every upstream registry/Explorer surface was denied (or suspended) and we
+		// have no fresh inventory snapshot to contribute Terraform versions, record CoverageDenied
+		// and return the underlying denied error so the scheduler suspends the job.
+		invFresh := isInventoryFresh(inv, hasInv, collectedAt, c.inventoryMaxAge)
+		if httpSucceeded == 0 && !invFresh {
+			deniedErr := firstNonNilError(regModsErr, regProvsErr, expModsErr, expProvsErr)
+			if deniedErr == nil {
+				deniedErr = &transport.Error{
+					Class:   transport.ClassDenied,
+					Message: "registry and explorer access suspended",
+				}
+			}
+			c.recordFailure(ctx, partKey, interval, collectedAt, deniedErr)
+			return Snapshot{}, deniedErr
+		}
 
-	regModCounts, modLatestBySource := summarizeRegistryModules(regMods)
-	regProvCounts, provLatestBySource := summarizeRegistryProviders(regProvs)
+		tfCounts := map[string]int{}
+		if invFresh {
+			tfCounts = c.classifyTerraformVersions(inv.Workspaces)
+		}
 
-	modAdoption := map[DependencyBucket]int{}
-	if !expModsDenied {
-		modAdoption = classifyExplorerDependencies(
-			KindModule,
-			host,
-			expModRows,
-			modLatestBySource,
-			c.latestModuleVersions,
+		regModCounts, modLatestBySource := summarizeRegistryModules(regMods)
+		regProvCounts, provLatestBySource := summarizeRegistryProviders(regProvs)
+
+		modAdoption := map[DependencyBucket]int{}
+		if !expModsDenied {
+			modAdoption = classifyExplorerDependencies(
+				KindModule,
+				host,
+				expModRows,
+				modLatestBySource,
+				c.latestModuleVersions,
+			)
+		}
+
+		provAdoption := map[DependencyBucket]int{}
+		if !expProvsDenied {
+			provAdoption = classifyExplorerDependencies(
+				KindProvider,
+				host,
+				expProvRows,
+				provLatestBySource,
+				c.latestProviderVersions,
+			)
+		}
+
+		outdatedCounts := buildOutdatedCounts(invFresh, tfCounts, !expModsDenied, modAdoption, !expProvsDenied, provAdoption)
+
+		observations, err := c.buildObservations(
+			orgID,
+			collectedAt,
+			invFresh,
+			tfCounts,
+			!regModsDenied,
+			regModCounts,
+			!regProvsDenied,
+			regProvCounts,
+			!expModsDenied,
+			modAdoption,
+			!expProvsDenied,
+			provAdoption,
+			outdatedCounts,
 		)
+		if err != nil {
+			c.recordFailure(ctx, partKey, interval, collectedAt, err)
+			return Snapshot{}, err
+		}
+
+		coverage := snapshot.CoverageHealthy
+		if regModsDenied || regProvsDenied || expModsDenied || expProvsDenied || (c.inventory != nil && !invFresh) {
+			coverage = snapshot.CoveragePartial
+		}
+
+		if err := c.writer.Publish(snapshot.PartitionUpdate{
+			Key:          partKey,
+			Observations: observations,
+			Coverage:     coverage,
+			CollectedAt:  collectedAt,
+			Interval:     interval,
+			Complete:     true,
+		}); err != nil {
+			return Snapshot{}, fmt.Errorf("registry: publish snapshot for %q: %w", effectiveName, err)
+		}
+
+		return Snapshot{
+			OrganizationName:        org.Name,
+			OrganizationID:          orgID,
+			Host:                    host,
+			CollectedAt:             collectedAt,
+			Coverage:                coverage,
+			TerraformVersions:       maps.Clone(tfCounts),
+			RegistryModules:         maps.Clone(regModCounts),
+			RegistryProviders:       maps.Clone(regProvCounts),
+			ModuleAdoption:          maps.Clone(modAdoption),
+			ProviderAdoption:        maps.Clone(provAdoption),
+			OutdatedCounts:          maps.Clone(outdatedCounts),
+			InventoryAvailable:      invFresh,
+			InventoryStale:          hasInv && !invFresh,
+			RegistryModulesDenied:   regModsDenied,
+			RegistryProvidersDenied: regProvsDenied,
+			ExplorerModulesDenied:   expModsDenied,
+			ExplorerProvidersDenied: expProvsDenied,
+		}, nil
 	}
 
-	provAdoption := map[DependencyBucket]int{}
-	if !expProvsDenied {
-		provAdoption = classifyExplorerDependencies(
-			KindProvider,
-			host,
-			expProvRows,
-			provLatestBySource,
-			c.latestProviderVersions,
-		)
+	c.publishMu.Lock()
+	defer c.publishMu.Unlock()
+	snap, err := publish(ctx)
+	if c.inventory != nil {
+		if latest, ok := c.inventorySnapshot(org); !isInventoryFresh(latest, ok, collectedAt, c.inventoryMaxAge) {
+			c.pending[effectiveName] = publish
+		}
 	}
+	return snap, err
+}
 
-	outdatedCounts := buildOutdatedCounts(invFresh, tfCounts, !expModsDenied, modAdoption, !expProvsDenied, provAdoption)
-
-	observations, err := c.buildObservations(
-		orgID,
-		collectedAt,
-		invFresh,
-		tfCounts,
-		!regModsDenied,
-		regModCounts,
-		!regProvsDenied,
-		regProvCounts,
-		!expModsDenied,
-		modAdoption,
-		!expProvsDenied,
-		provAdoption,
-		outdatedCounts,
-	)
-	if err != nil {
-		c.recordFailure(ctx, partKey, interval, collectedAt, err)
-		return Snapshot{}, err
+// PublishPending publishes the last scan for effectiveName again if it had no
+// fresh inventory. It calls no API and does nothing when no scan is waiting.
+func (c *Collector) PublishPending(ctx context.Context, effectiveName string) error {
+	c.publishMu.Lock()
+	defer c.publishMu.Unlock()
+	publish := c.pending[effectiveName]
+	if publish == nil {
+		return nil
 	}
+	delete(c.pending, effectiveName)
+	_, err := publish(ctx)
+	return err
+}
 
-	coverage := snapshot.CoverageHealthy
-	if regModsDenied || regProvsDenied || expModsDenied || expProvsDenied || (c.inventory != nil && !invFresh) {
-		coverage = snapshot.CoveragePartial
+func (c *Collector) inventorySnapshot(org config.OrganizationConfig) (inventory.OrgInventory, bool) {
+	if c.inventory == nil {
+		return inventory.OrgInventory{}, false
 	}
-
-	if err := c.writer.Publish(snapshot.PartitionUpdate{
-		Key:          partKey,
-		Observations: observations,
-		Coverage:     coverage,
-		CollectedAt:  collectedAt,
-		Interval:     interval,
-		Complete:     true,
-	}); err != nil {
-		return Snapshot{}, fmt.Errorf("registry: publish snapshot for %q: %w", effectiveName, err)
+	effectiveName := org.EffectiveName()
+	inv, ok := c.inventory.Snapshot(effectiveName)
+	if !ok && org.Name != effectiveName {
+		inv, ok = c.inventory.Snapshot(org.Name)
 	}
-
-	return Snapshot{
-		OrganizationName:        org.Name,
-		OrganizationID:          orgID,
-		Host:                    host,
-		CollectedAt:             collectedAt,
-		Coverage:                coverage,
-		TerraformVersions:       maps.Clone(tfCounts),
-		RegistryModules:         maps.Clone(regModCounts),
-		RegistryProviders:       maps.Clone(regProvCounts),
-		ModuleAdoption:          maps.Clone(modAdoption),
-		ProviderAdoption:        maps.Clone(provAdoption),
-		OutdatedCounts:          maps.Clone(outdatedCounts),
-		InventoryAvailable:      invFresh,
-		InventoryStale:          hasInv && !invFresh,
-		RegistryModulesDenied:   regModsDenied,
-		RegistryProvidersDenied: regProvsDenied,
-		ExplorerModulesDenied:   expModsDenied,
-		ExplorerProvidersDenied: expProvsDenied,
-	}, nil
+	return inv, ok
 }
 
 // Job returns a ClassDetail scheduler.Job ready to register on scheduler.Scheduler.
