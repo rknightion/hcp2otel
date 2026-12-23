@@ -491,6 +491,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			OnModuleSnapshot: onModules,
 			Writer:           snapStore,
 			Inventory:        invCollector,
+			InventoryMaxAge:  snapshot.DefaultStaleMultiplier * normCfg.Scheduler.InventoryInterval.Std(),
 			Catalogue:        cat,
 			Interval:         resolveOptionalInterval(so.optionalCollectors.RegistryInterval, normCfg.Scheduler.RegistryInterval.Std()),
 			Clock:            so.clock.Now,
@@ -554,7 +555,11 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		}
 
 		if org.Collectors.InventoryEnabled() {
-			if err := register(details.observe(invCollector.Job(org, oc.API), org)); err != nil {
+			job := details.observe(invCollector.Job(org, oc.API), org)
+			if registryCollector != nil {
+				job = publishPendingRegistry(job, registryCollector, orgKey, so.logger)
+			}
+			if err := register(job); err != nil {
 				return nil, fmt.Errorf("app: register inventory job for %q: %w", orgKey, err)
 			}
 		}
@@ -825,6 +830,23 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 
 	cleanupOnErr = false
 	return svc, nil
+}
+
+// publishPendingRegistry lets a registry scan that ran before the inventory, as
+// after a restart, add its inventory metrics without waiting for its next poll.
+func publishPendingRegistry(job scheduler.Job, reg *registry.Collector, orgKey string, logger *slog.Logger) scheduler.Job {
+	run := job.Run
+	job.Run = func(ctx context.Context, rc scheduler.RunContext) error {
+		if err := run(ctx, rc); err != nil {
+			return err
+		}
+		// The inventory itself succeeded, so this failure is only logged.
+		if err := reg.PublishPending(ctx, orgKey); err != nil {
+			logger.WarnContext(ctx, "publish registry metrics after inventory", "organization", orgKey, "error", err)
+		}
+		return nil
+	}
+	return job
 }
 
 func (s *Service) dependencies() CollectorDependencies {
