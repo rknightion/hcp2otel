@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.1](https://github.com/rknightion/hcp2otel/compare/v0.3.0...v0.3.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **app:** trust the inventory for three of its configured intervals ([#249](https://github.com/rknightion/hcp2otel/issues/249)) ([5c68dd7](https://github.com/rknightion/hcp2otel/commit/5c68dd7e8175c44bace6a874204887951ad97cf9))
+* **registry:** publish inventory metrics without waiting for the next registry poll ([#242](https://github.com/rknightion/hcp2otel/issues/242)) ([67a8119](https://github.com/rknightion/hcp2otel/commit/67a81194d6352f024d00848ead1037a84b790248))
+* **transport:** treat a 429 with an unusable body as rate limited ([#246](https://github.com/rknightion/hcp2otel/issues/246)) ([5ea087c](https://github.com/rknightion/hcp2otel/commit/5ea087cd998311c2d228db8a7582cc78ad9a93b6))
+
 ## [0.3.0](https://github.com/rknightion/hcp2otel/compare/v0.2.1...v0.3.0) (2026-12-22)
 
 
