@@ -404,7 +404,7 @@ func (c *Collector) fetchAgentPools(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	pools := make(map[string]PoolSnapshot)
 
 	err = client.IterateJSONAPI(
@@ -487,7 +487,7 @@ func (c *Collector) fetchPoolAgents(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	var records []AgentRecord
 	skipped := 0
 
@@ -753,13 +753,6 @@ func (c *Collector) buildObservations(
 		}
 	}
 	return obs, nil
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(

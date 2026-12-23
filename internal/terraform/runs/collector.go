@@ -818,7 +818,7 @@ func (c *Collector) scanOrganizationRuns(
 	}
 
 	path := "/api/v2/organizations/" + escapedOrg + "/runs"
-	page1Opts := c.listOptions(transport.WithNotFoundAsHidden())
+	page1Opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 
 	runs := make(map[string]RunRecord)
 	seenPrior := make(map[string]struct{})
@@ -1178,7 +1178,7 @@ func (c *Collector) scanWorkspaceRuns(
 	}
 
 	path := "/api/v2/workspaces/" + escapedWS + "/runs"
-	opts := c.listOptions()
+	opts := transport.FirstPageOptions(c.pageSize)
 
 	runs := make(map[string]RunRecord)
 	seenPrior := make(map[string]struct{})
@@ -2315,13 +2315,6 @@ func (c *Collector) getOrgState(effectiveName string) *orgRuntimeState {
 		c.orgState[effectiveName] = st
 	}
 	return st
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) streamKey(host, orgID string) checkpoint.StreamKey {

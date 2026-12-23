@@ -545,6 +545,15 @@ func WithPage(number, size int) RequestOption {
 	}
 }
 
+// FirstPageOptions appends explicit first-page pagination after the given options
+// when pageSize is positive. Otherwise it leaves the given options unchanged.
+func FirstPageOptions(pageSize int, opts ...RequestOption) []RequestOption {
+	if pageSize > 0 {
+		return append(opts, WithPage(1, pageSize))
+	}
+	return opts
+}
+
 // WithInclude sets the JSON:API include query parameter.
 func WithInclude(relations ...string) RequestOption {
 	return func(o *requestOptions) {

@@ -464,7 +464,7 @@ func (c *Collector) fetchProjects(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	projects := make(map[string]ProjectRecord)
 
 	err = client.IterateJSONAPI(
@@ -719,7 +719,7 @@ func (c *Collector) fetchAndMergeWorkspaces(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	records := make(map[string]WorkspaceRecord)
 
 	err = client.IterateJSONAPI(
@@ -1097,13 +1097,6 @@ func (c *Collector) buildPostureObservations(
 		out = append(out, obs...)
 	}
 	return out, nil
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(
