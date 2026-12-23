@@ -1,8 +1,3 @@
----
-kind: reference
-reader: contributor
----
-
 # Audit, capacity, notifications and token expiry
 
 These are documentary contracts. No live organisation was queried. Paths below use GET under `/api/v2` unless stated otherwise. The [go-tfe OpenAPI definition](https://github.com/hashicorp/go-tfe/blob/52de2ac93fd064ab69d9a6a2ef19c73051a254a4/v2/openapi/spec.json) includes `showOrganizationAuditTrail`, `listAgentPools`, `listAgents`, `listTeamTokensForAnOrganization` and `listMetricsTokens`. The separate Prometheus feed and incoming notification payloads need their own fixtures.

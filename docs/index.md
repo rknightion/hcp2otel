@@ -75,10 +75,10 @@ flowchart LR
 | --- | --- | --- |
 | Organisations, projects and workspaces | Execution modes, lock state, idle bands, total resources and billable resources under management (RUM) joined by immutable ID | [Operator guide](operator-guide.md) |
 | Drift and health assessments | One result per visible workspace (`clean`, `drifted`, `assessment_failed`, `failed_checks`, `stale`, `never_assessed`, `disabled`), drifted and undrifted resource counts, and confirmed health-change logs | [Metric reference](metrics.md) |
-| Runs, policy and governance | Active and stuck run age, queue, plan and apply durations, terminal outcomes, Sentinel and OPA policy checks, run tasks and opt-in cost estimates | [Audit, capacity and token events](events.md) |
+| Runs, policy and governance | Active and stuck run age, queue, plan and apply durations, terminal outcomes, Sentinel and OPA policy checks, run tasks and opt-in cost estimates | [Audit, capacity and token events](https://github.com/rknightion/hcp2otel/blob/main/reference/events.md) |
 | Module adoption and Terraform versions | Private registry version usage against the latest stable release, and outdated workspace log observations | [Grafana dashboard and alerts](observability.md) |
 | Agent pools and capacity | Queued work, idle and offline agents, pool saturation and last contact timestamps | [Metric reference](metrics.md) |
-| Access, audit and optional streams | Token expiry bands, team and project access, opt-in audit trail, stacks, VCS health, state metadata and native metrics | [Read inventory](reads.md) |
+| Access, audit and optional streams | Token expiry bands, team and project access, opt-in audit trail, stacks, VCS health, state metadata and native metrics | [Read inventory](https://github.com/rknightion/hcp2otel/blob/main/reference/reads.md) |
 | Exporter health and privacy | Explicit `healthy`, `partial`, `stale`, `denied` and `unavailable` coverage states, freshness-guarded alerts and redaction across five output surfaces | [Offline proof](proof.md) |
 
 ## Deploy it
@@ -95,7 +95,7 @@ The repository ships a multi-tab Grafana 13 or later dashboard and freshness-gua
 
 - **Start here**: [Quick start](quickstart.md) and [Operator guide](operator-guide.md).
 - **Run it**: [Container, Compose and systemd](deployment.md), [Kubernetes Helm chart](helm.md), [Admin and status](admin.md) and [Webhook notifications](webhooks.md).
-- **Reference**: [Metric reference](metrics.md), [Audit, capacity and token events](events.md), [Read inventory](reads.md), [API surface classification](api-surface.md) and [API evidence](sources.md).
+- **Reference**: [Metric reference](metrics.md), [Audit, capacity and token events](https://github.com/rknightion/hcp2otel/blob/main/reference/events.md), [Read inventory](https://github.com/rknightion/hcp2otel/blob/main/reference/reads.md), [API surface classification](https://github.com/rknightion/hcp2otel/blob/main/reference/api-surface.md) and [API evidence](https://github.com/rknightion/hcp2otel/blob/main/reference/sources.md).
 - **Configuration files**: the [JSON Schema](https://github.com/rknightion/hcp2otel/blob/main/docs/config.schema.json), the [generated configuration reference](https://github.com/rknightion/hcp2otel/blob/main/docs/config.example.yaml) and the [example profiles](https://github.com/rknightion/hcp2otel/tree/main/examples/configs).
 - **Verification**: [Offline proof](proof.md) and [live verification limits](operator-guide.md#live-verification-limits).
 

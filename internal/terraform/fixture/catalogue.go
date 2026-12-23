@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// PinnedOpenAPIRevision is the go-tfe OpenAPI spec revision pinned in DESIGN.md and docs/reads.md.
+// PinnedOpenAPIRevision is the go-tfe OpenAPI spec revision pinned in DESIGN.md and reference/reads.md.
 const PinnedOpenAPIRevision = "124db3db"
 
 //go:embed testdata

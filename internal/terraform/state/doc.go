@@ -14,7 +14,7 @@
 //
 // # Explorer Managed Resource Breakdown Investigation
 //
-// Per docs/sources.md, docs/api-surface.md, and
+// Per reference/sources.md, reference/api-surface.md, and
 // internal/terraform/fixture/testdata/api_surface_classification.json, HCP
 // Terraform Explorer (/api/v2/organizations/{organization_name}/explorer?type=workspaces)
 // exposes only aggregate workspace counts (current-rum-count,

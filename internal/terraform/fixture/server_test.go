@@ -52,7 +52,7 @@ func TestCatalogueMatchesPinnedSpecAndReadsInventory(t *testing.T) {
 		t.Fatalf("got total=%d len=%d, want 248", cat.TotalSpecGETOperations, len(cat.Operations))
 	}
 
-	readsPath := filepath.Join("..", "..", "..", "docs", "reads.md")
+	readsPath := filepath.Join("..", "..", "..", "reference", "reads.md")
 	rawReads, err := os.ReadFile(readsPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", readsPath, err)
@@ -60,7 +60,7 @@ func TestCatalogueMatchesPinnedSpecAndReadsInventory(t *testing.T) {
 	rowRE := regexp.MustCompile("(?m)^\\|\\s*[^|]+?\\s*\\|\\s*`([^`]+)`\\s*\\|$")
 	matches := rowRE.FindAllStringSubmatch(string(rawReads), -1)
 	if len(matches) != len(cat.Operations) {
-		t.Fatalf("docs/reads.md rows = %d, catalogue operations = %d", len(matches), len(cat.Operations))
+		t.Fatalf("reference/reads.md rows = %d, catalogue operations = %d", len(matches), len(cat.Operations))
 	}
 
 	inReads := make(map[string]bool, len(matches))
@@ -69,7 +69,7 @@ func TestCatalogueMatchesPinnedSpecAndReadsInventory(t *testing.T) {
 	}
 	for _, op := range cat.Operations {
 		if !inReads[op.Path] {
-			t.Errorf("catalogue path %q missing from docs/reads.md", op.Path)
+			t.Errorf("catalogue path %q missing from reference/reads.md", op.Path)
 		}
 		if !op.InSpec {
 			t.Errorf("spec operation %q has InSpec=false", op.Path)
@@ -724,7 +724,7 @@ func TestAuditPageSizeAllowsUpTo1000(t *testing.T) {
 	defer ts.Close()
 	client := newLoopbackOnlyClient()
 
-	// Audit trail accepts page[size]=1000 per docs/events.md.
+	// Audit trail accepts page[size]=1000 per reference/events.md.
 	resp, err := client.Get(ts.URL + "/api/v2/organization/audit-trail?page[size]=1000")
 	if err != nil {
 		t.Fatal(err)

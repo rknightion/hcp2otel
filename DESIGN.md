@@ -12,7 +12,7 @@ Push metrics and structured events over OTLP by default. Support Prometheus pull
 
 ## Context and alternatives
 
-The [API evidence](docs/sources.md) and [event and capacity notes](docs/events.md) distinguish documented behaviour from assumptions. The [read inventory](docs/reads.md) records the pinned OpenAPI surface (revision `124db3db`). A listed operation may require privileges or a product outside HCP Terraform.
+The [API evidence](reference/sources.md) and [event and capacity notes](reference/events.md) distinguish documented behaviour from assumptions. The [read inventory](reference/reads.md) records the pinned OpenAPI surface (revision `124db3db`). A listed operation may require privileges or a product outside HCP Terraform.
 
 Extending TFBI would give us workspace metrics quickly. A fork would also inherit label choices we'd need to break. Running Grove alongside it adds a second runtime, separate progress tracking and no shared budget. Take the bulk inventory and overlapping audit read patterns and implement them in one service. Native metrics can cut polling costs but token age cannot answer an expiry question. Polling works without inbound access. Notifications reduce latency where ingress is acceptable.
 
@@ -76,7 +76,7 @@ Intervals and limits here are design defaults. Enable inventory, runs, assessmen
 | Module usage | 30m | Join Explorer workspace references to inventory and compare exact versions with stable private releases. Keep this read independent of the optional registry summaries. |
 | Pools and agents | 2m | Join last contact and status to queued work. Show unknown limits separately. |
 | Plan, apply, configuration, policy, tasks and cost | On change | Follow approved relations once per change. Separate advisory, mandatory and overridden outcomes. Export amounts only when enabled and currency is known. |
-| Audit and native metrics | 1m | Use dedicated clients and the [source contracts](docs/events.md). Prefer API values for overlapping signals. Preserve source age. |
+| Audit and native metrics | 1m | Use dedicated clients and the [source contracts](reference/events.md). Prefer API values for overlapping signals. Preserve source age. |
 | Access and token inventory | 1h | Count visible grants and expiry bands. Never infer expiry from age. |
 | Stacks, registry, workspace settings and state metadata | 30m | Track deployment failures, version adoption, integration health and resource trends. Require documented cloud reads and safe response fields before enabling. |
 

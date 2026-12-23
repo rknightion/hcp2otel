@@ -2288,7 +2288,7 @@
       "pagination": "numbered",
       "in_spec": false,
       "fixture_surface": "explorer/workspaces",
-      "gap_reason": "Explorer API is absent from the go-tfe OpenAPI snapshot; hand-authored synthetic fixture follows docs/sources.md and HashiCorp Explorer documentation (type=workspaces, visibility-workspace items, nullable current-rum-count)."
+      "gap_reason": "Explorer API is absent from the go-tfe OpenAPI snapshot; hand-authored synthetic fixture follows reference/sources.md and HashiCorp Explorer documentation (type=workspaces, visibility-workspace items, nullable current-rum-count)."
     },
     {
       "tag": "native-metrics",
@@ -2299,7 +2299,7 @@
       "pagination": "none",
       "in_spec": false,
       "fixture_surface": "metrics/native_metrics",
-      "gap_reason": "HCP Terraform metrics service is served outside /api/v2 and absent from the go-tfe OpenAPI snapshot; hand-authored Prometheus exposition fixture follows docs/events.md and HashiCorp metrics reference."
+      "gap_reason": "HCP Terraform metrics service is served outside /api/v2 and absent from the go-tfe OpenAPI snapshot; hand-authored Prometheus exposition fixture follows reference/events.md and HashiCorp metrics reference."
     },
     {
       "tag": "webhooks",
@@ -2310,7 +2310,7 @@
       "pagination": "none",
       "in_spec": false,
       "fixture_surface": "webhooks/run_notifications",
-      "gap_reason": "OpenAPI spec covers notification-configurations subscription CRUD only, not inbound webhook delivery bodies; hand-authored JSON payloads and X-TFE-Notification-Signature HMAC-SHA512 helper follow docs/events.md."
+      "gap_reason": "OpenAPI spec covers notification-configurations subscription CRUD only, not inbound webhook delivery bodies; hand-authored JSON payloads and X-TFE-Notification-Signature HMAC-SHA512 helper follow reference/events.md."
     }
   ]
 }

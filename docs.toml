@@ -42,10 +42,6 @@ Operations = [
 [[site.nav]]
 Reference = [
     { "Metric reference" = "metrics.md" },
-    { "Audit, capacity and token events" = "events.md" },
-    { "Read inventory" = "reads.md" },
-    { "API surface classification" = "api-surface.md" },
-    { "API evidence" = "sources.md" },
     { "Offline proof" = "proof.md" },
     { "Releases and supply chain" = "release.md" },
 ]
