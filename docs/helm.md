@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Kubernetes Helm chart
 
 The chart in [charts/hcp2otel](https://github.com/rknightion/hcp2otel/tree/main/charts/hcp2otel) deploys `hcp2otel` as a single-writer exporter on Kubernetes. It enforces one replica, `Recreate` upgrades over a dedicated `PersistentVolumeClaim`, read-only secret file mounts, hardened pod security defaults, and isolated webhook ingress.

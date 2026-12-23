@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Webhook notifications
 
 `hcp2otel` can optionally accept signed HCP Terraform generic webhook notifications as low-latency polling hints. Polling remains the authoritative source of truth. Webhook ingress is disabled by default and only binds a listener when at least one organisation enables `webhook.enabled: true`.

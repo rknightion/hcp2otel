@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Offline Quick Start
 
 Verify `hcp2otel` from a clean checkout with **zero HCP credentials**, **zero live API calls**, and **zero external infrastructure**. All fixtures, OTLP receivers, and endpoints run locally on `127.0.0.1` using synthetic data.

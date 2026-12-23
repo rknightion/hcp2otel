@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Operator Guide
 
 `hcp2otel` is a single-writer, strictly read-only (`GET` metadata only) exporter for HCP Terraform and Terraform Enterprise. It pushes OpenTelemetry metrics, structured log events, and optional HTTP self-traces over OTLP by default, and optionally serves Prometheus `/metrics` from the same immutable snapshot store.

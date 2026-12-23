@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: operator
+---
+
 <!-- Code generated from internal/telemetry. DO NOT EDIT. -->
 <!-- Regenerate with: UPDATE_DOCS=1 go test ./internal/telemetry -run TestMetricReferenceUpToDate -->
 

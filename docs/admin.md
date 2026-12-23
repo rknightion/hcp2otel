@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: operator
+---
+
 # Admin, Health, and Read-Only Status Page
 
 `hcp2otel` serves liveness, readiness, and a read-only operational status page on a private HTTP listener configured under `admin`.

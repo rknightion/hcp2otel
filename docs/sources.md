@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: contributor
+---
+
 # HCP Terraform API evidence
 
 Checked on 12 December 2026 against the published documentation and [HashiCorp's go-tfe OpenAPI snapshot](https://github.com/hashicorp/go-tfe/blob/52de2ac93fd064ab69d9a6a2ef19c73051a254a4/v2/openapi/spec.json) (spec version `124db3db`). The initial check made no tenant calls. Paths below are GETs relative to `/api/v2`. Replace `{org}` with the organisation name.

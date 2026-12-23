@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Grafana dashboard and Prometheus alerts
 
 Use the **HCP Terraform** dashboard in **Grafana 13 or later** to check collection coverage, investigate unhealthy workspaces and track module versions. You need a Prometheus data source for metrics and a Loki data source for log panels.

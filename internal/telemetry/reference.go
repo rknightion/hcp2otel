@@ -13,6 +13,7 @@ import (
 func (c *Catalogue) RenderMarkdownReference() (string, error) {
 	var b strings.Builder
 
+	b.WriteString("---\nkind: reference\nreader: operator\n---\n\n")
 	b.WriteString("<!-- Code generated from internal/telemetry. DO NOT EDIT. -->\n")
 	b.WriteString("<!-- Regenerate with: UPDATE_DOCS=1 go test ./internal/telemetry -run TestMetricReferenceUpToDate -->\n\n")
 	b.WriteString("# Metric Reference\n\n")
