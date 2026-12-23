@@ -44,6 +44,9 @@ func (s *Store) PeekOutbox(key StreamKey, limit int) ([]OutboxRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.faults != nil && s.faults.AfterOutboxPeek != nil {
+		s.faults.AfterOutboxPeek(len(out))
+	}
 	return out, nil
 }
 
