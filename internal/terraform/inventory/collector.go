@@ -65,7 +65,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 	if cat == nil {
 		cat = telemetry.DefaultCatalogue()
 	}
-	execModeSpec, err := lookupDimensionSpec(cat, telemetry.MetricWorkspaceCount, telemetry.AttrExecutionMode)
+	execModeSpec, err := cat.LookupDimensionSpec("inventory", telemetry.MetricWorkspaceCount, telemetry.AttrExecutionMode)
 	if err != nil {
 		return nil, err
 	}
@@ -112,19 +112,6 @@ func NewCollector(cfg Config) (*Collector, error) {
 		aliases:                   make(map[string]string),
 		orgState:                  make(map[string]*orgRuntimeState),
 	}, nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("inventory: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("inventory: dimension %q missing from instrument %q", key, instrument)
 }
 
 // Snapshot returns a deep copy of the latest immutable OrgInventory for orgName.

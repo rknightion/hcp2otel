@@ -377,22 +377,22 @@ func NewCollector(cfg Config) (*Collector, error) {
 }
 
 func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, []float64, error) {
-	planStatus, err := lookupDimensionSpec(cat, MetricPlanCount, telemetry.AttrStatus)
+	planStatus, err := cat.LookupDimensionSpec("rundetail", MetricPlanCount, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	hasChanges, err := lookupDimensionSpec(cat, MetricPlanCount, AttrHasChanges)
+	hasChanges, err := cat.LookupDimensionSpec("rundetail", MetricPlanCount, AttrHasChanges)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	if _, err := lookupDimensionSpec(cat, MetricPlanResourceChanges, AttrChangeType); err != nil {
+	if _, err := cat.LookupDimensionSpec("rundetail", MetricPlanResourceChanges, AttrChangeType); err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	durationPhase, err := lookupDimensionSpec(cat, MetricPlanDuration, telemetry.AttrPhase)
+	durationPhase, err := cat.LookupDimensionSpec("rundetail", MetricPlanDuration, telemetry.AttrPhase)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	planDurationStatus, err := lookupDimensionSpec(cat, MetricPlanDuration, telemetry.AttrStatus)
+	planDurationStatus, err := cat.LookupDimensionSpec("rundetail", MetricPlanDuration, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
@@ -401,14 +401,14 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, [
 		return enumNormalizers{}, nil, nil, fmt.Errorf("rundetail: instrument %q missing from catalogue", MetricPlanDuration)
 	}
 
-	applyStatus, err := lookupDimensionSpec(cat, MetricApplyCount, telemetry.AttrStatus)
+	applyStatus, err := cat.LookupDimensionSpec("rundetail", MetricApplyCount, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	if _, err := lookupDimensionSpec(cat, MetricApplyResourceChanges, AttrChangeType); err != nil {
+	if _, err := cat.LookupDimensionSpec("rundetail", MetricApplyResourceChanges, AttrChangeType); err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	applyDurationStatus, err := lookupDimensionSpec(cat, MetricApplyDuration, telemetry.AttrStatus)
+	applyDurationStatus, err := cat.LookupDimensionSpec("rundetail", MetricApplyDuration, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
@@ -417,15 +417,15 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, [
 		return enumNormalizers{}, nil, nil, fmt.Errorf("rundetail: instrument %q missing from catalogue", MetricApplyDuration)
 	}
 
-	cvSource, err := lookupDimensionSpec(cat, MetricConfigVersionCount, AttrSource)
+	cvSource, err := cat.LookupDimensionSpec("rundetail", MetricConfigVersionCount, AttrSource)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	cvStatus, err := lookupDimensionSpec(cat, MetricConfigVersionCount, telemetry.AttrStatus)
+	cvStatus, err := cat.LookupDimensionSpec("rundetail", MetricConfigVersionCount, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	uploadReason, err := lookupDimensionSpec(cat, MetricConfigVersionUploadFailures, AttrFailureReason)
+	uploadReason, err := cat.LookupDimensionSpec("rundetail", MetricConfigVersionUploadFailures, AttrFailureReason)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
@@ -441,19 +441,6 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, [
 		cvStatus:            cvStatus,
 		uploadFailureReason: uploadReason,
 	}, slices.Clone(planDurInst.Buckets), slices.Clone(applyDurInst.Buckets), nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("rundetail: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("rundetail: dimension %q missing from instrument %q", key, instrument)
 }
 
 // OnRunsChanged implements runs.ChangeObserver by queueing changed runs for

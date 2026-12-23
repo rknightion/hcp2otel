@@ -72,7 +72,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		}
 	}
 
-	statusSpec, err := lookupDimensionSpec(cat, telemetry.MetricAgentCount, telemetry.AttrStatus)
+	statusSpec, err := cat.LookupDimensionSpec("agents", telemetry.MetricAgentCount, telemetry.AttrStatus)
 	if err != nil {
 		return nil, err
 	}
@@ -130,19 +130,6 @@ func NewCollector(cfg Config) (*Collector, error) {
 		aliases:                   make(map[string]string),
 		orgState:                  make(map[string]*orgRuntimeState),
 	}, nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("agents: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("agents: dimension %q missing from instrument %q", key, instrument)
 }
 
 // Snapshot returns a deep copy of the latest immutable OrgAgentSnapshot for
