@@ -219,6 +219,17 @@ type PageCommit struct {
 	Retention *RetentionPolicy
 }
 
+// HasWork reports whether the page carries any mutations beyond retention pruning.
+func (pc PageCommit) HasWork() bool {
+	return pc.Cursor != nil ||
+		len(pc.Events) > 0 ||
+		len(pc.DedupEntries) > 0 ||
+		len(pc.CounterDeltas) > 0 ||
+		len(pc.Outbox) > 0 ||
+		len(pc.ActiveUpserts) > 0 ||
+		len(pc.ActiveDeletes) > 0
+}
+
 // CommitResult summarizes an atomic CommitPage operation.
 type CommitResult struct {
 	AppliedEvents   int

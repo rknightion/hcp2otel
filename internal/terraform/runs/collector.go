@@ -1773,7 +1773,7 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 		return CollectResult{}, err
 	}
 
-	if hasPageCommitWork(pageCommit) {
+	if pageCommit.HasWork() {
 		if _, err := c.checkpoints.CommitPage(in.streamKey, pageCommit); err != nil {
 			c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
 			return CollectResult{}, fmt.Errorf("runs: commit checkpoint for %q: %w", in.org.EffectiveName(), err)
@@ -2194,16 +2194,6 @@ func computeNextHighWaterMark(
 		}
 	}
 	return next
-}
-
-func hasPageCommitWork(pc checkpoint.PageCommit) bool {
-	return pc.Cursor != nil ||
-		len(pc.Events) > 0 ||
-		len(pc.DedupEntries) > 0 ||
-		len(pc.CounterDeltas) > 0 ||
-		len(pc.Outbox) > 0 ||
-		len(pc.ActiveUpserts) > 0 ||
-		len(pc.ActiveDeletes) > 0
 }
 
 func createdEventID(runID string) string {

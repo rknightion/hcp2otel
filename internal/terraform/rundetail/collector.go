@@ -678,7 +678,7 @@ func (c *Collector) CollectAt(
 		return CollectResult{}, err
 	}
 
-	if hasPageCommitWork(metricsBundle.commit) && c.checkpoints != nil {
+	if metricsBundle.commit.HasWork() && c.checkpoints != nil {
 		if _, err := c.checkpoints.CommitPage(streamKey, metricsBundle.commit); err != nil {
 			st.requeueFront(batch, c.maxQueueSize)
 			c.recordFailure(ctx, partKey, interval, collectedAt, err)
@@ -1770,16 +1770,6 @@ func boolPtrString(p *bool) string {
 		return telemetry.ValueUnknown
 	}
 	return strconv.FormatBool(*p)
-}
-
-func hasPageCommitWork(pc checkpoint.PageCommit) bool {
-	return pc.Cursor != nil ||
-		len(pc.Events) > 0 ||
-		len(pc.DedupEntries) > 0 ||
-		len(pc.CounterDeltas) > 0 ||
-		len(pc.Outbox) > 0 ||
-		len(pc.ActiveUpserts) > 0 ||
-		len(pc.ActiveDeletes) > 0
 }
 
 func buildPlanLogEvent(eventID string, p PlanRecord, observedAt time.Time) otlp.LogEvent {
