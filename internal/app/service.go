@@ -312,17 +312,20 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		ClassifyError: schedule.ClassifyError,
 		Budget:        budget,
 		OnJobResult: func(r scheduler.JobResult) {
+			lazy := lazyAuditJobs[r.JobID]
+			if lazy != nil {
+				r.Partition = lazy.partitionKey()
+			}
 			snapStore.RecordFailureClass(r.Partition, string(r.Kind))
 			orgID := r.Partition.OrganizationID
-			if nameOnlyOrgs[orgID] {
+			byName := lazy == nil && nameOnlyOrgs[orgID]
+			if byName {
 				orgID = resolveOrgID(orgID)
 			}
 			if r.Kind == scheduler.ErrorNone {
 				key := r.Partition
 				key.OrganizationID = orgID
-				if lazy := lazyAuditJobs[r.JobID]; lazy != nil {
-					key = lazy.partitionKey()
-				} else if nameOnlyOrgs[r.Partition.OrganizationID] && orgID == "" {
+				if byName && orgID == "" {
 					// Collectors can resolve their own ID with inventory disabled.
 					key.OrganizationID = orgClients[r.Partition.OrganizationID].API.ResolvedOrganizationID()
 				}

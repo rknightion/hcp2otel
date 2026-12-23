@@ -109,10 +109,13 @@ func (r *lazyAuditRunner) Job() scheduler.Job {
 	}
 }
 
-// A successful run always has a collector, even when inventory is disabled.
+// Until the organisation resolves, only the collector is known for result metrics.
 func (r *lazyAuditRunner) partitionKey() snapshot.PartitionKey {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.collector == nil {
+		return snapshot.PartitionKey{Product: audit.ProductName, Collector: audit.CollectorName, Scope: telemetry.ScopeGlobal}
+	}
 	return r.collector.PartitionKey()
 }
 
