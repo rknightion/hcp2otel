@@ -21,13 +21,16 @@ type ActiveRunsProvider interface {
 //
 // Queued work is reported unknown (ok == false) rather than guessed when the
 // runs read was partial or fallback-built, when either snapshot is older than
-// MaxAge, or when a queued run cannot be mapped to a workspace.
+// its limit, or when a queued run cannot be mapped to a workspace.
 type RunsQueuedWork struct {
 	Runs      ActiveRunsProvider
 	Inventory inventory.Provider
-	// MaxAge bounds how old the runs and inventory snapshots may be
+	// MaxAge bounds how old the runs snapshot may be
 	// (defaults to DefaultInventoryMaxAge).
 	MaxAge time.Duration
+	// InventoryMaxAge bounds how old the inventory snapshot may be
+	// (defaults to MaxAge).
+	InventoryMaxAge time.Duration
 	// Clock supplies the current time (defaults to time.Now).
 	Clock func() time.Time
 }
@@ -41,6 +44,10 @@ func (q RunsQueuedWork) QueuedRunsByPool(orgName string) (map[string]int, bool) 
 	if maxAge <= 0 {
 		maxAge = DefaultInventoryMaxAge
 	}
+	inventoryMaxAge := q.InventoryMaxAge
+	if inventoryMaxAge <= 0 {
+		inventoryMaxAge = maxAge
+	}
 	now := time.Now()
 	if q.Clock != nil {
 		now = q.Clock()
@@ -52,7 +59,7 @@ func (q RunsQueuedWork) QueuedRunsByPool(orgName string) (map[string]int, bool) 
 		return nil, false
 	}
 	inv, ok := q.Inventory.Snapshot(orgName)
-	if !ok || inv.CollectedAt.IsZero() || now.Sub(inv.CollectedAt) > maxAge {
+	if !ok || inv.CollectedAt.IsZero() || now.Sub(inv.CollectedAt) > inventoryMaxAge {
 		return nil, false
 	}
 

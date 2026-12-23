@@ -335,6 +335,9 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		return nil, fmt.Errorf("app: create inventory collector: %w", err)
 	}
 	invForOrgIDs = invCollector
+	// Every collector that reads the inventory trusts it for as long as its own
+	// metrics last.
+	inventoryMaxAge := snapshot.DefaultStaleMultiplier * normCfg.Scheduler.InventoryInterval.Std()
 
 	saveMu := &sync.Mutex{}
 
@@ -388,12 +391,14 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		Catalogue: cat,
 		Inventory: invCollector,
 		QueuedWork: agents.RunsQueuedWork{
-			Runs:      runsCollector,
-			Inventory: invCollector,
-			Clock:     so.clock.Now,
+			Runs:            runsCollector,
+			Inventory:       invCollector,
+			InventoryMaxAge: inventoryMaxAge,
+			Clock:           so.clock.Now,
 		},
-		Interval: normCfg.Scheduler.AgentsInterval.Std(),
-		Clock:    so.clock.Now,
+		InventoryMaxAge: inventoryMaxAge,
+		Interval:        normCfg.Scheduler.AgentsInterval.Std(),
+		Clock:           so.clock.Now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("app: create agents collector: %w", err)
@@ -491,7 +496,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			OnModuleSnapshot: onModules,
 			Writer:           snapStore,
 			Inventory:        invCollector,
-			InventoryMaxAge:  snapshot.DefaultStaleMultiplier * normCfg.Scheduler.InventoryInterval.Std(),
+			InventoryMaxAge:  inventoryMaxAge,
 			Catalogue:        cat,
 			Interval:         resolveOptionalInterval(so.optionalCollectors.RegistryInterval, normCfg.Scheduler.RegistryInterval.Std()),
 			Clock:            so.clock.Now,
@@ -504,11 +509,12 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 	var stateCollector *state.Collector
 	if anyState {
 		stateCollector, err = state.NewCollector(state.Config{
-			Writer:    snapStore,
-			Inventory: invCollector,
-			Catalogue: cat,
-			Interval:  resolveOptionalInterval(so.optionalCollectors.StateInterval, normCfg.Scheduler.StateInterval.Std()),
-			Clock:     so.clock.Now,
+			Writer:          snapStore,
+			Inventory:       invCollector,
+			InventoryMaxAge: inventoryMaxAge,
+			Catalogue:       cat,
+			Interval:        resolveOptionalInterval(so.optionalCollectors.StateInterval, normCfg.Scheduler.StateInterval.Std()),
+			Clock:           so.clock.Now,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("app: create state collector: %w", err)
@@ -590,6 +596,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				Writer:                 snapStore,
 				Checkpoints:            checkpoints,
 				Inventory:              invCollector,
+				InventoryMaxAge:        inventoryMaxAge,
 				Catalogue:              cat,
 				WorkspaceLimit:         &wsLimit,
 				Interval:               normCfg.Scheduler.CostEstimatesInterval.Std(),
