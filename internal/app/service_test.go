@@ -847,10 +847,15 @@ func TestService_UpstreamOutageIsolationAndRecovery(t *testing.T) {
 
 	otlpRecv := newLocalOTLPReceiver(t)
 	cfg := makeTwoOrgConfig(t, t.TempDir(), tsA.URL, tsB.URL, otlpRecv.URL(), true, true)
-	cfg.Scheduler.InventoryInterval = config.Duration(120 * time.Millisecond)
-	cfg.Scheduler.RunsInterval = config.Duration(120 * time.Millisecond)
+	// Advance one poll per phase. A slow runner must not consume the three
+	// intervals of gauge freshness between the first 503 and the scrape.
+	const interval = time.Minute
+	clock := scheduler.NewFakeClock(time.Time{})
+	cfg.Scheduler.InventoryInterval = config.Duration(interval)
+	cfg.Scheduler.RunsInterval = config.Duration(interval)
 
 	svc, err := app.New(cfg,
+		app.WithClock(clock),
 		app.WithAdminListen("127.0.0.1:0"),
 		app.WithPrometheusListen("127.0.0.1:0"),
 		app.WithSchedulerInitialJitter(scheduler.NoJitter),
@@ -876,6 +881,21 @@ func TestService_UpstreamOutageIsolationAndRecovery(t *testing.T) {
 		return 0, "", false
 	}
 
+	// Publication precedes rescheduling. Let both inventory jobs finish so
+	// their next poll or backoff is set before advancing the clock.
+	advancePoll := func() {
+		t.Helper()
+		waitUntil(t, 6*time.Second, "inventory jobs rescheduled", func() bool {
+			for _, job := range svc.Scheduler().Stats().Jobs {
+				if job.Partition.Collector == "inventory" && job.State == scheduler.JobStateRunning {
+					return false
+				}
+			}
+			return true
+		})
+		clock.Advance(interval)
+	}
+
 	// Wait until both orgs complete initial healthy inventory scans.
 	waitUntil(t, 6*time.Second, "both orgs healthy", func() bool {
 		genA, covA, okA := partitionGen("org-example-01", "inventory")
@@ -887,6 +907,7 @@ func TestService_UpstreamOutageIsolationAndRecovery(t *testing.T) {
 	genABefore, _, _ := partitionGen("org-example-01", "inventory")
 	genBBefore, _, _ := partitionGen("org-sandbox-02", "inventory")
 	outageB.Store(true)
+	advancePoll()
 
 	// Verify org B degrades to unavailable while org A continues advancing cleanly.
 	waitUntil(t, 6*time.Second, "org B degrades while org A keeps updating", func() bool {
@@ -918,6 +939,7 @@ func TestService_UpstreamOutageIsolationAndRecovery(t *testing.T) {
 
 	// Restore upstream B and verify recovery to healthy with advancing generation.
 	outageB.Store(false)
+	advancePoll()
 	waitUntil(t, 8*time.Second, "org B recovers to healthy", func() bool {
 		genB, covB, _ := partitionGen("org-sandbox-02", "inventory")
 		return genB > genBBefore && covB == snapshot.CoverageHealthy
