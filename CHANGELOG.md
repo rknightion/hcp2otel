@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/rknightion/hcp2otel/compare/v0.3.1...v0.3.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **cost:** keep runs of workspaces newer than the inventory ([#251](https://github.com/rknightion/hcp2otel/issues/251)) ([27c9818](https://github.com/rknightion/hcp2otel/commit/27c981804837d2f7c6be10abebd9a30d1b2c857a))
+
 ## [0.3.1](https://github.com/rknightion/hcp2otel/compare/v0.3.0...v0.3.1) (2026-12-23)
 
 
