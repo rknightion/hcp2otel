@@ -1578,6 +1578,93 @@ func TestInventoryReconciliationPrunesDisappearedWorkspaces(t *testing.T) {
 	}
 }
 
+// A workspace created after the last inventory is not in it. Its run must be
+// kept until an inventory that started later still does not list the workspace.
+func TestInventoryOlderThanRunKeepsItsCost(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	srv := newMockCostServer()
+	for id, delta := range map[string]string{"ce-a": "100.00", "ce-new": "250.00", "ce-mid": "1000.00"} {
+		srv.setEstimate(id, map[string]any{"status": "finished", "delta-monthly-cost": delta, "currency": "USD"})
+	}
+	ts := srv.start(t)
+	host := mustURLHost(t, ts.URL)
+	client := newTestClient(t, ts.URL, "example", clk)
+
+	onlyA := buildTestInventory(t, "example", "org-1", host, map[string]string{"ws-a": "prj-1"}, 100)
+	inv := newStaticInventoryProvider(onlyA)
+	collector, err := cost.NewCollector(cost.Config{
+		Writer:                 store,
+		Inventory:              inv,
+		Catalogue:              cat,
+		InventoryMaxAge:        time.Hour,
+		MaxFetchesPerTick:      1,
+		FinancialDetailEnabled: true,
+		Clock:                  clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	orgCfg := config.OrganizationConfig{Name: "example", ID: "org-1"}
+	change := func(run, ws, estimate string, createdAt, observedAt time.Time) runs.ChangedRun {
+		return runs.ChangedRun{Kind: runs.ChangeCompleted, ObservedAt: observedAt, Run: runs.RunRecord{
+			ID: run, OrganizationID: "org-1", WorkspaceID: ws, ProjectID: "prj-1",
+			Status: "applied", CostEstimateID: estimate, CreatedAt: createdAt,
+		}}
+	}
+	collector.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+		change("run-a", "ws-a", "ce-a", now.Add(-time.Hour), now.Add(time.Minute)),
+		change("run-new", "ws-new", "ce-new", now.Add(30*time.Second), now.Add(time.Minute)),
+		// A run walk that began before the inventory scan can still report a
+		// run created after it.
+		change("run-mid", "ws-mid", "ce-mid", now.Add(time.Second), now.Add(-time.Second)),
+	})
+
+	// One fetch per collection, so the other two estimates stay queued across
+	// reconciliation and must survive it.
+	var res cost.CollectResult
+	for i := range 3 {
+		res, err = collector.CollectAt(context.Background(), orgCfg, client, now.Add(time.Duration(i+2)*time.Minute), time.Minute)
+		if err != nil {
+			t.Fatalf("CollectAt %d: %v", i+1, err)
+		}
+	}
+	if res.StatusCounts[cost.StatusComplete] != 3 {
+		t.Fatalf("runs in workspaces newer than the inventory were dropped: counts=%+v records=%+v", res.StatusCounts, res.Records)
+	}
+	org := findObservations(store.ReadAt(now.Add(4*time.Minute)).Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization)
+	if len(org) != 1 || org[0].Value != 1350.0 {
+		t.Fatalf("org delta = %+v, want 1350", org)
+	}
+
+	// An inventory that started after both runs and lacks their workspaces
+	// means they are deleted.
+	later := onlyA
+	later.CollectedAt = now.Add(5 * time.Minute)
+	inv.mu.Lock()
+	inv.snaps["example"] = later
+	inv.mu.Unlock()
+
+	res, err = collector.CollectAt(context.Background(), orgCfg, client, now.Add(6*time.Minute), time.Minute)
+	if err != nil {
+		t.Fatalf("CollectAt after deletion: %v", err)
+	}
+	if len(res.Records) != 1 || res.Records[0].WorkspaceID != "ws-a" {
+		t.Fatalf("expected only ws-a after its siblings were deleted, got %+v", res.Records)
+	}
+	org = findObservations(store.ReadAt(now.Add(6*time.Minute)).Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization)
+	if len(org) != 1 || org[0].Value != 100.0 {
+		t.Fatalf("org delta after deletion = %+v, want 100", org)
+	}
+}
+
 func TestMaxTrackedRunsBoundEnforcedAcrossWorkspaces(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	clk := scheduler.NewFakeClock(now)
