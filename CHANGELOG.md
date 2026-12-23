@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.3.3](https://github.com/rknightion/hcp2otel/compare/v0.3.2...v0.3.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **app:** attribute lazy audit results to the resolved partition ([#267](https://github.com/rknightion/hcp2otel/issues/267)) ([69d93a1](https://github.com/rknightion/hcp2otel/commit/69d93a181f901694b51ed4befa60123edfb21854))
+* **audit:** drain the outbox during upstream pagination ([#260](https://github.com/rknightion/hcp2otel/issues/260)) ([d46de10](https://github.com/rknightion/hcp2otel/commit/d46de106bb537e8423d460d65276cadbc5863671))
+* **cost:** preserve unresolved work on batch cancellation ([#254](https://github.com/rknightion/hcp2otel/issues/254)) ([af0b781](https://github.com/rknightion/hcp2otel/commit/af0b7815b50e85a281935fd1aef58ee17a9bdeb2))
+* **metrics:** report the last successful job completion ([#259](https://github.com/rknightion/hcp2otel/issues/259)) ([a929395](https://github.com/rknightion/hcp2otel/commit/a929395b8b7210dcf75d84f42e495662863dcbdf))
+* **telemetry:** generate the metric reference from the service catalogue ([#256](https://github.com/rknightion/hcp2otel/issues/256)) ([075a915](https://github.com/rknightion/hcp2otel/commit/075a9150f6c641627426c7c7d0ac98b16849c82a))
+
+
+### Performance
+
+* **outbox:** bound mixed stream reads and resume by sequence ([#258](https://github.com/rknightion/hcp2otel/issues/258)) ([e083d78](https://github.com/rknightion/hcp2otel/commit/e083d780da0476d05c5ddd347f0f0b98fd92e08e))
+
+
+### Refactoring
+
+* **checkpoint:** centralise the page commit work guard ([#255](https://github.com/rknightion/hcp2otel/issues/255)) ([37b229e](https://github.com/rknightion/hcp2otel/commit/37b229e5c69e0bbd358f6b48d0d86ccc83976cf1))
+* **config:** share OTLP signal resolution ([#261](https://github.com/rknightion/hcp2otel/issues/261)) ([5db9ea0](https://github.com/rknightion/hcp2otel/commit/5db9ea013fc797d3444bd2802814da7d62e5a93a))
+* **telemetry:** resolve collector dimensions in the catalogue ([#262](https://github.com/rknightion/hcp2otel/issues/262)) ([9019a72](https://github.com/rknightion/hcp2otel/commit/9019a72c5d96a6724edd879715d0d1c7a51d148d))
+* **telemetry:** share observation series ordering ([#264](https://github.com/rknightion/hcp2otel/issues/264)) ([001b475](https://github.com/rknightion/hcp2otel/commit/001b4755792dc68880f368afa76c04b45f402544))
+* **terraform:** share collector timestamp primitives ([#266](https://github.com/rknightion/hcp2otel/issues/266)) ([5107fa7](https://github.com/rknightion/hcp2otel/commit/5107fa75f4c312da603b69bc1c0bd6048f1387a5))
+* **terraform:** share first-page list options ([#263](https://github.com/rknightion/hcp2otel/issues/263)) ([da6dc7b](https://github.com/rknightion/hcp2otel/commit/da6dc7b4615fc7f2b456f4586d01ebfea0e88ffa))
+* **terraform:** share optional inventory lookup ([#265](https://github.com/rknightion/hcp2otel/issues/265)) ([390e60e](https://github.com/rknightion/hcp2otel/commit/390e60ee206f8cbee68ea9056fb707d7c76552ac))
+* **transport:** build organisation clients once ([#257](https://github.com/rknightion/hcp2otel/issues/257)) ([536014a](https://github.com/rknightion/hcp2otel/commit/536014ab884e90c8af1f1eae8d6c8952464de04e))
+
 ## [0.3.2](https://github.com/rknightion/hcp2otel/compare/v0.3.1...v0.3.2) (2026-12-23)
 
 
