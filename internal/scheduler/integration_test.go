@@ -60,6 +60,12 @@ func advanceWhenParked(
 		runtime.Gosched()
 		return
 	}
+	// st may predate a dispatch, and then needWaiters is too low for the timers
+	// counted above. Trust the count only if no job was dispatched or finished
+	// since st was read.
+	if cur := stats(); cur.TotalDispatches != st.TotalDispatches || cur.ActiveWorkers != st.ActiveWorkers {
+		return
+	}
 	next, ok := clk.NextDeadline()
 	if !ok || next.After(horizon) {
 		runtime.Gosched()
