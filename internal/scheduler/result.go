@@ -11,7 +11,9 @@ import (
 
 // JobResult describes one finished job run.
 type JobResult struct {
-	Partition snapshot.PartitionKey
+	JobID       string
+	Partition   snapshot.PartitionKey
+	CompletedAt time.Time
 	// Kind is the error class of the run, ErrorNone when it succeeded.
 	Kind     ErrorKind
 	Duration time.Duration

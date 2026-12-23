@@ -109,6 +109,13 @@ func (r *lazyAuditRunner) Job() scheduler.Job {
 	}
 }
 
+// A successful run always has a collector, even when inventory is disabled.
+func (r *lazyAuditRunner) partitionKey() snapshot.PartitionKey {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.collector.PartitionKey()
+}
+
 func (r *lazyAuditRunner) Deliver(ctx context.Context) (audit.DeliverResult, error) {
 	r.mu.Lock()
 	ac := r.collector

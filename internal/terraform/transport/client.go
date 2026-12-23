@@ -1,12 +1,14 @@
 package transport
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/config"
@@ -15,7 +17,18 @@ import (
 // Client performs read-only Core JSON:API and Explorer reads bound to a single
 // origin and AuthScopeAPI credential.
 type Client struct {
-	base *baseClient
+	base             *baseClient
+	organizationPath string
+	resolvedID       atomic.Pointer[string]
+}
+
+// ResolvedOrganizationID returns the immutable ID learned from the configured
+// organisation's metadata, or an empty string before a successful lookup.
+func (c *Client) ResolvedOrganizationID() string {
+	if id := c.resolvedID.Load(); id != nil {
+		return *id
+	}
+	return ""
 }
 
 // NewClient constructs a read-only Core JSON:API & Explorer client.
@@ -58,6 +71,17 @@ func (c *Client) GetJSONAPIResource(ctx context.Context, rawPath string, opts ..
 	})
 	if err != nil {
 		return nil, err
+	}
+	if rawPath == c.organizationPath && c.resolvedID.Load() == nil {
+		var attrs struct {
+			ExternalID string `json:"external-id"`
+		}
+		if decoded.Data.DecodeAttributes(&attrs) == nil {
+			id := cmp.Or(strings.TrimSpace(attrs.ExternalID), strings.TrimSpace(decoded.Data.ID))
+			if id != "" {
+				c.resolvedID.CompareAndSwap(nil, &id)
+			}
+		}
 	}
 	decoded.ResponseMeta = resp.meta
 	return decoded, nil
@@ -677,6 +701,9 @@ func NewOrgClients(org config.OrganizationConfig, opts OrgClientOptions) (*OrgCl
 		return nil, fmt.Errorf("organization %q api client: %w", orgName, err)
 	}
 
+	if org.ID == "" {
+		apiClient.organizationPath = "/api/v2/organizations/" + url.PathEscape(org.Name)
+	}
 	bundle := &OrgClients{
 		Organization: orgName,
 		Principal:    principal,

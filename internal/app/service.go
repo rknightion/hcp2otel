@@ -184,6 +184,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 
 	snapStore, err := snapshot.NewStore(
 		snapshot.WithCatalogue(cat),
+		snapshot.WithScheduledCollections(),
 		snapshot.WithClock(so.clock.Now),
 		snapshot.WithResource(res),
 	)
@@ -303,6 +304,8 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		orgClients[org.EffectiveName()] = oc
 	}
 
+	// A lazy audit job has no partition at registration, only a stable job ID.
+	lazyAuditJobs := make(map[string]*lazyAuditRunner)
 	schedCfg := scheduler.Config{
 		Workers:       normCfg.Scheduler.Workers,
 		Clock:         so.clock,
@@ -313,6 +316,19 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			orgID := r.Partition.OrganizationID
 			if nameOnlyOrgs[orgID] {
 				orgID = resolveOrgID(orgID)
+			}
+			if r.Kind == scheduler.ErrorNone {
+				key := r.Partition
+				key.OrganizationID = orgID
+				if lazy := lazyAuditJobs[r.JobID]; lazy != nil {
+					key = lazy.partitionKey()
+				} else if nameOnlyOrgs[r.Partition.OrganizationID] && orgID == "" {
+					// Collectors can resolve their own ID with inventory disabled.
+					key.OrganizationID = orgClients[r.Partition.OrganizationID].API.ResolvedOrganizationID()
+				}
+				if key.OrganizationID != "" {
+					snapStore.RecordJobSuccess(key, r.CompletedAt)
+				}
 			}
 			errorCounts := make(map[string]int, len(r.Errors))
 			for kind, n := range r.Errors {
@@ -671,7 +687,9 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				// ID is resolved from inventory or /api/v2/organizations/{name}.
 				lazy := newLazyAuditRunner(org, jobKey, oc.API, oc.Audit, invCollector, checkpoints, details, snapStore, so.clock.Now)
 				auditDeliverers = append(auditDeliverers, lazy)
-				if err := register(lazy.Job()); err != nil {
+				job := lazy.Job()
+				lazyAuditJobs[job.ID] = lazy
+				if err := register(job); err != nil {
 					return nil, fmt.Errorf("app: register lazy audit job for %q: %w", orgKey, err)
 				}
 			}

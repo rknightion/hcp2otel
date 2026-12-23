@@ -7,11 +7,49 @@ import (
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/app"
+	"github.com/rknightion/hcp2otel/internal/config"
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
 )
+
+func TestService_LastSuccessWithoutInventory(t *testing.T) {
+	_, ts, err := fixture.StartTestServer(fixture.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ts.Close()
+	recv := newLocalOTLPReceiver(t)
+	cfg := makeTwoOrgConfig(t, t.TempDir(), ts.URL, ts.URL, recv.URL(), true, true)
+	cfg.Terraform.Organizations = cfg.Terraform.Organizations[:1]
+	org := &cfg.Terraform.Organizations[0]
+	id := org.ID
+	org.ID = ""
+	disabled := false
+	org.Collectors = config.OrganizationCollectorsConfig{Inventory: &disabled, Agents: &disabled, Assessments: &disabled}
+	org.Audit = config.OrganizationAuditConfig{Enabled: true, APIURL: ts.URL, Token: config.NewSecret("synthetic-audit")}
+	clock := scheduler.NewFakeClock(time.Time{})
+	svc, err := app.New(cfg, app.WithClock(clock), app.WithAdminListen("127.0.0.1:0"),
+		app.WithPrometheusListen("127.0.0.1:0"), app.WithSchedulerInitialJitter(scheduler.NoJitter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Shutdown(context.Background())
+	waitUntil(t, 5*time.Second, "runs and audit resolve the immutable ID without inventory", func() bool {
+		fams, _ := scrapePrometheus(t, svc.PrometheusURL())
+		seen := map[string]bool{}
+		for _, m := range fams["io_m7kni_exporter_collector_last_success_timestamp_seconds"].GetMetric() {
+			if promLabel(m, "hcp_organization_id") == id && m.GetGauge().GetValue() == float64(clock.Now().Unix()) {
+				seen[promLabel(m, "io_m7kni_exporter_collector_name")] = true
+			}
+		}
+		return seen["runs"] && seen["audit"]
+	})
+}
 
 func TestService_LastSuccessfulJobCompletion(t *testing.T) {
 	_, ts, err := fixture.StartTestServer(fixture.Options{})
