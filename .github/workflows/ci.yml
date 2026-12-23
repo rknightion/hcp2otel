@@ -18,8 +18,8 @@ jobs:
   # Classifies the pull request (rknightion/.github docs/changes/README.md). The application suite
   # (build-test) skips on a Renovate pull request that only moves hub reusable workflow pins, a
   # release-please pull request, a vend-sync pull request, or a docs-only Markdown pull request;
-  # lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor and ci-success always
-  # run. On a push it answers app: 'true', so main runs all checks.
+  # docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor and
+  # ci-success always run. On a push it answers app: 'true', so main runs all checks.
   changes:
     permissions:
       contents: read
@@ -87,6 +87,21 @@ jobs:
         uses: rknightion/.github/.github/actions/test-timings@00c7da1ee27cfff6f8b8bf63bb4cec91a99414b1 # v1.63.0
         with:
           paths: ${{ runner.temp }}/go-test.json
+
+  # Page kinds, links and headings in docs/. A separate job because build-test skips on a
+  # docs-only pull request, which is when this check matters most.
+  docs-check:
+    name: docs check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the docs
+        uses: rknightion/.github/.github/actions/docs-check@00c7da1ee27cfff6f8b8bf63bb4cec91a99414b1 # v1.63.0
 
   lint:
     name: golangci-lint
@@ -166,13 +181,14 @@ jobs:
     timeout-minutes: 5
     if: always()
     permissions: {}
-    needs: [changes, build-test, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
+    needs: [changes, build-test, docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
     steps:
       - name: Require each gate or its explicit skip
         env:
           CHANGES: ${{ needs.changes.result }}
           APP: ${{ needs.changes.outputs.app }}
           BUILD_TEST: ${{ needs.build-test.result }}
+          DOCS_CHECK: ${{ needs.docs-check.result }}
           LINT: ${{ needs.lint.result }}
           GOVULNCHECK: ${{ needs.govulncheck.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
@@ -200,6 +216,7 @@ jobs:
             pr_expected=success
           fi
           require_result build-test "$BUILD_TEST" "$build_expected"
+          require_result docs-check "$DOCS_CHECK" success
           require_result lint "$LINT" success
           require_result govulncheck "$GOVULNCHECK" success
           require_result privacy-sweep "$PRIVACY_SWEEP" "$pr_expected"
