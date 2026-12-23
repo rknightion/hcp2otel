@@ -385,10 +385,9 @@ func (c *Collector) CollectAt(
 	c.publishMu.Lock()
 	defer c.publishMu.Unlock()
 	snap, err := publish(ctx)
-	if c.inventory != nil {
-		if latest, ok := c.inventorySnapshot(org); !isInventoryFresh(latest, ok, collectedAt, c.inventoryMaxAge) {
-			c.pending[effectiveName] = publish
-		}
+	// Judge by what was published: the inventory may have landed since.
+	if c.inventory != nil && !snap.InventoryAvailable {
+		c.pending[effectiveName] = publish
 	}
 	return snap, err
 }
