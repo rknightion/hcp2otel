@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,14 +19,17 @@ import (
 
 // TestService_CollectorsAcceptInventoryForItsConfiguredInterval checks that the
 // collectors which read the inventory still trust one that is 20 minutes old
-// when the next is due after 30.
+// when the next is due after 30. Cost shows it by dropping the run of a
+// workspace that a later scan no longer lists.
 func TestService_CollectorsAcceptInventoryForItsConfiguredInterval(t *testing.T) {
 	clock := scheduler.NewFakeClock(time.Time{})
 	start := clock.Now()
 
 	// Two runs appear once the inventory is 20 minutes old: one waits for an
-	// agent, and one belongs to a workspace that the inventory does not have.
-	var runsVisible atomic.Bool
+	// agent, and one belongs to a workspace that is removed afterwards.
+	var runsVisible, removed atomic.Bool
+	holdRemovedScan := make(chan struct{})
+	releaseRemovedScan := sync.OnceFunc(func() { close(holdRemovedScan) })
 	created := start.Add(19 * time.Minute).Format(time.RFC3339)
 	run := func(id, status, workspace string) string {
 		return `{"id":"` + id + `","type":"runs","attributes":{"status":"` + status + `","created-at":"` + created + `"},
@@ -37,8 +41,14 @@ func TestService_CollectorsAcceptInventoryForItsConfiguredInterval(t *testing.T)
 		case "/api/v2/organizations/example-org":
 			body = `{"data":{"id":"org-example-01","type":"organizations","attributes":{"name":"example-org"}}}`
 		case "/api/v2/organizations/example-org/workspaces":
-			body = `{"data":[{"id":"ws-example-01","type":"workspaces","attributes":{"name":"app","execution-mode":"agent"},
-				"relationships":{"agent-pool":{"data":{"id":"apool-example-01","type":"agent-pools"}}}}]}`
+			listed := `{"id":"ws-example-01","type":"workspaces","attributes":{"name":"app","execution-mode":"agent"},
+				"relationships":{"agent-pool":{"data":{"id":"apool-example-01","type":"agent-pools"}}}}`
+			if removed.Load() {
+				<-holdRemovedScan
+			} else {
+				listed += `,{"id":"ws-gone-01","type":"workspaces","attributes":{"name":"old","execution-mode":"remote"}}`
+			}
+			body = `{"data":[` + listed + `]}`
 		case "/api/v2/organizations/example-org/agent-pools":
 			body = `{"data":[{"id":"apool-example-01","type":"agent-pools","attributes":{"name":"pool"}}]}`
 		case "/api/v2/organizations/example-org/runs":
@@ -58,6 +68,8 @@ func TestService_CollectorsAcceptInventoryForItsConfiguredInterval(t *testing.T)
 		_, _ = io.WriteString(w, body)
 	}))
 	defer upstream.Close()
+	// Runs before upstream.Close, which waits for the held request.
+	defer releaseRemovedScan()
 
 	disabled := false
 	cfg := config.Config{
@@ -140,8 +152,24 @@ func TestService_CollectorsAcceptInventoryForItsConfiguredInterval(t *testing.T)
 	if got := organizationGauge(fams["hcp_terraform_agent_pool_queued_runs"]); got != 1 {
 		t.Errorf("agent pool queued runs = %v, want 1", got)
 	}
+	if got := organizationGauge(fams["hcp_terraform_cost_estimate_count"]); got != 2 {
+		t.Errorf("cost estimate count = %v, want 2 while both workspaces are listed", got)
+	}
+
+	// The next inventory scan no longer lists the second workspace. Hold its
+	// answer until cost has run, so that cost first acts on that scan when it
+	// is 20 minutes old.
+	removed.Store(true)
+	clock.Advance(9 * time.Minute)
+	scanned("cost")
+	releaseRemovedScan()
+	scanned("inventory")
+	clock.Advance(20 * time.Minute)
+	scanned("cost")
+
+	fams, _ = scrapePrometheus(t, svc.PrometheusURL())
 	if got := organizationGauge(fams["hcp_terraform_cost_estimate_count"]); got != 1 {
-		t.Errorf("cost estimate count = %v, want 1 without the run of the missing workspace", got)
+		t.Errorf("cost estimate count = %v, want 1 without the run of the removed workspace", got)
 	}
 }
 

@@ -609,7 +609,7 @@ func (c *Collector) CollectAt(
 	}
 
 	if c.shouldReconcileInventory(rc, collectedAt) {
-		c.reconcileTrackedRunsWithInventory(st, rc.inventory.Workspaces)
+		c.reconcileTrackedRunsWithInventory(st, rc.inventory)
 	}
 
 	if err := c.persistOrgState(st, streamKey, collectedAt); err != nil {
@@ -1513,15 +1513,24 @@ func (c *Collector) shouldReconcileInventory(rc resolvedOrgContext, collectedAt 
 	return true
 }
 
-func (c *Collector) reconcileTrackedRunsWithInventory(st *orgRuntimeState, visibleWorkspaces map[string]inventory.WorkspaceRecord) {
+func (c *Collector) reconcileTrackedRunsWithInventory(st *orgRuntimeState, inv inventory.OrgInventory) {
 	st.stateMu.Lock()
 	defer st.stateMu.Unlock()
 
-	for runID, tr := range st.trackedRuns {
-		if tr.WorkspaceID == "" {
-			continue
+	// An inventory can only say a workspace is deleted if it does not list it
+	// and started after the run was seen. CollectedAt is the start of the scan.
+	// A run walk that began before the scan can report a run created after it,
+	// so the creation time counts too.
+	deleted := func(workspaceID string, createdAt, observedAt time.Time) bool {
+		if workspaceID == "" || createdAt.After(inv.CollectedAt) || observedAt.After(inv.CollectedAt) {
+			return false
 		}
-		if _, exists := visibleWorkspaces[tr.WorkspaceID]; !exists {
+		_, listed := inv.Workspaces[workspaceID]
+		return !listed
+	}
+
+	for runID, tr := range st.trackedRuns {
+		if deleted(tr.WorkspaceID, tr.CreatedAt, tr.ObservedAt) {
 			delete(st.trackedRuns, runID)
 		}
 	}
@@ -1529,11 +1538,13 @@ func (c *Collector) reconcileTrackedRunsWithInventory(st *orgRuntimeState, visib
 	if len(st.pendingQueue) > 0 {
 		kept := st.pendingQueue[:0]
 		for _, item := range st.pendingQueue {
-			if item.WorkspaceID != "" {
-				if _, exists := visibleWorkspaces[item.WorkspaceID]; !exists {
-					delete(st.queuedKeys, dedupKey{CostEstimateID: item.CostEstimateID, RunStatus: item.RunStatus})
-					continue
-				}
+			var createdAt time.Time
+			if tr := st.trackedRuns[item.RunID]; tr != nil {
+				createdAt = tr.CreatedAt
+			}
+			if deleted(item.WorkspaceID, createdAt, item.QueuedAt) {
+				delete(st.queuedKeys, dedupKey{CostEstimateID: item.CostEstimateID, RunStatus: item.RunStatus})
+				continue
 			}
 			kept = append(kept, item)
 		}
