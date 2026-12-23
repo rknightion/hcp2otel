@@ -449,7 +449,7 @@ func (s *Store) validatePartitionObservations(
 		out = append(out, obs)
 	}
 
-	slices.SortFunc(out, compareObservation)
+	slices.SortFunc(out, telemetry.CompareObservationSeries)
 	return out, nil
 }
 
@@ -672,10 +672,10 @@ func (s *Store) ExportState() CumulativeState {
 	s.mu.RUnlock()
 
 	slices.SortFunc(counters, func(a, b CounterPoint) int {
-		return compareObservation(a.Observation, b.Observation)
+		return telemetry.CompareObservationSeries(a.Observation, b.Observation)
 	})
 	slices.SortFunc(histograms, func(a, b HistogramPoint) int {
-		return compareObservation(a.Observation, b.Observation)
+		return telemetry.CompareObservationSeries(a.Observation, b.Observation)
 	})
 
 	return CumulativeState{
@@ -1093,13 +1093,13 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 		gauges = append(gauges, mg.obs)
 	}
 	gauges = append(gauges, freshnessObs...)
-	slices.SortFunc(gauges, compareObservation)
+	slices.SortFunc(gauges, telemetry.CompareObservationSeries)
 
 	slices.SortFunc(counters, func(a, b CounterPoint) int {
-		return compareObservation(a.Observation, b.Observation)
+		return telemetry.CompareObservationSeries(a.Observation, b.Observation)
 	})
 	slices.SortFunc(histograms, func(a, b HistogramPoint) int {
-		return compareObservation(a.Observation, b.Observation)
+		return telemetry.CompareObservationSeries(a.Observation, b.Observation)
 	})
 
 	return &ReadView{
