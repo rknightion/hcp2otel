@@ -182,6 +182,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
     overflow-x: auto;
     margin-bottom: 18px;
   }
+  .table-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   table { width: 100%; border-collapse: collapse; text-align: left; }
   th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { background: #f3f4f6; font-weight: 600; font-size: 12px; color: var(--muted); white-space: nowrap; }
@@ -270,7 +271,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
   {{if .StalePartitions}}
   <section class="stale-banner" aria-label="Stale partitions">
     <h2>Stale Partitions Highlighted ({{len .StalePartitions}})</h2>
-    <div class="table-wrap">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Stale partition details">
       <table>
         <thead>
           <tr>
@@ -305,7 +306,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
 
   <h2>Coverage by Organization &amp; Collector</h2>
   {{if .OrganizationCoverage}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Coverage by organization and collector">
     <table>
       <thead>
         <tr>
@@ -350,7 +351,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
 
   <h2>Budget Utilization, Throttling &amp; Headroom</h2>
   {{if .Budget.Buckets}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Budget utilization">
     <table>
       <thead>
         <tr>
@@ -414,7 +415,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
     </div>
   </div>
   {{if .Drops.ExportDropped}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Export drops">
     <table>
       <thead>
         <tr>
@@ -438,7 +439,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
   </div>
   {{end}}
   {{if .Drops.CardinalityExcluded}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Cardinality exclusions">
     <table>
       <thead>
         <tr>
@@ -460,7 +461,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
   </div>
   {{end}}
   {{if .Drops.OutboxByStream}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Outbox depth">
     <table>
       <thead>
         <tr>
@@ -492,7 +493,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
 
   <h2>Cursors by Age</h2>
   {{if .Cursors}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Cursors by age">
     <table>
       <thead>
         <tr>
@@ -530,7 +531,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
 
   <h2>Export Failures</h2>
   {{if .ExportFailures.BySignal}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Export failures">
     <table>
       <thead>
         <tr>
@@ -560,7 +561,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
 
   <h2>Scheduler Jobs &amp; Backlog</h2>
   {{if .Scheduler.Jobs}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Scheduler jobs and backlog">
     <table>
       <thead>
         <tr>
