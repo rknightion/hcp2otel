@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -532,6 +534,31 @@ func TestMultipleStacksDeploymentsAndFailedSteps(t *testing.T) {
 	}
 	if report.TotalSeries <= 0 {
 		t.Fatalf("unexpected TotalSeries = %d", report.TotalSeries)
+	}
+
+	srv.mu.RLock()
+	firstScanRequests := len(srv.requests)
+	srv.mu.RUnlock()
+	// Hold time fixed so the age and freshness gauges are directly comparable.
+	if _, err := coll.Collect(context.Background(), org, client); err != nil {
+		t.Fatalf("second Collect: %v", err)
+	}
+	if got := store.ReadAt(now).Gauges; !reflect.DeepEqual(got, rv.Gauges) {
+		t.Errorf("second scan changed published gauges: got %+v, want %+v", got, rv.Gauges)
+	}
+	srv.mu.RLock()
+	var secondScanSteps []string
+	for _, req := range srv.requests[firstScanRequests:] {
+		if strings.HasSuffix(req, "/stack-deployment-steps") {
+			secondScanSteps = append(secondScanSteps, req)
+		}
+	}
+	srv.mu.RUnlock()
+	// The only non-terminal run has two step pages. Terminal runs include
+	// both zero and nonzero counts; neither should make a request.
+	activeSteps := "GET /api/v2/stack-deployment-runs/sdr-01b-2/stack-deployment-steps"
+	if want := []string{activeSteps, activeSteps}; !slices.Equal(secondScanSteps, want) {
+		t.Errorf("second scan made %d step requests; want only the two active run pages; got %v", len(secondScanSteps), secondScanSteps)
 	}
 }
 
@@ -1113,7 +1140,8 @@ func TestSubResourceDenialGatesDeploymentAndStepGauges(t *testing.T) {
 		}
 
 		org := config.OrganizationConfig{Name: "steps-denied-org", APIURL: ts.URL}
-		summary, err := coll.Collect(context.Background(), org, newTestClient(t, ts.URL, org.EffectiveName(), clk))
+		client := newTestClient(t, ts.URL, org.EffectiveName(), clk)
+		summary, err := coll.Collect(context.Background(), org, client)
 		if err != nil {
 			t.Fatalf("Collect: %v", err)
 		}
@@ -1148,6 +1176,24 @@ func TestSubResourceDenialGatesDeploymentAndStepGauges(t *testing.T) {
 				t.Fatalf("must not publish prj-denied failed_step.count when its steps returned 403: %+v", g)
 			}
 		}
+
+		srv.mu.Lock()
+		delete(srv.pathStatuses, "/api/v2/stack-deployment-runs/sdr-denied/stack-deployment-steps")
+		srv.steps["sdr-denied"] = []jsonResource{
+			{ID: "sds-recovered", Type: "stack-deployment-steps", Attributes: map[string]any{"status": "failed"}},
+		}
+		srv.mu.Unlock()
+
+		recovered, err := coll.Collect(context.Background(), org, client)
+		if err != nil {
+			t.Fatalf("Collect after restoring step access: %v", err)
+		}
+		if recovered.Coverage != snapshot.CoverageHealthy {
+			t.Fatalf("coverage after restoring step access = %q, want healthy", recovered.Coverage)
+		}
+		gauges := store.ReadAt(now).Gauges
+		assertGaugeValue(t, gauges, stacks.MetricStackFailedStepCount, telemetry.ScopeOrganization, "org-steps-denied-01", "", 1)
+		assertGaugeValue(t, gauges, stacks.MetricStackFailedStepCount, telemetry.ScopeProject, "org-steps-denied-01", "prj-denied", 1)
 	})
 }
 

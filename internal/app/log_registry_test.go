@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,7 +41,11 @@ func TestLogRecordsMatchTelemetryRegistry(t *testing.T) {
 		}
 	}
 
-	ts := httptest.NewServer(newEveryEventUpstream(t))
+	var svc *app.Service
+	ts := httptest.NewServer(newEveryEventUpstream(t, func() bool {
+		_, ok := svc.InventoryCollector().Snapshot("example-org")
+		return ok
+	}))
 	t.Cleanup(ts.Close)
 	recv := newLocalOTLPReceiver(t)
 	cfg := makeTwoOrgConfig(t, t.TempDir(), ts.URL, ts.URL, recv.URL(), true, false)
@@ -95,9 +100,17 @@ func TestLogRecordsMatchTelemetryRegistry(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	deadline := time.Now().Add(12 * time.Second)
-	for len(missing()) > 0 && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
+	deadline := time.NewTimer(12 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+awaitLogs:
+	for len(missing()) > 0 {
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			break awaitLogs
+		}
 	}
 	for _, m := range missing() {
 		t.Errorf("in the registry but never sent: %s", m)
@@ -124,10 +137,10 @@ func TestLogRecordsMatchTelemetryRegistry(t *testing.T) {
 
 // newEveryEventUpstream adds to the fixture server what it lacks to cause every
 // event with every attribute: a run task, a failed upload, an assessment that
-// changes, and audit entries about a workspace and a project. A run changes
-// status and the audit entries appear once the inventory is read, which supplies
-// their project and names.
-func newEveryEventUpstream(t *testing.T) http.Handler {
+// changes, and audit entries about a workspace and a project. The first run
+// poll reaches the fixture before inventory can publish. Only expose runs and
+// audit entries once published inventory can supply their project IDs and names.
+func newEveryEventUpstream(t *testing.T, inventoryReady func() bool) http.Handler {
 	t.Helper()
 	fix, err := fixture.NewServer(fixture.Options{})
 	if err != nil {
@@ -165,7 +178,9 @@ func newEveryEventUpstream(t *testing.T) http.Handler {
 			id, drifted, resources, time.Now().Add(-age).UTC().Format(time.RFC3339))
 	}
 	drifted, clean := result("asmt-ex-08", true, 2, 2*time.Minute), result("asmt-ex-09", false, 0, time.Minute)
-	var assessmentReads, workspaceReads atomic.Int32
+	firstRunPoll := make(chan struct{})
+	var allowInventory sync.Once
+	var assessmentReads, runReads atomic.Int32
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := bodies[r.URL.Path]
 		switch r.URL.Path {
@@ -175,16 +190,32 @@ func newEveryEventUpstream(t *testing.T) http.Handler {
 				body = clean
 			}
 		case workspaces:
-			workspaceReads.Add(1)
+			select {
+			case <-firstRunPoll:
+			case <-r.Context().Done():
+				return
+			}
 		case runs:
-			if workspaceReads.Load() > 1 {
+			allowInventory.Do(func() { close(firstRunPoll) })
+			if !inventoryReady() {
+				poll := time.NewTicker(10 * time.Millisecond)
+				defer poll.Stop()
+				for !inventoryReady() {
+					select {
+					case <-poll.C:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
+			if runReads.Add(1) > 1 {
 				list := httptest.NewRecorder()
 				fix.ServeHTTP(list, r)
 				body = strings.ReplaceAll(list.Body.String(), `"planning"`, `"planned"`)
 			}
 		case auditTrail:
 			body = `{"data":[],"pagination":{"current_page":1,"prev_page":null,"next_page":null,"total_pages":1,"total_count":0}}`
-			if workspaceReads.Load() > 1 {
+			if inventoryReady() {
 				body = auditPage
 			}
 		}

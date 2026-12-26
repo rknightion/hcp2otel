@@ -723,6 +723,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				Inventory:          invCollector,
 				Catalogue:          cat,
 				Interval:           resolveOptionalInterval(so.optionalCollectors.StacksInterval, normCfg.Scheduler.StacksInterval.Std()),
+				PageSize:           100,
 				IncludeDeployments: org.Collectors.StackDeployments,
 				Clock:              so.clock.Now,
 			})
