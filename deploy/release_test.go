@@ -431,6 +431,75 @@ func TestReleaseHelmPackage(t *testing.T) {
 	}
 }
 
+func TestCISuccessRequiresPackagingJobs(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type step struct {
+		Env map[string]string `yaml:"env"`
+		Run string            `yaml:"run"`
+	}
+	var workflow struct {
+		Jobs struct {
+			CISuccess struct {
+				Needs []string `yaml:"needs"`
+				Steps []step   `yaml:"steps"`
+			} `yaml:"ci-success"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	gate := workflow.Jobs.CISuccess
+	if len(gate.Steps) != 1 || gate.Steps[0].Run == "" {
+		t.Fatal("ci-success must have a verdict step")
+	}
+	verdict := gate.Steps[0]
+
+	for _, failedJob := range []string{"", "helm-validate", "goreleaser-snapshot"} {
+		name := failedJob
+		if name == "" {
+			name = "all jobs successful"
+		}
+		t.Run(name, func(t *testing.T) {
+			// Supply pull request results only for the jobs the sentinel actually needs.
+			values := map[string]string{
+				"${{ github.event_name }}":         "pull_request",
+				"${{ needs.changes.outputs.app }}": "true",
+			}
+			for _, job := range gate.Needs {
+				result := "success"
+				if job == failedJob {
+					result = "failure"
+				}
+				values["${{ needs."+job+".result }}"] = result
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bash", "-eo", "pipefail", "-c", verdict.Run)
+			cmd.Env = os.Environ()
+			for key, expression := range verdict.Env {
+				cmd.Env = append(cmd.Env, key+"="+values[expression])
+			}
+			out, err := cmd.CombinedOutput()
+			if failedJob == "" {
+				if err != nil {
+					t.Fatalf("ci-success rejected successful jobs: %v\n%s", err, out)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("ci-success accepted failed %s job", failedJob)
+			}
+			want := failedJob + " was 'failure', expected 'success'"
+			if !strings.Contains(string(out), want) {
+				t.Fatalf("ci-success failed for the wrong reason: %v\n%s\nwant %q", err, out, want)
+			}
+		})
+	}
+}
+
 func TestReleaseWorkflowsSecurityAndGates(t *testing.T) {
 	root := repoRoot(t)
 
