@@ -3,6 +3,8 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -344,6 +346,12 @@ func TestHandler_PartialFailure_HTMLAndJSON_RedactionAndXSS(t *testing.T) {
 			t.Fatalf("GET %s status = %d, want 200", path, resp.StatusCode)
 		}
 
+		if path == "/" {
+			t.Run("TableScrollRegions", func(t *testing.T) {
+				assertTableScrollRegions(t, html)
+			})
+		}
+
 		// XSS escaping assertions: raw payloads MUST NOT appear; escaped payloads MUST appear.
 		for _, rawXSS := range []string{`<script>alert(1)</script>`, `" onmouseover="x"`} {
 			if strings.Contains(html, rawXSS) {
@@ -663,6 +671,61 @@ func TestHandler_ExportFailures_SelectsLatestByUpdatedAt(t *testing.T) {
 	if tieReport.ExportFailures.LastFailureClass != admin.FailurePartialRejection {
 		t.Fatalf("tie-break last_failure_class = %q, want %q", tieReport.ExportFailures.LastFailureClass, admin.FailurePartialRejection)
 	}
+}
+
+func assertTableScrollRegions(t *testing.T, page string) {
+	t.Helper()
+	tables, namedTabStops := 0, 0
+	walkStatusHTML(t, page, func(el xml.StartElement, parents []xml.StartElement) {
+		if el.Name.Local != "table" {
+			return
+		}
+		tables++
+		if len(parents) != 0 {
+			wrapper := parents[len(parents)-1]
+			if htmlAttr(wrapper, "tabindex") == "0" && htmlAttr(wrapper, "role") == "region" &&
+				strings.TrimSpace(htmlAttr(wrapper, "aria-label")) != "" {
+				namedTabStops++
+			}
+		}
+	})
+	if tables == 0 || namedTabStops != tables {
+		t.Errorf("status table wrappers: %d of %d are named tab stops, want all", namedTabStops, tables)
+	}
+}
+
+func walkStatusHTML(t *testing.T, page string, visit func(xml.StartElement, []xml.StartElement)) {
+	t.Helper()
+	decoder := xml.NewDecoder(strings.NewReader(page))
+	decoder.Strict = false
+	decoder.AutoClose = xml.HTMLAutoClose
+	decoder.Entity = xml.HTMLEntity
+	var parents []xml.StartElement
+	for {
+		tok, err := decoder.Token()
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			t.Fatalf("parse status HTML: %v", err)
+		}
+		switch el := tok.(type) {
+		case xml.StartElement:
+			visit(el, parents)
+			parents = append(parents, el.Copy())
+		case xml.EndElement:
+			parents = parents[:len(parents)-1]
+		}
+	}
+}
+
+func htmlAttr(el xml.StartElement, name string) string {
+	for _, attr := range el.Attr {
+		if attr.Name.Local == name {
+			return attr.Value
+		}
+	}
+	return ""
 }
 
 func readAllClose(t *testing.T, resp *http.Response) []byte {
