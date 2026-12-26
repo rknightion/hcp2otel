@@ -38,7 +38,21 @@ All admin endpoints read only local in-memory snapshot, scheduler, budget, and c
   - **Partial outage (`200 OK`, degraded)**: if one organization or optional collector fails (`denied`, `unavailable`, `partial`, `stale`, or `unknown`), `/readyz` stays `200 OK` with `"ready": true` and `"degraded": true`. Remaining healthy organizations continue polling and Prometheus/OTLP readers keep serving retained data without triggering orchestrator restart loops.
   - **Fatal local failure (`503 Service Unavailable`)**: returns `503` with `"ready": false` and a bounded `reason` when the service has not started, is shutting down, the scheduler has stopped running, or the local checkpoint store is unavailable.
 
+## Command-line readiness probe
+
+Run the built-in probe with the same configuration file as the running service:
+
+```sh
+hcp2otel --healthcheck --config /etc/hcp2otel/config.yaml
+```
+
+The probe reads `admin.listen` without resolving credentials or starting the service. Without `--config`, or when the file omits `admin.listen`, it uses the default listener. An unspecified bind address is probed on the corresponding loopback address. The probe sends a direct HTTP `GET /readyz` with a `3s` timeout and does not follow redirects. It exits `0` only for HTTP `200`; connection errors and other responses exit `1`. Invalid flag combinations exit `2`: do not combine `--healthcheck` with `--demo`, `--check-config` or `--version`.
+
+An upstream outage can leave readiness successful while coverage is degraded. Check `/status` for the affected collectors. For Docker Compose, see the [readiness override](deployment.md#container-image-and-docker-compose).
+
 ## Operational views
+
+On the HTML page, use the admin endpoint navigation to reach the probes and JSON report. Table regions can receive keyboard focus and scroll horizontally.
 
 The HTML status page and JSON status report expose seven operational views:
 

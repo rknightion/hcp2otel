@@ -228,6 +228,12 @@ All configuration is strictly validated offline via `--check-config` against [th
 
 Before upgrading, point each OTLP/HTTP base or per-signal endpoint at a receiver that accepts the corresponding requests directly. OTLP/HTTP metrics, logs and traces do not follow redirects: a `3xx` response fails the export, so an endpoint that relies on a redirect stops delivering telemetry.
 
+### Daemon diagnostics
+
+Configure `log.level` and `log.format` in the YAML file to control lifecycle diagnostics on stderr. The [configuration schema](config.schema.json) lists the accepted values and defaults. These settings do not change exported OTLP log events. Webhook ingress diagnostics use their own default logger, and command-line errors can still be plain text when `log.format` is `json`.
+
+The Helm chart does not expose these settings in its values, so its generated configuration uses the defaults.
+
 ### Resource attributes
 
 `otlp.resource_attributes` adds static attributes to the resource of OTLP metrics, logs and traces. `OTEL_RESOURCE_ATTRIBUTES` works too, and YAML wins for the same key. `hcp2otel` always sets `service.name`, `service.version` and `service.instance.id` itself: YAML may not set them, and the values in the variable are ignored. The attributes do not become Prometheus labels.
