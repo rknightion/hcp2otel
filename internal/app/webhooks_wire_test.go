@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -355,6 +356,8 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 	// Also prove automatic attachment when app.New(cfg) is called with NO explicit WithWebhookHooks!
 	autoAddr := reserveFreeLoopbackAddr(t)
 	autoCfg := cfg
+	// app.New applies defaults in place, while the first service still reads its organisations.
+	autoCfg.Terraform.Organizations = slices.Clone(cfg.Terraform.Organizations)
 	disabled := false
 	autoCfg.OTLP = config.OTLPConfig{Enabled: &disabled}
 	autoCfg.Checkpoint = config.CheckpointConfig{Directory: t.TempDir()}
