@@ -148,7 +148,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
   .meta { color: var(--muted); font-size: 12px; }
   .nav-links a {
     color: var(--accent);
-    text-decoration: none;
+    text-decoration: underline;
     margin-left: 12px;
     font-size: 13px;
   }
@@ -182,6 +182,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
     overflow-x: auto;
     margin-bottom: 18px;
   }
+  .nav-links a:focus-visible,
   .table-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   table { width: 100%; border-collapse: collapse; text-align: left; }
   th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -218,13 +219,14 @@ const statusHTMLTemplate = `<!DOCTYPE html>
         {{if .ReadyReason}}· Reason: <strong>{{.ReadyReason}}</strong>{{end}}
       </div>
     </div>
-    <div class="nav-links">
+    <nav class="nav-links" aria-label="Admin endpoints">
       <a href="/healthz">/healthz</a>
       <a href="/readyz">/readyz</a>
       <a href="/status?format=json">/status (JSON)</a>
-    </div>
+    </nav>
   </header>
 
+  <main>
   <div class="grid">
     <div class="card">
       <div class="card-label">Coverage</div>
@@ -416,7 +418,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
   </div>
   {{if .Drops.ExportDropped}}
   <div class="table-wrap" tabindex="0" role="region" aria-label="Export drops">
-    <table>
+    <table aria-label="Export drops by signal and reason">
       <thead>
         <tr>
           <th>Signal</th>
@@ -440,7 +442,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
   {{end}}
   {{if .Drops.CardinalityExcluded}}
   <div class="table-wrap" tabindex="0" role="region" aria-label="Cardinality exclusions">
-    <table>
+    <table aria-label="Cardinality exclusions by entity type">
       <thead>
         <tr>
           <th>Organization</th>
@@ -462,7 +464,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
   {{end}}
   {{if .Drops.OutboxByStream}}
   <div class="table-wrap" tabindex="0" role="region" aria-label="Outbox depth">
-    <table>
+    <table aria-label="Pending outbox by stream">
       <thead>
         <tr>
           <th>Product</th>
@@ -598,6 +600,7 @@ const statusHTMLTemplate = `<!DOCTYPE html>
   {{else}}
   <div class="empty">No scheduler jobs registered.</div>
   {{end}}
+  </main>
 
   <footer>
     Read-only operator status · strictly sanitized and HTML-escaped · zero upstream HCP API calls on page load ·
