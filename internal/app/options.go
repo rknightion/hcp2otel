@@ -48,6 +48,7 @@ type CollectorDependencies struct {
 	Budget      *scheduler.Budget
 	OrgClients  map[string]*transport.OrgClients
 	Clock       scheduler.Clock
+	Logger      *slog.Logger
 }
 
 // ExtraCollectorFunc constructs additional scheduler jobs to register on the

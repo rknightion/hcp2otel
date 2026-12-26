@@ -901,6 +901,7 @@ func (s *Service) dependencies() CollectorDependencies {
 		Budget:      s.budget,
 		OrgClients:  maps.Clone(s.orgClients),
 		Clock:       s.clock,
+		Logger:      s.logger,
 	}
 }
 
