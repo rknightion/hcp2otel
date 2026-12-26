@@ -90,11 +90,11 @@ time() - io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organ
 
 ### Read the collector metrics
 
-Four names are the same in every m7kni.io exporter that has adopted them, so one query can cover several exporters. They start with `io.m7kni.exporter.collector`, or `io_m7kni_exporter_collector` in Prometheus.
+Three metric names are shared with other m7kni.io exporters that have adopted them, so one query can cover several exporters. They start with `io.m7kni.exporter.collector`, or `io_m7kni_exporter_collector` in Prometheus.
 
-- **Last success**: a collector that has never succeeded has no `io_m7kni_exporter_collector_last_success_timestamp_seconds` series. Use `absent()` or `hcp2otel_collection_status` to find it. A threshold on the timestamp alone cannot.
-- **Duration**: `io_m7kni_exporter_collector_duration_seconds` covers every finished collection. Only a failed one has `error_type`.
-- **Errors**: `io_m7kni_exporter_collector_errors_total` counts reads that failed after their retries and collections that failed for another reason. A collection can count errors and still succeed. A `404` for an optional resource is not an error unless it fails the collection. After a start, a collector that needs the inventory can count one `transient` error before the first inventory scan finishes.
+- **Last success**: `io_m7kni_exporter_collector_last_success_timestamp_seconds` follows complete healthy or partial snapshots. A job can fail after publishing its snapshot, so also check `hcp2otel_collection_failure`. The timestamp series is absent until every partition has a successful snapshot. Use `absent()` or `hcp2otel_collection_status` to find missing series.
+- **Duration**: `io_m7kni_exporter_collector_duration_seconds` covers finished collections except those classified as cancelled. Only a failed one has `error_type`.
+- **Errors**: `io_m7kni_exporter_collector_errors_total` counts reads that failed after their retries. A collection can count errors and still succeed. If a collection fails without any counted read errors, it adds one error in its failure class. A `404` for an optional resource is not counted as a read error. A collector that needs inventory can count `transient` errors until the first inventory scan finishes.
 - **Organisations configured by name only**: duration and errors use `scope="global"` with no `hcp_organization_id` until the first inventory scan has read the ID.
 
 ### Read the request and export metrics
