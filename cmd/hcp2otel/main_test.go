@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,6 +124,56 @@ admin:
 				}
 			}
 			t.Fatalf("missing JSON debug diagnostic on stderr: %q", stderr.String())
+		})
+	}
+}
+
+func TestCLI_Healthcheck(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		exit   int
+	}{
+		{status: http.StatusOK, exit: 0},
+		{status: http.StatusServiceUnavailable, exit: 1},
+		{status: http.StatusFound, exit: 1},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/other":
+					w.WriteHeader(http.StatusOK)
+				case r.Method != http.MethodGet || r.URL.Path != "/readyz":
+					w.WriteHeader(http.StatusNotFound)
+				default:
+					w.Header().Set("Location", "/other")
+					w.WriteHeader(tc.status)
+				}
+			}))
+			t.Cleanup(server.Close)
+			_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "config.yaml")
+			cfgYAML := fmt.Sprintf(`
+terraform:
+  organizations:
+    - name: example
+      token_file: %q
+admin:
+  listen: "0.0.0.0:%s"
+`, filepath.Join(dir, "not-mounted"), port)
+			if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if exit := run([]string{"-healthcheck", "--config", cfgPath}, &stdout, &stderr); exit != tc.exit {
+				t.Fatalf("healthcheck exit = %d, want %d (stderr: %q)", exit, tc.exit, stderr.String())
+			}
+			if tc.exit != 0 && !strings.Contains(stderr.String(), fmt.Sprintf("HTTP %d", tc.status)) {
+				t.Fatalf("healthcheck stderr = %q, want HTTP status %d", stderr.String(), tc.status)
+			}
 		})
 	}
 }

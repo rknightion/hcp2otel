@@ -8,11 +8,8 @@
 #   sudo chown 65532:65532 deploy/compose/secrets/terraform_*_token
 #   sudo chmod 0400 deploy/compose/secrets/terraform_*_token
 #
-# Healthcheck note:
-#   The runtime image uses gcr.io/distroless/static-debian12:nonroot and omits
-#   shells and HTTP clients (sh, curl, wget), so in-container exec healthchecks
-#   are intentionally omitted. Probe http://127.0.0.1:8080/healthz (liveness)
-#   and http://127.0.0.1:8080/readyz (readiness) from the host or orchestrator.
+# Add docker-compose.healthcheck.yaml to opt in to the built-in readiness probe.
+# External probes can still use /healthz (liveness) and /readyz (readiness).
 
 services:
   hcp2otel:
