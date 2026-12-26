@@ -350,6 +350,9 @@ func TestHandler_PartialFailure_HTMLAndJSON_RedactionAndXSS(t *testing.T) {
 			t.Run("TableScrollRegions", func(t *testing.T) {
 				assertTableScrollRegions(t, html)
 			})
+			t.Run("LandmarksAndDropsTables", func(t *testing.T) {
+				assertLandmarksAndDropsTables(t, html)
+			})
 		}
 
 		// XSS escaping assertions: raw payloads MUST NOT appear; escaped payloads MUST appear.
@@ -691,6 +694,43 @@ func assertTableScrollRegions(t *testing.T, page string) {
 	})
 	if tables == 0 || namedTabStops != tables {
 		t.Errorf("status table wrappers: %d of %d are named tab stops, want all", namedTabStops, tables)
+	}
+}
+
+func assertLandmarksAndDropsTables(t *testing.T, page string) {
+	t.Helper()
+	main, nav := 0, 0
+	navLinks := map[string]bool{}
+	dropsTableNames := map[string]int{}
+	walkStatusHTML(t, page, func(el xml.StartElement, parents []xml.StartElement) {
+		switch el.Name.Local {
+		case "main":
+			main++
+		case "nav":
+			nav++
+		case "a", "table":
+			for _, parent := range parents {
+				if el.Name.Local == "a" && parent.Name.Local == "nav" {
+					navLinks[htmlAttr(el, "href")] = true
+				}
+				if el.Name.Local == "table" && parent.Name.Local == "main" {
+					dropsTableNames[htmlAttr(el, "aria-label")]++
+				}
+			}
+		}
+	})
+	if main != 1 || nav != 1 {
+		t.Errorf("status landmarks: main=%d, nav=%d; want one of each", main, nav)
+	}
+	for _, href := range []string{"/healthz", "/readyz", "/status?format=json"} {
+		if !navLinks[href] {
+			t.Errorf("status navigation lacks a link to %s", href)
+		}
+	}
+	for _, name := range []string{"Export drops by signal and reason", "Cardinality exclusions by entity type", "Pending outbox by stream"} {
+		if count := dropsTableNames[name]; count != 1 {
+			t.Errorf("main contains %d tables named %q, want one", count, name)
+		}
 	}
 }
 
