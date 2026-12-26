@@ -86,6 +86,16 @@ test-race:
     if [ -z "${GO_TEST_REPORT:-}" ]; then go test -race "${pkgs[@]}"; \
     else go run gotest.tools/gotestsum@{{ gotestsum_version }} --format standard-quiet --hide-summary=skipped --jsonfile "$GO_TEST_REPORT" -- -race "${pkgs[@]}"; fi
 
+# Require Helm and kubeconform to lint, render and validate the chart.
+[group('check')]
+helm-check:
+    CHECK_HELM_SCHEMAS=1 go test -count=1 ./deploy -run '^Test(Helm|ReleaseHelmPackage)'
+
+# Build and check release archives without publishing or signing them.
+[group('check')]
+goreleaser-snapshot:
+    REQUIRE_GORELEASER=1 go test -count=1 ./deploy -run '^TestReleaseGoReleaserConfigAndSnapshot$'
+
 # Verify module checksums and ensure go.mod and go.sum are tidy.
 [group('check')]
 [no-exit-message]

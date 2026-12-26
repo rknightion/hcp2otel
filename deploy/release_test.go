@@ -291,6 +291,9 @@ func TestReleaseGoReleaserConfigAndSnapshot(t *testing.T) {
 
 	goreleaserBin, err := exec.LookPath("goreleaser")
 	if err != nil {
+		if os.Getenv("REQUIRE_GORELEASER") == "1" {
+			t.Fatalf("goreleaser CLI required for goreleaser-snapshot: %v", err)
+		}
 		t.Skip("goreleaser not installed on PATH; skipping snapshot execution")
 	}
 
