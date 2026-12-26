@@ -59,11 +59,7 @@ To opt in to Docker health status, add the [readiness override](https://github.c
 docker compose -f deploy/compose/docker-compose.yaml -f deploy/compose/docker-compose.healthcheck.yaml up -d
 ```
 
-The override runs `hcp2otel -healthcheck` inside the container without adding a shell, `curl` or
-`wget` to the image. It probes `/readyz` on the `admin.listen` address from the mounted config and
-succeeds only on HTTP 200. If you change the config path inside the container, pass that same path
-to the healthcheck command. Docker reports health status but does not restart an unhealthy
-container for that reason alone.
+The override runs the [built-in readiness probe](admin.md#command-line-readiness-probe) inside the container without adding a shell, `curl` or `wget` to the image. It checks every `30s`, with a `5s` timeout, three retries and a `10s` start period. If you change the config path inside the container, pass that same path to the healthcheck command. Docker reports health status but does not restart an unhealthy container for that reason alone.
 
 You can still probe `http://127.0.0.1:8080/healthz` and `http://127.0.0.1:8080/readyz` from the host or orchestrator.
 
