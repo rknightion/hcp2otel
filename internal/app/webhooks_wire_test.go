@@ -12,18 +12,24 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"io"
+	"log"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/app"
 	"github.com/rknightion/hcp2otel/internal/config"
+	"github.com/rknightion/hcp2otel/internal/proof"
 	"github.com/rknightion/hcp2otel/internal/scheduler"
+	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
 	"github.com/rknightion/hcp2otel/internal/terraform/webhooks"
 )
@@ -166,8 +172,11 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 
 	const webhookSecret = "CANARY_APP_WIRE_SECRET_333"
 	serverTLS, clientTLS := makeTestTLSConfigs(t)
+	otlpRecv := newLocalOTLPReceiver(t)
+	var diagnostics proof.SyncedBuffer
+	logger := slog.New(slog.NewJSONHandler(&diagnostics, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	otlpEnabled := false
+	otlpEnabled, insecure := true, true
 	invDisabled := false
 	assessDisabled := false
 	agentsDisabled := false
@@ -193,7 +202,12 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 				},
 			},
 		},
-		OTLP: config.OTLPConfig{Enabled: &otlpEnabled},
+		OTLP: config.OTLPConfig{
+			Enabled:  &otlpEnabled,
+			Endpoint: otlpRecv.URL(),
+			Protocol: "http/protobuf",
+			TLS:      config.OTLPTLSConfig{Insecure: &insecure},
+		},
 		Prometheus: config.PrometheusConfig{
 			Enabled: true,
 			Listen:  config.DefaultPrometheusListen,
@@ -217,6 +231,8 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 		app.WithAdminListen("127.0.0.1:0"),
 		app.WithPrometheusListen("127.0.0.1:0"),
 		app.WithSchedulerInitialJitter(5*time.Minute),
+		app.WithLogger(logger),
+		app.WithOutboxDrainInterval(50*time.Millisecond),
 		app.WithWebhookHooks(hook),
 	)
 	if err != nil {
@@ -314,6 +330,22 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 			strings.Contains(text, `outcome="applied"`)
 	})
 
+	// Daemon diagnostics do not change the run event sent to OTLP.
+	waitUntil(t, 5*time.Second, "webhook run transition exported to OTLP", func() bool {
+		for _, record := range otlpRecv.allLogs() {
+			if record.GetEventName() != "hcp.terraform.run.transition" || otlpAttr(record.Attributes, telemetry.AttrRunID) != "run-ex-01" {
+				continue
+			}
+			if record.GetBody().GetStringValue() != "terraform run transition: applied" || record.GetSeverityText() != "INFO" ||
+				otlpAttr(record.Attributes, telemetry.AttrOrganizationID) != "org-ex-01" ||
+				otlpAttr(record.Attributes, telemetry.AttrOutcome) != "applied" || otlpAttr(record.Attributes, "event.id") == "" {
+				t.Fatalf("unexpected OTLP run transition: %v", record)
+			}
+			return true
+		}
+		return false
+	})
+
 	// Confirm secret never leaks onto Prometheus metrics or admin /status.
 	_, promBody := httpGetBytes(t, svc.PrometheusURL())
 	_, statusBody := httpGetBytes(t, svc.AdminURL()+"/status")
@@ -324,6 +356,10 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 	// Also prove automatic attachment when app.New(cfg) is called with NO explicit WithWebhookHooks!
 	autoAddr := reserveFreeLoopbackAddr(t)
 	autoCfg := cfg
+	// app.New applies defaults in place, while the first service still reads its organisations.
+	autoCfg.Terraform.Organizations = slices.Clone(cfg.Terraform.Organizations)
+	disabled := false
+	autoCfg.OTLP = config.OTLPConfig{Enabled: &disabled}
 	autoCfg.Checkpoint = config.CheckpointConfig{Directory: t.TempDir()}
 	autoCfg.Webhook = config.WebhookConfig{Listen: autoAddr}
 
@@ -338,6 +374,7 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 	if err := autoSvc.Start(context.Background()); err != nil {
 		t.Fatalf("autoSvc.Start: %v", err)
 	}
+	t.Cleanup(func() { _ = autoSvc.Shutdown(context.Background()) })
 
 	autoReq, _ := http.NewRequest(http.MethodPost, "http://"+autoAddr+"/webhooks/terraform/example-org", bytes.NewReader(verifyBody))
 	autoReq.Header.Set("Content-Type", "application/json")
@@ -355,8 +392,68 @@ func TestService_AutoWiresIsolatedWebhookIngress(t *testing.T) {
 	if err := autoSvc.Shutdown(context.Background()); err != nil {
 		t.Fatalf("autoSvc.Shutdown: %v", err)
 	}
+	t.Run("daemon_logger", func(t *testing.T) {
+		triggerWebhookTLSDiagnostic(t, hook.Addr())
+		waitUntil(t, 2*time.Second, "JSON DEBUG webhook ingress diagnostic", func() bool {
+			for line := range strings.Lines(diagnostics.String()) {
+				var record struct{ Level, Msg string }
+				if err := json.Unmarshal([]byte(line), &record); err != nil {
+					t.Fatalf("parse JSON daemon diagnostic: %v", err)
+				}
+				if record.Level == "DEBUG" && record.Msg == "webhook http server diagnostic" {
+					return true
+				}
+			}
+			return false
+		})
+	})
 	if err := svc.Shutdown(context.Background()); err != nil {
 		t.Fatalf("svc.Shutdown: %v", err)
+	}
+
+	t.Run("standalone_default_logger", func(t *testing.T) {
+		var diagnostics proof.SyncedBuffer
+		previous, output, flags := slog.Default(), log.Writer(), log.Flags()
+		t.Cleanup(func() {
+			slog.SetDefault(previous)
+			log.SetOutput(output)
+			log.SetFlags(flags)
+		})
+		slog.SetDefault(slog.New(slog.NewTextHandler(&diagnostics, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		srv, err := webhooks.NewServer(webhooks.ServerConfig{
+			Listen:    "127.0.0.1:0",
+			TLSConfig: serverTLS,
+			Sources: []webhooks.SourceConfig{{
+				Organization: "example-org",
+				Path:         "/webhook",
+				Secret:       config.NewSecret(webhookSecret),
+			}},
+		}, webhooks.ReconcilerFunc(func(context.Context, webhooks.Hint) error { return nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+		if err := srv.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		triggerWebhookTLSDiagnostic(t, srv.Addr())
+		waitUntil(t, 2*time.Second, "standalone text DEBUG webhook ingress diagnostic", func() bool {
+			return strings.Contains(diagnostics.String(), `level=DEBUG msg="webhook http server diagnostic"`)
+		})
+	})
+}
+
+func triggerWebhookTLSDiagnostic(t *testing.T, addr net.Addr) {
+	t.Helper()
+	// A plain HTTP request to the local TLS listener exercises net/http's diagnostic path.
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + addr.String())
+	if err != nil {
+		t.Fatalf("request to TLS listener: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("plain HTTP on TLS listener returned %d, want 400", resp.StatusCode)
 	}
 }
 

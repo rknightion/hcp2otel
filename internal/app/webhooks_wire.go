@@ -53,6 +53,7 @@ func (h *WebhookIngressHook) Start(ctx context.Context, deps CollectorDependenci
 		Sources:       sources,
 		Writer:        deps.Snapshot,
 		Catalogue:     deps.Catalogue,
+		Logger:        deps.Logger,
 		OrgIDResolver: makeOrgIDResolver(deps.Inventory),
 	}
 	if deps.Clock != nil {
