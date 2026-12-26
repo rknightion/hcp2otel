@@ -29,6 +29,19 @@ const (
 
 type orgRuntimeState struct {
 	resolvedOrgID string
+	terminalSteps terminalStepCache
+}
+
+type terminalStepCache struct {
+	partition snapshot.PartitionKey
+	client    *transport.Client
+	counts    map[string]terminalStepCount // immutable after publication, keyed by run ID
+}
+
+type terminalStepCount struct {
+	status     string
+	activityAt time.Time
+	failed     int
 }
 
 // Collector polls HCP Terraform Stacks, configurations, deployment groups,
@@ -194,7 +207,14 @@ func (c *Collector) collectAt(
 		return OrgStacksSummary{}, err
 	}
 
-	agg, err := c.collectDeploymentHealth(ctx, client, stacksList)
+	c.mu.RLock()
+	var previousSteps map[string]terminalStepCount
+	if st := c.orgState[effectiveName]; st != nil && st.terminalSteps.partition == partKey && st.terminalSteps.client == client {
+		previousSteps = st.terminalSteps.counts
+	}
+	c.mu.RUnlock()
+
+	agg, err := c.collectDeploymentHealth(ctx, client, stacksList, previousSteps)
 	if err != nil {
 		c.recordFailure(ctx, partKey, interval, recheck, collectedAt, err)
 		return OrgStacksSummary{}, err
@@ -223,10 +243,10 @@ func (c *Collector) collectAt(
 	}
 	c.mu.Lock()
 	c.published[partKey] = struct{}{}
-	c.mu.Unlock()
-
-	c.mu.Lock()
-	c.ensureOrgStateLocked(effectiveName).resolvedOrgID = orgID
+	st := c.ensureOrgStateLocked(effectiveName)
+	st.resolvedOrgID = orgID
+	// Replace rather than merge so runs no longer visible do not stay cached.
+	st.terminalSteps = terminalStepCache{partition: partKey, client: client, counts: agg.terminalSteps}
 	c.mu.Unlock()
 
 	var availRes *int
@@ -568,12 +588,14 @@ type deploymentAggregation struct {
 	projTotalDirectRuns              map[string]int
 	pendingApprovalCount             int
 	projPendingApprovalCounts        map[string]int
+	terminalSteps                    map[string]terminalStepCount
 }
 
 func (c *Collector) collectDeploymentHealth(
 	ctx context.Context,
 	client *transport.Client,
 	stacksList []stackRecord,
+	previousSteps map[string]terminalStepCount,
 ) (*deploymentAggregation, error) {
 	agg := &deploymentAggregation{
 		orgDeploymentsComplete:           true,
@@ -596,6 +618,7 @@ func (c *Collector) collectDeploymentHealth(
 		projDirectRunCounts:              make(map[projStatusKey]int),
 		projTotalDirectRuns:              make(map[string]int),
 		projPendingApprovalCounts:        make(map[string]int),
+		terminalSteps:                    make(map[string]terminalStepCount),
 	}
 
 	markDeploymentUnreadable := func(projectID string) {
@@ -637,7 +660,6 @@ func (c *Collector) collectDeploymentHealth(
 	seenConfigs := make(map[string]struct{})
 	seenGroups := make(map[string]struct{})
 	seenRuns := make(map[string]struct{})
-	seenSteps := make(map[string]struct{})
 	seenDirectDeployments := make(map[string]struct{})
 	seenDirectRuns := make(map[string]struct{})
 
@@ -724,17 +746,24 @@ func (c *Collector) collectDeploymentHealth(
 						}
 					}
 
-					failedCount, stepsReadable, err := c.fetchFailedStepCount(ctx, client, run.id, seenSteps)
-					if err != nil {
-						return nil, err
+					steps, cached := previousSteps[run.id]
+					if !run.terminal || !cached || steps.status != run.status || !steps.activityAt.Equal(run.activityAt) {
+						failed, stepsReadable, err := c.fetchFailedStepCount(ctx, client, run.id)
+						if err != nil {
+							return nil, err
+						}
+						if !stepsReadable {
+							markStepsUnreadable(st.ProjectID)
+							continue
+						}
+						steps = terminalStepCount{status: run.status, activityAt: run.activityAt, failed: failed}
 					}
-					if !stepsReadable {
-						markStepsUnreadable(st.ProjectID)
-						continue
+					if run.terminal {
+						agg.terminalSteps[run.id] = steps
 					}
-					agg.failedSteps += failedCount
+					agg.failedSteps += steps.failed
 					if st.ProjectID != "" {
-						agg.projFailedSteps[st.ProjectID] += failedCount
+						agg.projFailedSteps[st.ProjectID] += steps.failed
 					}
 				}
 			}
@@ -843,6 +872,7 @@ type deploymentRunSummary struct {
 	status     string
 	outcome    string
 	activityAt time.Time
+	terminal   bool
 }
 
 func (c *Collector) fetchDeploymentRuns(
@@ -884,6 +914,7 @@ func (c *Collector) fetchDeploymentRuns(
 					status:     status,
 					outcome:    outcome,
 					activityAt: latestDeploymentRunTimestamp(attrs),
+					terminal:   isTerminalDeploymentRun(attrs.Status),
 				})
 			}
 			return nil
@@ -903,7 +934,6 @@ func (c *Collector) fetchFailedStepCount(
 	ctx context.Context,
 	client *transport.Client,
 	runID string,
-	seen map[string]struct{},
 ) (int, bool, error) {
 	escapedID, err := transport.EscapePathSegment(runID)
 	if err != nil {
@@ -913,6 +943,9 @@ func (c *Collector) fetchFailedStepCount(
 		}
 	}
 
+	// A step belongs to one run; deduplicate its paginated list independently
+	// so a cached run can contribute just its count.
+	seen := make(map[string]struct{})
 	failed := 0
 	err = client.IterateJSONAPI(
 		ctx,
@@ -1465,6 +1498,17 @@ func (c *Collector) normalizeDeploymentOutcome(normalizedStatus string) string {
 		return c.outcomeSpec.Normalize("in_progress")
 	default:
 		return telemetry.ValueUnknown
+	}
+}
+
+func isTerminalDeploymentRun(status string) bool {
+	// Use API run states, not aliases used for metric labels. Reruns are
+	// discovered in the group's run list; only a finished run's steps are cached.
+	switch status {
+	case "succeeded", "failed", "canceled", "abandoned":
+		return true
+	default:
+		return false
 	}
 }
 
