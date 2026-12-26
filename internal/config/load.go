@@ -264,6 +264,12 @@ func (c *Config) ApplyDefaults() {
 	if c.Webhook.Listen == "" {
 		c.Webhook.Listen = DefaultWebhookListen
 	}
+	if c.Log.Level == nil {
+		c.Log.Level = new(DefaultLogLevel)
+	}
+	if c.Log.Format == nil {
+		c.Log.Format = new(DefaultLogFormat)
+	}
 }
 
 func (c *Config) resolveEnvAndSecrets(opts LoadOptions) error {
@@ -480,6 +486,20 @@ func (o *OTLPConfig) resolveSignal(enabled bool, base, sig, baseEnv, sigEnv OTLP
 // Validate checks all configuration invariants, uniqueness rules, listeners,
 // and export mode constraints without making any network calls.
 func (c Config) Validate() error {
+	if c.Log.Level != nil {
+		switch *c.Log.Level {
+		case "debug", "info", "warn", "error":
+		default:
+			return errors.New("log.level must be debug, info, warn, or error")
+		}
+	}
+	if c.Log.Format != nil {
+		switch *c.Log.Format {
+		case "text", "json":
+		default:
+			return errors.New("log.format must be text or json")
+		}
+	}
 	if err := validateOriginURL("terraform.api_url", c.Terraform.APIURL); err != nil {
 		return err
 	}
