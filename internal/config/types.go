@@ -85,6 +85,11 @@ const (
 	// DefaultNativeMetricsInterval is the default interval for HCP native metrics scrapes.
 	DefaultNativeMetricsInterval = 1 * time.Minute
 
+	// DefaultLogLevel is the default minimum daemon log level.
+	DefaultLogLevel = "info"
+	// DefaultLogFormat is the default format of daemon logs on stderr.
+	DefaultLogFormat = "text"
+
 	// DefaultCheckpointDirectory is the default local state directory.
 	DefaultCheckpointDirectory = "/var/lib/hcp2otel"
 	// DefaultMaxOutboxBytes is the default byte limit for the durable log outbox.
@@ -237,6 +242,13 @@ type Config struct {
 	Checkpoint  CheckpointConfig  `yaml:"checkpoint,omitempty" json:"checkpoint,omitempty" jsonschema_description:"Local transactional checkpoint and outbox storage settings."`
 	Admin       AdminConfig       `yaml:"admin,omitempty" json:"admin,omitempty" jsonschema_description:"Private admin, health, and status listener settings."`
 	Webhook     WebhookConfig     `yaml:"webhook,omitempty" json:"webhook,omitempty" jsonschema_description:"Webhook ingress listener settings."`
+	Log         LogConfig         `yaml:"log,omitempty" json:"log,omitempty" jsonschema_description:"Daemon diagnostics on stderr, separate from exported Terraform events."`
+}
+
+// LogConfig controls the daemon's stderr logger.
+type LogConfig struct {
+	Level  *string `yaml:"level,omitempty" json:"level,omitempty" jsonschema:"enum=debug,enum=info,enum=warn,enum=error,default=info" jsonschema_description:"Minimum daemon log level (default info)."`
+	Format *string `yaml:"format,omitempty" json:"format,omitempty" jsonschema:"enum=text,enum=json,default=text" jsonschema_description:"Daemon log format (default text)."`
 }
 
 // Summary returns a redacted single-line description of the loaded configuration.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -44,6 +45,82 @@ func TestCLIFixtures(t *testing.T) {
 			if tc.WantStderr != "" && !strings.Contains(stderr.String(), tc.WantStderr) {
 				t.Errorf("stderr = %q, want substring %q", stderr.String(), tc.WantStderr)
 			}
+		})
+	}
+}
+
+func TestCLI_DaemonLogging(t *testing.T) {
+	t.Setenv("CLI_LOG_TEST_TOKEN", "synthetic-log-fixture")
+	for _, tc := range []struct {
+		name     string
+		logYAML  string
+		badField string
+	}{
+		{name: "debug_json", logYAML: "log: {level: debug, format: json}\n"},
+		{name: "default"},
+		{name: "invalid_level", logYAML: "log: {level: verbose}\n", badField: "log.level"},
+		{name: "invalid_format", logYAML: "log: {format: ''}\n", badField: "log.format"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "config.yaml")
+			adminAddr := reserveFreeLoopbackAddr(t)
+			promAddr := reserveFreeLoopbackAddr(t)
+			cfgYAML := fmt.Sprintf(`
+terraform:
+  api_url: http://127.0.0.1:1
+  organizations:
+    - name: example
+      token_env: CLI_LOG_TEST_TOKEN
+otlp:
+  enabled: false
+prometheus:
+  enabled: true
+  listen: %q
+checkpoint:
+  directory: %q
+admin:
+  listen: %q
+`, promAddr, dir, adminAddr) + tc.logYAML
+			if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var out, stderr bytes.Buffer
+			args := []string{"--config", cfgPath}
+			if tc.badField != "" {
+				code := run(append(args, "--check-config"), &out, &stderr)
+				if code != 1 || !strings.Contains(stderr.String(), tc.badField+" must be") {
+					t.Fatalf("check-config exit = %d, stderr = %q, want validation failure for %s", code, stderr.String(), tc.badField)
+				}
+				return
+			}
+
+			// An already-cancelled context shuts down after startup without waiting for polls.
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if code := runContext(ctx, args, &out, &stderr); code != 0 {
+				t.Fatalf("daemon exit = %d, stderr = %q", code, stderr.String())
+			}
+			if out.Len() != 0 {
+				t.Fatalf("unexpected stdout: %q", out.String())
+			}
+			if tc.logYAML == "" {
+				if strings.Contains(stderr.String(), "starting daemon") {
+					t.Fatalf("unexpected debug diagnostic at the default level: %q", stderr.String())
+				}
+				return
+			}
+			for line := range strings.Lines(stderr.String()) {
+				var record struct{ Level, Msg string }
+				if err := json.Unmarshal([]byte(line), &record); err != nil {
+					t.Fatalf("stderr is not JSON lines: %q", stderr.String())
+				}
+				if record.Level == "DEBUG" && record.Msg == "starting daemon" {
+					return
+				}
+			}
+			t.Fatalf("missing JSON debug diagnostic on stderr: %q", stderr.String())
 		})
 	}
 }

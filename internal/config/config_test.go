@@ -162,6 +162,9 @@ otlp:
 	}
 
 	// Defaults check.
+	if cfg.Log.Level == nil || *cfg.Log.Level != "info" || cfg.Log.Format == nil || *cfg.Log.Format != "text" {
+		t.Error("daemon logs should default to info level and text format")
+	}
 	if !cfg.OTLP.IsEnabled() || !cfg.OTLP.MetricsEnabled() || !cfg.OTLP.LogsEnabled() || !cfg.OTLP.TracesEnabled() {
 		t.Errorf("OTLP and all signals should default to enabled")
 	}

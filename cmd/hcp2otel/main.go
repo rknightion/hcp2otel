@@ -107,7 +107,16 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 1
 	}
 
-	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	var level slog.Level
+	_ = level.UnmarshalText([]byte(*cfg.Log.Level)) // config.Load validates the level.
+	logOptions := &slog.HandlerOptions{Level: level}
+	var handler slog.Handler
+	if *cfg.Log.Format == "json" {
+		handler = slog.NewJSONHandler(stderr, logOptions)
+	} else {
+		handler = slog.NewTextHandler(stderr, logOptions)
+	}
+	logger := slog.New(handler)
 	svc, err := app.New(cfg,
 		app.WithVersion(version),
 		app.WithLogger(logger),
@@ -116,6 +125,7 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "service startup failed: %v\n", err)
 		return 1
 	}
+	logger.DebugContext(ctx, "starting daemon")
 	if err := svc.Run(ctx); err != nil {
 		_, _ = fmt.Fprintf(stderr, "service stopped with error: %v\n", err)
 		return 1
