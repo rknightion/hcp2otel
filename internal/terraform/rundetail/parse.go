@@ -2,12 +2,12 @@ package rundetail
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
+	"github.com/rknightion/hcp2otel/internal/terraform/timestamps"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -273,7 +273,7 @@ func parseStatusTimestamps(raw map[string]string) map[string]time.Time {
 	}
 	out := make(map[string]time.Time, len(raw))
 	for k, v := range raw {
-		ts := parseOptionalTime(v)
+		ts := timestamps.ParseOptional(v)
 		if ts.IsZero() {
 			continue
 		}
@@ -286,20 +286,6 @@ func parseStatusTimestamps(raw map[string]string) map[string]time.Time {
 		return nil
 	}
 	return out
-}
-
-func parseOptionalTime(raw string) time.Time {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return time.Time{}
-	}
-	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-		return t.UTC()
-	}
-	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
-		return t.UTC()
-	}
-	return time.Time{}
 }
 
 // computePhaseDurations derives queue, execution, and total durations strictly
@@ -316,13 +302,13 @@ func computePhaseDurations(st map[string]time.Time, rawStatus string) PhaseDurat
 	terminalAt := terminalPhaseTimestamp(st, rawStatus)
 
 	if !queuedAt.IsZero() && !startedAt.IsZero() {
-		if d, ok := orderedDurationSeconds(queuedAt, startedAt); ok {
+		if d, ok := timestamps.OrderedDurationSeconds(queuedAt, startedAt); ok {
 			out.QueueSeconds = floatPtr(d)
 		}
 	}
 
 	if !startedAt.IsZero() && !terminalAt.IsZero() {
-		if d, ok := orderedDurationSeconds(startedAt, terminalAt); ok {
+		if d, ok := timestamps.OrderedDurationSeconds(startedAt, terminalAt); ok {
 			out.ExecutionSeconds = floatPtr(d)
 		}
 	}
@@ -330,7 +316,7 @@ func computePhaseDurations(st map[string]time.Time, rawStatus string) PhaseDurat
 	if !terminalAt.IsZero() {
 		startAt := firstNonZeroTime(queuedAt, startedAt)
 		if !startAt.IsZero() && !hasLaterTimestamp(st, terminalAt) {
-			if d, ok := orderedDurationSeconds(startAt, terminalAt); ok {
+			if d, ok := timestamps.OrderedDurationSeconds(startAt, terminalAt); ok {
 				out.TotalSeconds = floatPtr(d)
 			}
 		}
@@ -370,17 +356,6 @@ func hasLaterTimestamp(st map[string]time.Time, bound time.Time) bool {
 		}
 	}
 	return false
-}
-
-func orderedDurationSeconds(start, end time.Time) (float64, bool) {
-	if start.IsZero() || end.IsZero() || end.Before(start) {
-		return 0, false
-	}
-	secs := end.Sub(start).Seconds()
-	if math.IsNaN(secs) || math.IsInf(secs, 0) || secs < 0 {
-		return 0, false
-	}
-	return secs, true
 }
 
 func floatPtr(v float64) *float64 {

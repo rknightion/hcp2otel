@@ -9,6 +9,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/otlp"
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
@@ -21,7 +22,7 @@ const (
 	// StreamName is the checkpoint stream name for organisation audit trails.
 	StreamName = "audit"
 	// EventName is the OTLP log event name emitted for sanitised audit records.
-	EventName = "hcp.terraform.audit.action"
+	EventName = semconv.TerraformAuditActionEvent
 	// OutboxKind identifies allowlisted audit records stored in checkpoint.Store.
 	OutboxKind = "audit.event"
 

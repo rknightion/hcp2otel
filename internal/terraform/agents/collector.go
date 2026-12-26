@@ -72,7 +72,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		}
 	}
 
-	statusSpec, err := lookupDimensionSpec(cat, telemetry.MetricAgentCount, telemetry.AttrStatus)
+	statusSpec, err := cat.LookupDimensionSpec("agents", telemetry.MetricAgentCount, telemetry.AttrStatus)
 	if err != nil {
 		return nil, err
 	}
@@ -130,19 +130,6 @@ func NewCollector(cfg Config) (*Collector, error) {
 		aliases:                   make(map[string]string),
 		orgState:                  make(map[string]*orgRuntimeState),
 	}, nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("agents: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("agents: dimension %q missing from instrument %q", key, instrument)
 }
 
 // Snapshot returns a deep copy of the latest immutable OrgAgentSnapshot for
@@ -417,7 +404,7 @@ func (c *Collector) fetchAgentPools(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	pools := make(map[string]PoolSnapshot)
 
 	err = client.IterateJSONAPI(
@@ -500,7 +487,7 @@ func (c *Collector) fetchPoolAgents(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	var records []AgentRecord
 	skipped := 0
 
@@ -766,13 +753,6 @@ func (c *Collector) buildObservations(
 		}
 	}
 	return obs, nil
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(

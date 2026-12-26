@@ -65,7 +65,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 	if cat == nil {
 		cat = telemetry.DefaultCatalogue()
 	}
-	execModeSpec, err := lookupDimensionSpec(cat, telemetry.MetricWorkspaceCount, telemetry.AttrExecutionMode)
+	execModeSpec, err := cat.LookupDimensionSpec("inventory", telemetry.MetricWorkspaceCount, telemetry.AttrExecutionMode)
 	if err != nil {
 		return nil, err
 	}
@@ -112,19 +112,6 @@ func NewCollector(cfg Config) (*Collector, error) {
 		aliases:                   make(map[string]string),
 		orgState:                  make(map[string]*orgRuntimeState),
 	}, nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("inventory: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("inventory: dimension %q missing from instrument %q", key, instrument)
 }
 
 // Snapshot returns a deep copy of the latest immutable OrgInventory for orgName.
@@ -477,7 +464,7 @@ func (c *Collector) fetchProjects(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	projects := make(map[string]ProjectRecord)
 
 	err = client.IterateJSONAPI(
@@ -732,7 +719,7 @@ func (c *Collector) fetchAndMergeWorkspaces(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	records := make(map[string]WorkspaceRecord)
 
 	err = client.IterateJSONAPI(
@@ -1110,13 +1097,6 @@ func (c *Collector) buildPostureObservations(
 		out = append(out, obs...)
 	}
 	return out, nil
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(

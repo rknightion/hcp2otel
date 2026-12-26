@@ -4,6 +4,10 @@ params:
   namespace: hcp
   service_name: hcp2otel
   package: semconv
+  # Go names for attributes whose own name would collide with another one.
+  go_names:
+    resource.type: audited_resource_type
+    resource.id: audited_resource_id
 
 templates:
   - template: attributes.go.j2
@@ -14,6 +18,10 @@ templates:
     filter: '[.groups[] | select(.type == "metric")] | sort_by(.metric_name)'
     application_mode: single
     file_name: metrics.go
+  - template: events.go.j2
+    filter: '[.groups[] | select(.type == "event")] | sort_by(.name)'
+    application_mode: single
+    file_name: events.go
   - template: spans.go.j2
     filter: '[.groups[] | select(.type == "span" and .span_kind == "internal")] | sort_by(.id)'
     application_mode: single

@@ -18,7 +18,7 @@
 //
 // For buffered non-durable dispatch, [MetricsExporter] and [LogExporter] use
 // bounded in-memory queues that apply explicit backpressure or drop with
-// hcp2otel.export.dropped counters without blocking concurrent snapshot reads or
+// otel.sdk.exporter counters without blocking concurrent snapshot reads or
 // Prometheus scrapes. All log records and trace spans pass through a strict
 // redaction sanitizer before protobuf serialization.
 package otlp

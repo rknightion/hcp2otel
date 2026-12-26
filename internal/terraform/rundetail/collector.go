@@ -16,6 +16,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
@@ -376,22 +377,22 @@ func NewCollector(cfg Config) (*Collector, error) {
 }
 
 func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, []float64, error) {
-	planStatus, err := lookupDimensionSpec(cat, MetricPlanCount, telemetry.AttrStatus)
+	planStatus, err := cat.LookupDimensionSpec("rundetail", MetricPlanCount, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	hasChanges, err := lookupDimensionSpec(cat, MetricPlanCount, AttrHasChanges)
+	hasChanges, err := cat.LookupDimensionSpec("rundetail", MetricPlanCount, AttrHasChanges)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	if _, err := lookupDimensionSpec(cat, MetricPlanResourceChanges, AttrChangeType); err != nil {
+	if _, err := cat.LookupDimensionSpec("rundetail", MetricPlanResourceChanges, AttrChangeType); err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	durationPhase, err := lookupDimensionSpec(cat, MetricPlanDuration, telemetry.AttrPhase)
+	durationPhase, err := cat.LookupDimensionSpec("rundetail", MetricPlanDuration, telemetry.AttrPhase)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	planDurationStatus, err := lookupDimensionSpec(cat, MetricPlanDuration, telemetry.AttrStatus)
+	planDurationStatus, err := cat.LookupDimensionSpec("rundetail", MetricPlanDuration, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
@@ -400,14 +401,14 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, [
 		return enumNormalizers{}, nil, nil, fmt.Errorf("rundetail: instrument %q missing from catalogue", MetricPlanDuration)
 	}
 
-	applyStatus, err := lookupDimensionSpec(cat, MetricApplyCount, telemetry.AttrStatus)
+	applyStatus, err := cat.LookupDimensionSpec("rundetail", MetricApplyCount, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	if _, err := lookupDimensionSpec(cat, MetricApplyResourceChanges, AttrChangeType); err != nil {
+	if _, err := cat.LookupDimensionSpec("rundetail", MetricApplyResourceChanges, AttrChangeType); err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	applyDurationStatus, err := lookupDimensionSpec(cat, MetricApplyDuration, telemetry.AttrStatus)
+	applyDurationStatus, err := cat.LookupDimensionSpec("rundetail", MetricApplyDuration, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
@@ -416,15 +417,15 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, [
 		return enumNormalizers{}, nil, nil, fmt.Errorf("rundetail: instrument %q missing from catalogue", MetricApplyDuration)
 	}
 
-	cvSource, err := lookupDimensionSpec(cat, MetricConfigVersionCount, AttrSource)
+	cvSource, err := cat.LookupDimensionSpec("rundetail", MetricConfigVersionCount, AttrSource)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	cvStatus, err := lookupDimensionSpec(cat, MetricConfigVersionCount, telemetry.AttrStatus)
+	cvStatus, err := cat.LookupDimensionSpec("rundetail", MetricConfigVersionCount, telemetry.AttrStatus)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
-	uploadReason, err := lookupDimensionSpec(cat, MetricConfigVersionUploadFailures, AttrFailureReason)
+	uploadReason, err := cat.LookupDimensionSpec("rundetail", MetricConfigVersionUploadFailures, AttrFailureReason)
 	if err != nil {
 		return enumNormalizers{}, nil, nil, err
 	}
@@ -442,19 +443,6 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, [
 	}, slices.Clone(planDurInst.Buckets), slices.Clone(applyDurInst.Buckets), nil
 }
 
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("rundetail: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("rundetail: dimension %q missing from instrument %q", key, instrument)
-}
-
 // OnRunsChanged implements runs.ChangeObserver by queueing changed runs for
 // bounded enrichment without performing blocking upstream HTTP reads inline.
 func (c *Collector) OnRunsChanged(_ context.Context, org config.OrganizationConfig, changes []runs.ChangedRun) {
@@ -469,7 +457,7 @@ func (c *Collector) OnRunsChanged(_ context.Context, org config.OrganizationConf
 	if c.onQueueActivity != nil {
 		orgID := org.ID
 		if orgID == "" {
-			if inv, ok := c.lookupInventory(org); ok && inv.OrganizationID != "" {
+			if inv, ok := inventory.LookupSnapshot(c.inventory, org); ok && inv.OrganizationID != "" {
 				orgID = inv.OrganizationID
 			}
 		}
@@ -677,7 +665,7 @@ func (c *Collector) CollectAt(
 		return CollectResult{}, err
 	}
 
-	if hasPageCommitWork(metricsBundle.commit) && c.checkpoints != nil {
+	if metricsBundle.commit.HasWork() && c.checkpoints != nil {
 		if _, err := c.checkpoints.CommitPage(streamKey, metricsBundle.commit); err != nil {
 			st.requeueFront(batch, c.maxQueueSize)
 			c.recordFailure(ctx, partKey, interval, collectedAt, err)
@@ -793,7 +781,7 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 
 	orgID := org.ID
 	if orgID == "" {
-		if inv, ok := c.lookupInventory(org); ok && inv.OrganizationID != "" {
+		if inv, ok := inventory.LookupSnapshot(c.inventory, org); ok && inv.OrganizationID != "" {
 			orgID = inv.OrganizationID
 		}
 	}
@@ -1624,7 +1612,7 @@ func (c *Collector) resolveOrgContext(
 	batch []runs.ChangedRun,
 ) (resolvedOrgContext, error) {
 	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
-	inv, hasInv := c.lookupInventory(org)
+	inv, hasInv := inventory.LookupSnapshot(c.inventory, org)
 
 	orgID := org.ID
 	if orgID == "" && hasInv && inv.OrganizationID != "" {
@@ -1672,21 +1660,6 @@ func (c *Collector) resolveOrgContext(
 		inventory:          inv,
 		projectByWorkspace: projByWS,
 	}, nil
-}
-
-func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.OrgInventory, bool) {
-	if c.inventory == nil {
-		return inventory.OrgInventory{}, false
-	}
-	if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok {
-		return snap, true
-	}
-	if org.Name != "" && org.Name != org.EffectiveName() {
-		if snap, ok := c.inventory.Snapshot(org.Name); ok {
-			return snap, true
-		}
-	}
-	return inventory.OrgInventory{}, false
 }
 
 func (c *Collector) hasDedup(st *orgRuntimeState, streamKey checkpoint.StreamKey, id string) (bool, error) {
@@ -1771,27 +1744,17 @@ func boolPtrString(p *bool) string {
 	return strconv.FormatBool(*p)
 }
 
-func hasPageCommitWork(pc checkpoint.PageCommit) bool {
-	return pc.Cursor != nil ||
-		len(pc.Events) > 0 ||
-		len(pc.DedupEntries) > 0 ||
-		len(pc.CounterDeltas) > 0 ||
-		len(pc.Outbox) > 0 ||
-		len(pc.ActiveUpserts) > 0 ||
-		len(pc.ActiveDeletes) > 0
-}
-
 func buildPlanLogEvent(eventID string, p PlanRecord, observedAt time.Time) otlp.LogEvent {
 	attrs := map[string]string{
-		"entity_type": "plan",
-		"plan_id":     p.ID,
-		"status":      p.Status,
+		telemetry.AttrEntityType: "plan",
+		telemetry.AttrPlanID:     p.ID,
+		telemetry.AttrStatus:     p.Status,
 	}
 	if p.RunID != "" {
-		attrs["run_id"] = p.RunID
+		attrs[telemetry.AttrRunID] = p.RunID
 	}
 	if p.HasChanges != nil {
-		attrs["has_changes"] = strconv.FormatBool(*p.HasChanges)
+		attrs[AttrHasChanges] = strconv.FormatBool(*p.HasChanges)
 	}
 	appendCountAttrs(attrs, p.ResourceAdditions, p.ResourceChanges, p.ResourceDestructions, p.ResourceImports)
 
@@ -1801,7 +1764,7 @@ func buildPlanLogEvent(eventID string, p PlanRecord, observedAt time.Time) otlp.
 	}
 	return otlp.LogEvent{
 		EventID:        eventID,
-		EventName:      "hcp.terraform.plan.status",
+		EventName:      semconv.TerraformPlanStatusEvent,
 		SourceTime:     bestSourceTimestamp(p.StatusTimestamps, p.RawStatus, observedAt),
 		ObservedTime:   observedAt.UTC(),
 		OrganizationID: p.OrganizationID,
@@ -1817,12 +1780,12 @@ func buildPlanLogEvent(eventID string, p PlanRecord, observedAt time.Time) otlp.
 
 func buildApplyLogEvent(eventID string, a ApplyRecord, observedAt time.Time) otlp.LogEvent {
 	attrs := map[string]string{
-		"entity_type": "apply",
-		"apply_id":    a.ID,
-		"status":      a.Status,
+		telemetry.AttrEntityType: "apply",
+		telemetry.AttrApplyID:    a.ID,
+		telemetry.AttrStatus:     a.Status,
 	}
 	if a.RunID != "" {
-		attrs["run_id"] = a.RunID
+		attrs[telemetry.AttrRunID] = a.RunID
 	}
 	appendCountAttrs(attrs, a.ResourceAdditions, a.ResourceChanges, a.ResourceDestructions, a.ResourceImports)
 
@@ -1832,7 +1795,7 @@ func buildApplyLogEvent(eventID string, a ApplyRecord, observedAt time.Time) otl
 	}
 	return otlp.LogEvent{
 		EventID:        eventID,
-		EventName:      "hcp.terraform.apply.status",
+		EventName:      semconv.TerraformApplyStatusEvent,
 		SourceTime:     bestSourceTimestamp(a.StatusTimestamps, a.RawStatus, observedAt),
 		ObservedTime:   observedAt.UTC(),
 		OrganizationID: a.OrganizationID,
@@ -1848,31 +1811,31 @@ func buildApplyLogEvent(eventID string, a ApplyRecord, observedAt time.Time) otl
 
 func buildConfigVersionLogEvent(eventID string, cv ConfigVersionRecord, observedAt time.Time) otlp.LogEvent {
 	attrs := map[string]string{
-		"entity_type":              "configuration_version",
-		"configuration_version_id": cv.ID,
-		"status":                   cv.Status,
-		"source":                   cv.Source,
+		telemetry.AttrEntityType:             "configuration_version",
+		telemetry.AttrConfigurationVersionID: cv.ID,
+		telemetry.AttrStatus:                 cv.Status,
+		telemetry.AttrSource:                 cv.Source,
 	}
 	if cv.RunID != "" {
-		attrs["run_id"] = cv.RunID
+		attrs[telemetry.AttrRunID] = cv.RunID
 	}
 	if cv.Speculative != nil {
-		attrs["speculative"] = strconv.FormatBool(*cv.Speculative)
+		attrs[telemetry.AttrSpeculative] = strconv.FormatBool(*cv.Speculative)
 	}
 	if cv.AutoQueueRuns != nil {
-		attrs["auto_queue_runs"] = strconv.FormatBool(*cv.AutoQueueRuns)
+		attrs[telemetry.AttrAutoQueueRuns] = strconv.FormatBool(*cv.AutoQueueRuns)
 	}
 	body := "configuration version " + cv.Status
 	sev := otlp.SeverityInfo
 	if cv.IsUploadFailure {
-		attrs["failure_reason"] = cv.FailureReason
+		attrs[AttrFailureReason] = cv.FailureReason
 		body = "configuration version " + cv.Status + " (" + cv.FailureReason + ")"
 		sev = otlp.SeverityError
 	}
 
 	return otlp.LogEvent{
 		EventID:        eventID,
-		EventName:      "hcp.terraform.configuration_version.status",
+		EventName:      semconv.TerraformConfigurationVersionStatusEvent,
 		SourceTime:     bestSourceTimestamp(cv.StatusTimestamps, cv.RawStatus, observedAt),
 		ObservedTime:   observedAt.UTC(),
 		OrganizationID: cv.OrganizationID,
@@ -1888,16 +1851,16 @@ func buildConfigVersionLogEvent(eventID string, cv ConfigVersionRecord, observed
 
 func appendCountAttrs(attrs map[string]string, additions, changes, destructions, imports *int) {
 	if additions != nil {
-		attrs["resource_additions"] = strconv.Itoa(*additions)
+		attrs[telemetry.AttrResourceAdditions] = strconv.Itoa(*additions)
 	}
 	if changes != nil {
-		attrs["resource_changes"] = strconv.Itoa(*changes)
+		attrs[telemetry.AttrResourceChanges] = strconv.Itoa(*changes)
 	}
 	if destructions != nil {
-		attrs["resource_destructions"] = strconv.Itoa(*destructions)
+		attrs[telemetry.AttrResourceDestructions] = strconv.Itoa(*destructions)
 	}
 	if imports != nil {
-		attrs["resource_imports"] = strconv.Itoa(*imports)
+		attrs[telemetry.AttrResourceImports] = strconv.Itoa(*imports)
 	}
 }
 

@@ -470,7 +470,7 @@ func (c *Collector) fetchFeatureSets(
 		}
 	}
 
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 	var current *featureSetAttrs
 	var fallback *featureSetAttrs
 	var totalItems int
@@ -791,13 +791,6 @@ func (c *Collector) buildObservations(
 	}
 
 	return obs, nil
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(

@@ -227,31 +227,31 @@ func NewCollector(cfg Config) (*Collector, error) {
 }
 
 func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, error) {
-	activePhase, err := lookupDimensionSpec(cat, telemetry.MetricRunActive, telemetry.AttrPhase)
+	activePhase, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunActive, telemetry.AttrPhase)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	outcome, err := lookupDimensionSpec(cat, telemetry.MetricRunCompleted, telemetry.AttrOutcome)
+	outcome, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunCompleted, telemetry.AttrOutcome)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	operation, err := lookupDimensionSpec(cat, telemetry.MetricRunCompleted, telemetry.AttrOperation)
+	operation, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunCompleted, telemetry.AttrOperation)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	durationPhase, err := lookupDimensionSpec(cat, telemetry.MetricRunDuration, telemetry.AttrPhase)
+	durationPhase, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunDuration, telemetry.AttrPhase)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	durationOutcome, err := lookupDimensionSpec(cat, telemetry.MetricRunDuration, telemetry.AttrOutcome)
+	durationOutcome, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunDuration, telemetry.AttrOutcome)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	createdSource, err := lookupDimensionSpec(cat, telemetry.MetricRunCreated, telemetry.AttrSource)
+	createdSource, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunCreated, telemetry.AttrSource)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
-	createdOperation, err := lookupDimensionSpec(cat, telemetry.MetricRunCreated, telemetry.AttrOperation)
+	createdOperation, err := cat.LookupDimensionSpec("runs", telemetry.MetricRunCreated, telemetry.AttrOperation)
 	if err != nil {
 		return enumNormalizers{}, nil, err
 	}
@@ -268,19 +268,6 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (enumNormalizers, []float64, e
 		createdSource:    createdSource,
 		createdOperation: createdOperation,
 	}, slices.Clone(durInst.Buckets), nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("runs: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("runs: dimension %q missing from instrument %q", key, instrument)
 }
 
 // RegisterObserver registers a Wave 6 ChangeObserver to receive batches of
@@ -657,7 +644,7 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 
 	orgID := org.ID
 	if orgID == "" {
-		if inv, ok := c.lookupInventory(org); ok && inv.OrganizationID != "" {
+		if inv, ok := inventory.LookupSnapshot(c.inventory, org); ok && inv.OrganizationID != "" {
 			orgID = inv.OrganizationID
 		}
 	}
@@ -688,7 +675,7 @@ func (c *Collector) resolveOrgContext(
 	st *orgRuntimeState,
 ) (resolvedOrgContext, error) {
 	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
-	inv, hasInv := c.lookupInventory(org)
+	inv, hasInv := inventory.LookupSnapshot(c.inventory, org)
 
 	orgID := org.ID
 	if orgID != "" && hasInv && inv.OrganizationID != "" && orgID != inv.OrganizationID {
@@ -773,21 +760,6 @@ func (c *Collector) fetchOrganizationID(
 	return orgID, nil
 }
 
-func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.OrgInventory, bool) {
-	if c.inventory == nil {
-		return inventory.OrgInventory{}, false
-	}
-	if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok {
-		return snap, true
-	}
-	if org.Name != "" && org.Name != org.EffectiveName() {
-		if snap, ok := c.inventory.Snapshot(org.Name); ok {
-			return snap, true
-		}
-	}
-	return inventory.OrgInventory{}, false
-}
-
 func (c *Collector) scanCutoff(cursor checkpoint.Cursor, hasCursor bool, collectedAt time.Time) time.Time {
 	if hasCursor && !cursor.HighWaterMark.IsZero() {
 		return cursor.HighWaterMark.UTC().Add(-c.overlap)
@@ -831,7 +803,7 @@ func (c *Collector) scanOrganizationRuns(
 	}
 
 	path := "/api/v2/organizations/" + escapedOrg + "/runs"
-	page1Opts := c.listOptions(transport.WithNotFoundAsHidden())
+	page1Opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 
 	runs := make(map[string]RunRecord)
 	seenPrior := make(map[string]struct{})
@@ -1191,7 +1163,7 @@ func (c *Collector) scanWorkspaceRuns(
 	}
 
 	path := "/api/v2/workspaces/" + escapedWS + "/runs"
-	opts := c.listOptions()
+	opts := transport.FirstPageOptions(c.pageSize)
 
 	runs := make(map[string]RunRecord)
 	seenPrior := make(map[string]struct{})
@@ -1773,7 +1745,7 @@ func (c *Collector) commitAndPublish(ctx context.Context, in commitInput) (Colle
 		return CollectResult{}, err
 	}
 
-	if hasPageCommitWork(pageCommit) {
+	if pageCommit.HasWork() {
 		if _, err := c.checkpoints.CommitPage(in.streamKey, pageCommit); err != nil {
 			c.recordFailure(ctx, in.partKey, in.interval, in.collectedAt, err)
 			return CollectResult{}, fmt.Errorf("runs: commit checkpoint for %q: %w", in.org.EffectiveName(), err)
@@ -2196,16 +2168,6 @@ func computeNextHighWaterMark(
 	return next
 }
 
-func hasPageCommitWork(pc checkpoint.PageCommit) bool {
-	return pc.Cursor != nil ||
-		len(pc.Events) > 0 ||
-		len(pc.DedupEntries) > 0 ||
-		len(pc.CounterDeltas) > 0 ||
-		len(pc.Outbox) > 0 ||
-		len(pc.ActiveUpserts) > 0 ||
-		len(pc.ActiveDeletes) > 0
-}
-
 func createdEventID(runID string) string {
 	return "run:" + runID + ":created"
 }
@@ -2252,11 +2214,11 @@ func completedCounterKey(outcome, operation string) string {
 func buildTransitionOutboxPayload(eventID string, rec RunRecord, observedAt time.Time) checkpoint.OutboxPayload {
 	attrs := map[string]string{
 		telemetry.AttrOrganizationID: rec.OrganizationID,
-		"run_id":                     rec.ID,
-		"status":                     rec.Status,
+		telemetry.AttrRunID:          rec.ID,
+		telemetry.AttrStatus:         rec.Status,
 		telemetry.AttrOperation:      rec.Operation,
-		"speculative":                strconv.FormatBool(rec.PlanOnly),
-		"is_destroy":                 strconv.FormatBool(rec.IsDestroy),
+		telemetry.AttrSpeculative:    strconv.FormatBool(rec.PlanOnly),
+		telemetry.AttrIsDestroy:      strconv.FormatBool(rec.IsDestroy),
 	}
 	if rec.ProjectID != "" {
 		attrs[telemetry.AttrProjectID] = rec.ProjectID
@@ -2271,10 +2233,10 @@ func buildTransitionOutboxPayload(eventID string, rec RunRecord, observedAt time
 		attrs[telemetry.AttrPhase] = rec.ActivePhase
 	}
 	if rec.Source != "" {
-		attrs["source"] = rec.Source
+		attrs[telemetry.AttrSource] = rec.Source
 	}
 	if rec.TriggerReason != "" {
-		attrs["trigger_reason"] = rec.TriggerReason
+		attrs[telemetry.AttrTriggerReason] = rec.TriggerReason
 	}
 	return checkpoint.OutboxPayload{
 		EventID:      eventID,
@@ -2340,13 +2302,6 @@ func (c *Collector) getOrgState(effectiveName string) *orgRuntimeState {
 	return st
 }
 
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
-}
-
 func (c *Collector) streamKey(host, orgID string) checkpoint.StreamKey {
 	return StreamKey(host, orgID)
 }
@@ -2396,29 +2351,35 @@ func validateCollectInputs(org config.OrganizationConfig, client *transport.Clie
 }
 
 func (c *Collector) drainPendingMetricDeltas(streamKey checkpoint.StreamKey, st *orgRuntimeState) error {
-	records, err := c.checkpoints.PeekOutbox(streamKey, 0)
-	if err != nil {
-		return fmt.Errorf("peek outbox: %w", err)
-	}
+	const pageSize = 128
+	var after uint64
 	var ackSeqs []uint64
 	var newlyAppliedSeqs []uint64
 	var toApplyObs []telemetry.Observation
-	for _, rec := range records {
-		if rec.Payload.Kind != OutboxKindRunMetricDelta {
-			continue
+	// Page reads, not commits: replay and retire all deltas atomically.
+	for {
+		records, next, err := c.checkpoints.PeekOutboxAfter(streamKey, after, pageSize, OutboxKindRunMetricDelta)
+		if err != nil {
+			return fmt.Errorf("peek outbox: %w", err)
 		}
-		ackSeqs = append(ackSeqs, rec.Seq)
-		if st != nil && st.appliedMetricSeqs != nil {
-			if _, alreadyApplied := st.appliedMetricSeqs[rec.Seq]; alreadyApplied {
-				continue
+		for _, rec := range records {
+			ackSeqs = append(ackSeqs, rec.Seq)
+			if st != nil && st.appliedMetricSeqs != nil {
+				if _, alreadyApplied := st.appliedMetricSeqs[rec.Seq]; alreadyApplied {
+					continue
+				}
 			}
+			obs, decErr := decodePendingMetricDeltas(rec.Payload.Body)
+			if decErr != nil {
+				return fmt.Errorf("decode metric delta seq %d: %w", rec.Seq, decErr)
+			}
+			newlyAppliedSeqs = append(newlyAppliedSeqs, rec.Seq)
+			toApplyObs = append(toApplyObs, obs...)
 		}
-		obs, decErr := decodePendingMetricDeltas(rec.Payload.Body)
-		if decErr != nil {
-			return fmt.Errorf("decode metric delta seq %d: %w", rec.Seq, decErr)
+		if len(records) < pageSize {
+			break
 		}
-		newlyAppliedSeqs = append(newlyAppliedSeqs, rec.Seq)
-		toApplyObs = append(toApplyObs, obs...)
+		after = next
 	}
 	if len(ackSeqs) == 0 {
 		return nil

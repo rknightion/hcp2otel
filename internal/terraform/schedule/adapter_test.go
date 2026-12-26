@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -57,7 +58,7 @@ func TestTransportAdapterBudgetAndMetrics(t *testing.T) {
 			OrganizationRunsPerMinute: 2,
 		},
 		WithBudgetClock(clk),
-		WithCounterWriter(store),
+		WithRequestRecorder(store),
 		WithExtraOverrides(scheduler.BudgetOverride{
 			Name:     "audit",
 			Source:   SourceAudit,
@@ -118,6 +119,10 @@ func TestTransportAdapterBudgetAndMetrics(t *testing.T) {
 		StatusCode:    http.StatusTooManyRequests,
 		ErrorClass:    transport.ClassRateLimited,
 		RetryAfter:    4 * time.Second,
+		Method:        http.MethodGet,
+		ServerAddress: "api.example",
+		ServerPort:    "443",
+		Duration:      2 * time.Second,
 	})
 
 	// sandbox-org sharing shared-reader must pause for 4s.
@@ -157,13 +162,46 @@ func TestTransportAdapterBudgetAndMetrics(t *testing.T) {
 		t.Fatal("timed out waiting for run3 after 1m")
 	}
 
-	// Verify hcp2otel.request.count recorded with mapped org ID "org-example-01".
+	// The attempt is recorded once, under the mapped organisation ID.
 	rv := store.Read()
-	if len(rv.Counters) != 1 {
-		t.Fatalf("got %d counters, want 1", len(rv.Counters))
+	if len(rv.Histograms) != 1 {
+		t.Fatalf("got %d request series, want 1", len(rv.Histograms))
 	}
-	obs := rv.Counters[0].Observation
-	if obs.Instrument != telemetry.MetricRequestCount || obs.OrganizationID != "org-example-01" || obs.Value != 1 {
-		t.Fatalf("unexpected request counter: %+v", obs)
+	obs := rv.Histograms[0].Observation
+	if obs.Instrument != telemetry.MetricRequestDuration || obs.OrganizationID != "org-example-01" ||
+		obs.Histogram.Count != 1 || obs.Histogram.Sum != 2 {
+		t.Fatalf("unexpected request series: %+v", obs)
+	}
+	want := []telemetry.Attribute{
+		{Key: "error.type", Value: "429"},
+		{Key: "http.request.method", Value: "GET"},
+		{Key: "http.response.status_code", Value: "429"},
+		{Key: "route_template", Value: "organizations_workspaces"},
+		{Key: "server.address", Value: "api.example"},
+		{Key: "server.port", Value: "443"},
+	}
+	if !slices.Equal(obs.Attributes, want) {
+		t.Fatalf("request attributes = %+v, want %+v", obs.Attributes, want)
+	}
+}
+
+// The HTTP metric conventions want the status code as error.type for an error
+// response, a failure class when a request failed without one, and no error.type
+// on success.
+func TestRequestErrorType(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event transport.RequestEvent
+		want  string
+	}{
+		{"success", transport.RequestEvent{StatusCode: 200}, ""},
+		{"not found", transport.RequestEvent{StatusCode: 404, ErrorClass: transport.ClassAbsent}, "404"},
+		{"unregistered code", transport.RequestEvent{StatusCode: 599, ErrorClass: transport.ClassTransient}, "500"},
+		{"no response", transport.RequestEvent{ErrorClass: transport.ClassTransient}, "transient"},
+		{"unreadable body", transport.RequestEvent{StatusCode: 200, ErrorClass: transport.ClassMalformed}, "malformed"},
+	} {
+		if got := requestErrorType(tc.event); got != tc.want {
+			t.Errorf("%s: error type = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

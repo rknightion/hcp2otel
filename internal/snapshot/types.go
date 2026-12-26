@@ -217,7 +217,7 @@ type CumulativeState struct {
 //
 // Gauges contains all active (non-expired) partition gauges merged with
 // synthesized collector freshness and coverage gauges
-// (hcp2otel.collection.age, io.m7kni.exporter.collector.last_success.timestamp and
+// (io.m7kni.exporter.collector.last_success.timestamp and
 // hcp2otel.collection.status), deterministically sorted and deduplicated.
 type ReadView struct {
 	GeneratedAt time.Time
@@ -287,37 +287,9 @@ func sortedAttributes(attrs []telemetry.Attribute) []telemetry.Attribute {
 	return out
 }
 
-func compareObservation(a, b telemetry.Observation) int {
-	if c := cmp.Compare(a.Instrument, b.Instrument); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.Scope, b.Scope); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.OrganizationID, b.OrganizationID); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.ProjectID, b.ProjectID); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.WorkspaceID, b.WorkspaceID); c != 0 {
-		return c
-	}
-	n := min(len(a.Attributes), len(b.Attributes))
-	for i := 0; i < n; i++ {
-		if c := cmp.Compare(a.Attributes[i].Key, b.Attributes[i].Key); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.Attributes[i].Value, b.Attributes[i].Value); c != 0 {
-			return c
-		}
-	}
-	return cmp.Compare(len(a.Attributes), len(b.Attributes))
-}
-
 func isReservedFreshnessInstrument(name string) bool {
 	switch name {
-	case telemetry.MetricCollectionAge, telemetry.MetricCollectionLastSuccess, telemetry.MetricCollectionStatus, telemetry.MetricCollectionFailure:
+	case telemetry.MetricCollectionLastSuccess, telemetry.MetricCollectionStatus, telemetry.MetricCollectionFailure:
 		return true
 	default:
 		return false

@@ -318,7 +318,6 @@ func TestBudgetPerSourceOverridesAndRetryAfterGlobalPause(t *testing.T) {
 		Source:         "api",
 		RouteTemplate:  "organizations_workspaces",
 		StatusCode:     200,
-		StatusClass:    "2xx",
 		RateLimited:    false,
 		RateLimitReset: start.Add(30 * time.Second),
 	})
@@ -373,7 +372,6 @@ func TestBudgetPerSourceOverridesAndRetryAfterGlobalPause(t *testing.T) {
 		Source:        "api",
 		RouteTemplate: "organizations_workspaces",
 		StatusCode:    429,
-		StatusClass:   "429",
 		RateLimited:   true,
 		RetryAfter:    5 * time.Second,
 	})
@@ -512,32 +510,35 @@ func TestBudgetFairRoundRobinAcrossContendingOrgs(t *testing.T) {
 	}
 }
 
-func TestBudgetRequestCountNeverUsesOrganizationNameAsID(t *testing.T) {
+func TestBudgetRequestMetricNeverUsesOrganizationNameAsID(t *testing.T) {
 	clk := NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
 	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	b, err := NewBudget(BudgetConfig{RequestsPerSecond: 1, Clock: clk, CounterWriter: store})
+	b, err := NewBudget(BudgetConfig{RequestsPerSecond: 1, Clock: clk, RequestRecorder: store})
 	if err != nil {
 		t.Fatalf("NewBudget: %v", err)
 	}
 	b.Observe(context.Background(), RequestOutcome{
 		Organization:  "alpha",
 		RouteTemplate: "organizations_workspaces",
-		StatusClass:   "2xx",
+		Method:        "GET",
+		ServerAddress: "api.example",
+		ServerPort:    "443",
+		StatusCode:    200,
 	})
 	rv := store.Read()
-	if len(rv.Counters) != 1 {
-		t.Fatalf("got %d counters, want 1", len(rv.Counters))
+	if len(rv.Histograms) != 1 {
+		t.Fatalf("got %d request series, want 1", len(rv.Histograms))
 	}
-	obs := rv.Counters[0].Observation
+	obs := rv.Histograms[0].Observation
 	if obs.Scope != telemetry.ScopeGlobal || obs.OrganizationID != "" {
-		t.Fatalf("unresolved organisation must count at global scope without an ID, got %+v", obs)
+		t.Fatalf("unresolved organisation must record at global scope without an ID, got %+v", obs)
 	}
 }
 
-func TestBudgetRecordsRequestCountMetricAndHandlesCancel(t *testing.T) {
+func TestBudgetRecordsRequestMetricAndHandlesCancel(t *testing.T) {
 	clk := NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
 	store, err := snapshot.NewStore(snapshot.WithClock(clk.Now))
 	if err != nil {
@@ -546,7 +547,7 @@ func TestBudgetRecordsRequestCountMetricAndHandlesCancel(t *testing.T) {
 	b, err := NewBudget(BudgetConfig{
 		RequestsPerSecond: 1,
 		Clock:             clk,
-		CounterWriter:     store,
+		RequestRecorder:   store,
 	})
 	if err != nil {
 		t.Fatalf("NewBudget: %v", err)
@@ -558,37 +559,46 @@ func TestBudgetRecordsRequestCountMetricAndHandlesCancel(t *testing.T) {
 		Organization:   "alpha",
 		OrganizationID: "org-alpha-id",
 		RouteTemplate:  "organizations_workspaces",
-		StatusClass:    "2xx",
 		StatusCode:     200,
+		Method:         "GET",
+		ServerAddress:  "api.example",
+		ServerPort:     "443",
+		Duration:       300 * time.Millisecond,
 	})
-	// Unrecognized route/status must normalize safely to "unknown".
+	// An unrecognised route or error must become "unknown", never a new label value.
 	b.Observe(ctx, RequestOutcome{
 		Principal:     "shared-reader",
 		RouteTemplate: "unrecognized_route",
-		StatusClass:   "weird_status",
+		ErrorType:     "weird_error",
+		Method:        "GET",
+		ServerAddress: "api.example",
+		ServerPort:    "443",
 	})
 
 	rv := store.Read()
-	if len(rv.Counters) != 2 {
-		t.Fatalf("got %d counter series, want 2: %+v", len(rv.Counters), rv.Counters)
+	if len(rv.Histograms) != 2 {
+		t.Fatalf("got %d request series, want 2: %+v", len(rv.Histograms), rv.Histograms)
 	}
 	foundOrg := false
 	foundGlobal := false
-	for _, cp := range rv.Counters {
-		if cp.Observation.Instrument != telemetry.MetricRequestCount {
+	for _, cp := range rv.Histograms {
+		if cp.Observation.Instrument != telemetry.MetricRequestDuration {
 			t.Fatalf("unexpected instrument %q", cp.Observation.Instrument)
 		}
 		switch cp.Observation.Scope {
 		case telemetry.ScopeOrganization:
 			foundOrg = true
-			if cp.Observation.OrganizationID != "org-alpha-id" || cp.Observation.Value != 1 {
-				t.Fatalf("unexpected org counter: %+v", cp.Observation)
+			if cp.Observation.OrganizationID != "org-alpha-id" || cp.Observation.Histogram.Count != 1 || cp.Observation.Histogram.Sum != 0.3 {
+				t.Fatalf("unexpected org series: %+v", cp.Observation)
 			}
 		case telemetry.ScopeGlobal:
 			foundGlobal = true
 			for _, a := range cp.Observation.Attributes {
-				if a.Value != telemetry.ValueUnknown {
+				if (a.Key == telemetry.AttrRouteTemplate || a.Key == telemetry.AttrErrorType) && a.Value != telemetry.ValueUnknown {
 					t.Fatalf("expected normalized unknown attribute for %s, got %q", a.Key, a.Value)
+				}
+				if a.Key == telemetry.AttrResponseStatus {
+					t.Fatalf("a request without a response must have no status code, got %q", a.Value)
 				}
 			}
 		default:
@@ -596,7 +606,7 @@ func TestBudgetRecordsRequestCountMetricAndHandlesCancel(t *testing.T) {
 		}
 	}
 	if !foundOrg || !foundGlobal {
-		t.Fatalf("missing expected counters: foundOrg=%v foundGlobal=%v", foundOrg, foundGlobal)
+		t.Fatalf("missing expected series: foundOrg=%v foundGlobal=%v", foundOrg, foundGlobal)
 	}
 
 	// Verify canceled Acquire leaves zero waiters.

@@ -239,20 +239,20 @@ func (e DriftEvent) LogEvent() otlp.LogEvent {
 		prev = string(ResultUnknown)
 	}
 	attrs := map[string]string{
-		"previous_state": prev,
-		"current_state":  string(e.CurrentState),
+		telemetry.AttrPreviousResult: prev,
+		telemetry.AttrCurrentResult:  string(e.CurrentState),
 	}
 	if telemetry.ValidateSafeValue(e.AssessmentID) == nil {
-		attrs["assessment_id"] = e.AssessmentID
+		attrs[telemetry.AttrAssessmentID] = e.AssessmentID
 	}
-	putCount(attrs, "resources_drifted", e.ResourcesDrifted)
+	putCount(attrs, telemetry.AttrResourcesDrifted, e.ResourcesDrifted)
 	eventID := e.EventID
 	if eventID == "" {
 		eventID = transitionID("drift", e.OrganizationID, e.WorkspaceID, e.AssessmentID, prev, string(e.CurrentState), e.SourceTime, e.ObservedTime)
 	}
 	return otlp.LogEvent{
 		EventID:        eventID,
-		EventName:      "hcp.terraform.assessment.drift_transition",
+		EventName:      semconv.TerraformAssessmentDriftTransitionEvent,
 		SourceTime:     e.SourceTime,
 		ObservedTime:   e.ObservedTime,
 		OrganizationID: e.OrganizationID,
@@ -280,14 +280,14 @@ func (w WorkspaceAssessment) healthResult() Result {
 
 func (w WorkspaceAssessment) healthEvent(orgID string, previous Result, observedAt time.Time) otlp.LogEvent {
 	attrs := map[string]string{
-		"previous_result": string(previous),
-		"current_result":  string(w.Result),
+		telemetry.AttrPreviousResult: string(previous),
+		telemetry.AttrCurrentResult:  string(w.Result),
 	}
 	if telemetry.ValidateSafeValue(w.AssessmentID) == nil {
-		attrs["assessment_id"] = w.AssessmentID
+		attrs[telemetry.AttrAssessmentID] = w.AssessmentID
 	}
-	putCount(attrs, "resources_drifted", w.ResourcesDrifted)
-	putCount(attrs, "resources_undrifted", w.ResourcesUndrifted)
+	putCount(attrs, telemetry.AttrResourcesDrifted, w.ResourcesDrifted)
+	putCount(attrs, telemetry.AttrResourcesUndrifted, w.ResourcesUndrifted)
 	severity := otlp.SeverityWarn
 	if w.Result == ResultClean {
 		severity = otlp.SeverityInfo
@@ -299,7 +299,7 @@ func (w WorkspaceAssessment) healthEvent(orgID string, previous Result, observed
 	}
 	return otlp.LogEvent{
 		EventID:        transitionID("health", orgID, w.WorkspaceID, w.AssessmentID, string(previous), string(w.Result), sourceTime, observedAt),
-		EventName:      "hcp.terraform.assessment.health_transition",
+		EventName:      semconv.TerraformAssessmentHealthTransitionEvent,
 		SourceTime:     sourceTime,
 		ObservedTime:   observedAt,
 		OrganizationID: orgID,

@@ -1,8 +1,13 @@
+---
+kind: guide
+reader: operator
+---
+
 # Operator Guide
 
 `hcp2otel` is a single-writer, strictly read-only (`GET` metadata only) exporter for HCP Terraform and Terraform Enterprise. It pushes OpenTelemetry metrics, structured log events, and optional HTTP self-traces over OTLP by default, and optionally serves Prometheus `/metrics` from the same immutable snapshot store.
 
-Start with [the offline quick start](quickstart.md) to build and run `--demo` without credentials. Deep-dive contracts live in [the read inventory](reads.md), [the API surface classification](api-surface.md), [the metric reference](metrics.md), [the event and capacity notes](events.md), and [the scale and privacy proof](proof.md).
+Start with [the offline quick start](quickstart.md) to build and run `--demo` without credentials. Deep-dive contracts live in [the read inventory](https://github.com/rknightion/hcp2otel/blob/main/reference/reads.md), [the API surface classification](https://github.com/rknightion/hcp2otel/blob/main/reference/api-surface.md), [the metric reference](metrics.md), [the event and capacity notes](https://github.com/rknightion/hcp2otel/blob/main/reference/events.md), and [the scale and privacy proof](proof.md).
 
 Review who can read your metrics and logs before starting the exporter. The defaults expose workspace and project names, registry coordinates and module versions. Snapshot logs cover workspaces beyond the metric limit. If names reveal customer or system details, disable both outputs under `signals.names`. Review module coordinates separately under `signals.module_usage`.
 
@@ -68,7 +73,7 @@ Use `resource_count` and `current_rum_count` on the workspace record to compare 
 
 A health transition gives `previous_result` and `current_result`, plus `assessment_id` and resource counts when available. The first known result after startup or a gap in access establishes a baseline. Pending and denied reads do not create health changes. If delivery fails, the collector keeps one scan of health transitions in memory for retry. You can miss intermediate changes during a prolonged outage or restart.
 
-Drift events describe changes to the drift flag. A single assessment can trigger both event types, so count only one type when measuring changes.
+Drift events describe changes to the drift flag, with the same `previous_result` and `current_result`. A single assessment can trigger both event types, so count only one type when measuring changes.
 
 The `Hcp2OtelAssessmentFailuresRising` alert fires if the number of failed assessments stays above its value 30 minutes earlier for 15 minutes. Both readings must have fresh, healthy collector coverage.
 
@@ -122,7 +127,7 @@ Every collector uses read-only credentials (`GET` only; `webhooks` adds an isola
 
 The [offline checks](proof.md) use synthetic data. The live status in the table describes only the [initial live run](https://github.com/rknightion/hcp2otel/issues/35). A healthy collector confirms a successful scan for that token and edition. See [live verification limits](#live-verification-limits) for the remaining gaps.
 
-| Collector | Activation & default interval | Supported read endpoints ([inventory](reads.md), [classification](api-surface.md)) | Emitted signals ([metrics](metrics.md), [events](events.md)) | Required edition / tier | Least-privilege token scope (read-only) | Proof status |
+| Collector | Activation & default interval | Supported read endpoints ([inventory](https://github.com/rknightion/hcp2otel/blob/main/reference/reads.md), [classification](https://github.com/rknightion/hcp2otel/blob/main/reference/api-surface.md)) | Emitted signals ([metrics](metrics.md), [events](https://github.com/rknightion/hcp2otel/blob/main/reference/events.md)) | Required edition / tier | Least-privilege token scope (read-only) | Proof status |
 | --- | --- | --- | --- | --- | --- | --- |
 | `inventory` | Shipped YAML default on (`5m`, `ClassInventory`) | `GET /api/v2/organizations/{organization_name}`, `/projects`, `/workspaces`, `/explorer?type=workspaces` (preferred when permitted) | Metrics: `hcp.terraform.workspace.count`, `hcp.terraform.workspace.info`, `hcp.terraform.project.info`, `hcp.terraform.resource.count`, `hcp.terraform.resource.all.count`, `hcp.terraform.workspace.idle.count`, `hcp.terraform.workspace.setting.count`, `hcp.terraform.workspace.terraform_version.count`, `hcp.terraform.workspace.workflow.count` and the admitted-workspace KPI gauges `hcp.terraform.workspace.{run_failures,policy_check_failures,plan.duration.average,apply.duration.average,kpi.runs}` (no extra requests; null KPIs are omitted). OTLP logs include `hcp.terraform.workspace.snapshot` | `Free`, `Standard`, `Plus`, `Enterprise`, `TFE` (Explorer is HCP Terraform; falls back to `/workspaces`) | `organization_read`, `project_read`, `workspace_read`; Explorer needs owner, org token, or team read-all workspaces/projects | Offline synthetic verified. Core inventory read in [#35 (live run)](#live-verification-limits). |
 | `runs` | Shipped YAML default on (`1m`, `ClassEvent`) | `GET /api/v2/organizations/{organization_name}`, `/runs` (falls back to `/workspaces/{id}/runs`), `GET /api/v2/runs/{run_id}` | Metrics: `hcp.terraform.run.active`, `hcp.terraform.run.completed`, `hcp.terraform.run.duration`; OTLP Logs: `hcp.terraform.run.transition` | `Free`, `Standard`, `Plus`, `Enterprise`, `TFE` | `workspace_read` / run read across target estate (`organization_read` for org-wide list) | Offline synthetic verified. Run results compared in [#35 (live run)](#live-verification-limits). |
@@ -258,7 +263,7 @@ Do not ingest both OTLP metrics and Prometheus scrapes into the same metrics bac
 
 ### Crash recovery, backup, and restore
 
-- **Crash safety and outbox durability**: Terminal run counters and audit high-water marks commit atomically with deduplication IDs in `bbolt`. If the OTLP log sink returns `503`, `checkpoint.db` buffers allowlisted log records up to `checkpoint.max_outbox_bytes` (default `64 MiB`), pauses the affected polling stream if full without losing cursors, and drains in order once healthy as shown in [the offline proof](proof.md). A permanent refusal of a whole batch, such as `400`, keeps the records too and is counted in `hcp2otel.export.failed`. Partial OTLP rejections park only the rejected batch for operator inspection on `/status`.
+- **Crash safety and outbox durability**: Terminal run counters and audit high-water marks commit atomically with deduplication IDs in `bbolt`. If the OTLP log sink returns `503`, `checkpoint.db` buffers allowlisted log records up to `checkpoint.max_outbox_bytes` (default `64 MiB`), pauses the affected polling stream if full without losing cursors, and drains in order once healthy as shown in [the offline proof](proof.md). A permanent refusal of a whole batch, such as `400`, keeps the records too and counts in `otel.sdk.exporter.log.exported` with `error.type` `rejected`. Partial OTLP rejections park only the rejected batch for operator inspection on `/status`.
 - **Abrupt crash / backup restore**: Restoring a `checkpoint.db` backup taken mid-run resumes active run reconciliation and preserves cumulative completed-run counters without double-counting already-checkpointed runs. Before restoring a backup, stop `hcp2otel`, replace `checkpoint.db` atomically (removing stale `checkpoint.lock` only after confirming no `hcp2otel` process is running), and run `--check-config` before restarting. If `checkpoint.db` is unrecoverably corrupt, restore from backup or move the corrupt file aside and restart with a clean directory (initial lookback starts `1h` back by default).
 
 ### Operations, dashboard and ingress
@@ -270,7 +275,8 @@ Do not ingest both OTLP metrics and Prometheus scrapes into the same metrics bac
 ## Known limitations and excluded surfaces
 
 - **Single-writer architecture**: Horizontal sharding across multiple instances requires partitioning organisations across separate `hcp2otel` deployments and state directories.
-- **Strict read-only and metadata-only boundary**: `hcp2otel` never performs writes (`POST`/`PATCH`/`DELETE`) to HCP Terraform and never creates notification configurations or tokens automatically. Endpoints exposing state contents/downloads/outputs, variable values, plan JSON, task/policy console logs, credentials, or beta developer-portal/provider-set payloads are permanently barred in [the API surface classification](api-surface.md).
+- **Strict read-only and metadata-only boundary**: `hcp2otel` never performs writes (`POST`/`PATCH`/`DELETE`) to HCP Terraform and never creates notification configurations or tokens automatically. Endpoints exposing state contents/downloads/outputs, variable values, plan JSON, task/policy console logs, credentials, or beta developer-portal/provider-set payloads are permanently barred in [the API surface classification](https://github.com/rknightion/hcp2otel/blob/main/reference/api-surface.md).
+- **Audit token type**: the audit trail needs an audit trail token or an organisation token. With a user token the API answers `200` with an empty list, so the `audit` collector looks healthy and exports no events.
 - **Secret rotation requires restart**: Token and webhook secret files/env vars are resolved once at startup; rotate by updating the mounted secret and restarting `hcp2otel`.
 
 ### Live verification limits

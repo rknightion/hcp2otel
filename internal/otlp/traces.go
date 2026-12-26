@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	otelsemconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc/credentials"
@@ -62,8 +63,9 @@ func NewTraceProvider(
 	}
 
 	wrapped := &sanitizingSpanExporter{
-		inner:         exp,
-		counterWriter: cfg.counterWriter,
+		inner: exp,
+		exported: newExportCounter(cfg.counterWriter, telemetry.MetricSpansExported, sig,
+			otelsemconv.OTelComponentTypeOtlpHTTPSpanExporter, otelsemconv.OTelComponentTypeOtlpGRPCSpanExporter),
 	}
 
 	timeout := effectiveTimeout(sig.Timeout)
@@ -214,8 +216,8 @@ func (t *TraceProvider) Shutdown(ctx context.Context) error {
 }
 
 type sanitizingSpanExporter struct {
-	inner         sdktrace.SpanExporter
-	counterWriter CounterWriter
+	inner    sdktrace.SpanExporter
+	exported exportCounter
 }
 
 func (e *sanitizingSpanExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
@@ -226,8 +228,9 @@ func (e *sanitizingSpanExporter) ExportSpans(ctx context.Context, spans []sdktra
 	for i, s := range spans {
 		sanitized[i] = sanitizeSpan(s)
 	}
-	if err := e.inner.ExportSpans(ctx, sanitized); err != nil {
-		recordDrop(e.counterWriter, "traces", dropReasonFromError(err), int64(len(spans)))
+	err := e.inner.ExportSpans(ctx, sanitized)
+	e.exported.finished(len(spans), err, false)
+	if err != nil {
 		return fmt.Errorf("otlp traces export failed: %s", SanitizeErrorMessage(err.Error()))
 	}
 	return nil

@@ -173,18 +173,30 @@ func TestReleaseVersionConsistency(t *testing.T) {
 		t.Fatalf("read docs/release.md: %v", err)
 	}
 	docText := string(docRaw)
+	processRaw, err := os.ReadFile(filepath.Join(root, "RELEASING.md"))
+	if err != nil {
+		t.Fatalf("read RELEASING.md: %v", err)
+	}
+	processText := string(processRaw)
+	for _, needle := range []string{
+		"gh workflow run release.yml",
+		"GITHUB_TOKEN",
+		"goreleaser check",
+	} {
+		if !strings.Contains(processText, needle) {
+			t.Errorf("RELEASING.md missing release process reference %q", needle)
+		}
+	}
 	for _, needle := range []string{
 		"cosign",
 		"gh attestation verify",
 		"sha256sum -c",
-		"goreleaser",
+		"GoReleaser",
 		"helm package",
 		`^https://github\.com/rknightion/\.github/\.github/workflows/binaries\.yml@[0-9a-f]{40}$`,
 		`^https://github\.com/rknightion/\.github/\.github/workflows/container-publish\.yml@[0-9a-f]{40}$`,
 		"--certificate-github-workflow-repository",
 		"rknightion/hcp2otel",
-		"gh workflow run release.yml",
-		"GITHUB_TOKEN",
 	} {
 		if !strings.Contains(docText, needle) {
 			t.Errorf("docs/release.md missing verification/tooling reference %q", needle)

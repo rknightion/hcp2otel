@@ -18,12 +18,12 @@ jobs:
   # Classifies the pull request (rknightion/.github docs/changes/README.md). The application suite
   # (build-test) skips on a Renovate pull request that only moves hub reusable workflow pins, a
   # release-please pull request, a vend-sync pull request, or a docs-only Markdown pull request;
-  # lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor and ci-success always
-  # run. On a push it answers app: 'true', so main runs all checks.
+  # docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor and
+  # ci-success always run. On a push it answers app: 'true', so main runs all checks.
   changes:
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/changes.yml@81621dda098024bcc3b8ef6045fe8117327520ba # v1.58.0
+    uses: rknightion/.github/.github/workflows/changes.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
     with:
       vended-paths: |
         .agents/skills/**
@@ -49,11 +49,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # This job owns the Go build cache and is the only one that saves it, at
+      # most once a day on main. Every other run restores. The action adds
+      # -count=1 (so no test result is reused) and -mod=readonly to GOFLAGS.
+      - uses: rknightion/.github/.github/actions/setup-go@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
         with:
-          go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.mod
+          scope: test
+          save: 'true'
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.60.0"
@@ -82,9 +84,24 @@ jobs:
         run: just check </dev/null
       - name: Slowest tests
         if: ${{ !cancelled() }}
-        uses: rknightion/.github/.github/actions/test-timings@81621dda098024bcc3b8ef6045fe8117327520ba # v1.58.0
+        uses: rknightion/.github/.github/actions/test-timings@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
         with:
           paths: ${{ runner.temp }}/go-test.json
+
+  # Page kinds, links and headings in docs/. A separate job because build-test skips on a
+  # docs-only pull request, which is when this check matters most.
+  docs-check:
+    name: docs check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the docs
+        uses: rknightion/.github/.github/actions/docs-check@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
 
   lint:
     name: golangci-lint
@@ -96,14 +113,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # Restores the build cache that build-test saves; saves nothing.
+      - uses: rknightion/.github/.github/actions/setup-go@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
         with:
-          go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.mod
+          scope: test
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.16.0
+          skip-save-cache: true
 
   govulncheck:
     name: govulncheck
@@ -115,11 +132,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # Restores the build cache that build-test saves; saves nothing.
+      - uses: rknightion/.github/.github/actions/setup-go@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
         with:
-          go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.mod
+          scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.60.0"
@@ -131,20 +147,20 @@ jobs:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@81621dda098024bcc3b8ef6045fe8117327520ba # v1.58.0
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
 
   actionlint:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@81621dda098024bcc3b8ef6045fe8117327520ba # v1.58.0
+    uses: rknightion/.github/.github/workflows/actionlint.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
 
   dependency-review:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
       pull-requests: write
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@81621dda098024bcc3b8ef6045fe8117327520ba # v1.58.0
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
 
   # zizmor fails a pull request on any finding (enforce); push runs upload SARIF instead.
   zizmor:
@@ -152,7 +168,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@81621dda098024bcc3b8ef6045fe8117327520ba # v1.58.0
+    uses: rknightion/.github/.github/workflows/zizmor.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
     with:
       enforce: true
 
@@ -165,13 +181,14 @@ jobs:
     timeout-minutes: 5
     if: always()
     permissions: {}
-    needs: [changes, build-test, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
+    needs: [changes, build-test, docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
     steps:
       - name: Require each gate or its explicit skip
         env:
           CHANGES: ${{ needs.changes.result }}
           APP: ${{ needs.changes.outputs.app }}
           BUILD_TEST: ${{ needs.build-test.result }}
+          DOCS_CHECK: ${{ needs.docs-check.result }}
           LINT: ${{ needs.lint.result }}
           GOVULNCHECK: ${{ needs.govulncheck.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
@@ -199,6 +216,7 @@ jobs:
             pr_expected=success
           fi
           require_result build-test "$BUILD_TEST" "$build_expected"
+          require_result docs-check "$DOCS_CHECK" success
           require_result lint "$LINT" success
           require_result govulncheck "$GOVULNCHECK" success
           require_result privacy-sweep "$PRIVACY_SWEEP" "$pr_expected"

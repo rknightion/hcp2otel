@@ -11,9 +11,10 @@ facts is edited here; changes to the rest go to that repository.
 ## This repository
 
 <!-- vended:repo-facts:begin -->
-A maintainer replaces this paragraph with what a contributor needs to know about this repository
-in particular: the tools and versions `just setup` expects to find, anything slow or costly that
-`just check` runs (and whether pull request CI runs it instead), and where the docs live.
+`just setup` needs the Go version in `go.mod`. `just check` runs the format, vet, race test and
+module checks. Pull request CI also runs `just semconv-check`, which needs Docker, and the alert rule
+tests, which need `promtool`. The published docs are in `docs/`, with their menu in `docs.toml`.
+Maintainers release from [RELEASING.md](RELEASING.md).
 <!-- vended:repo-facts:end -->
 
 ## Get set up

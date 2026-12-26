@@ -1,9 +1,10 @@
-# Attributes hcp2otel records on its own metrics. The allowed values of each one, and the limits on
-# IDs and names, live in the instrument catalogue in internal/telemetry and internal/terraform.
+# Attributes hcp2otel records on its metrics. log-attributes.yaml has the ones only its logs carry.
+# The allowed values of each one, and the limits on IDs and names, live in the instrument catalogue
+# in internal/telemetry and internal/terraform.
 groups:
   - id: registry.hcp
     type: attribute_group
-    brief: Attributes hcp2otel records on its metrics.
+    brief: Attributes hcp2otel records on its metrics, and on its logs where they share a meaning.
     attributes:
       - id: scope
         type: string
@@ -155,11 +156,6 @@ groups:
         stability: development
         brief: "HTTP response status class or transport outcome."
         examples: ["2xx", "3xx"]
-      - id: signal
-        type: string
-        stability: development
-        brief: "Affected OpenTelemetry signal."
-        examples: ["metrics", "logs"]
       - id: reason
         type: string
         stability: development
@@ -168,7 +164,7 @@ groups:
       - id: entity_type
         type: string
         stability: development
-        brief: "Bounded entity category subject to admission."
+        brief: "Kind of entity: the one subject to admission on a metric, the one that changed on a log."
         examples: ["workspace", "project"]
       - id: visibility
         type: string
@@ -283,7 +279,7 @@ groups:
       - id: auto_apply
         type: string
         stability: development
-        brief: "Workspace auto-apply setting."
+        brief: "Workspace auto-apply setting: enabled or disabled on a metric, true or false on a log."
         examples: ["enabled", "disabled"]
       - id: retention_mode
         type: string
@@ -363,10 +359,10 @@ groups:
       - id: resource_type
         type: string
         stability: development
-        brief: "Audited resource type from the documented audit trail list."
+        brief: "Audited resource type from the documented audit trail list, or the kind of run task record on a log."
         examples: ["agent", "authentication_token"]
       - id: action
         type: string
         stability: development
-        brief: "Audited action from the documented audit trail list."
+        brief: "Audited action from the documented audit trail list, or what a log record reports."
         examples: ["add_member", "add_team"]

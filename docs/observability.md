@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Grafana dashboard and Prometheus alerts
 
 Use the **HCP Terraform** dashboard in **Grafana 13 or later** to check collection coverage, investigate unhealthy workspaces and track module versions. You need a Prometheus data source for metrics and a Loki data source for log panels.
@@ -77,7 +82,11 @@ The log panels match `hcp_organization_id`. Health and module panels also match 
 
 ### Check metric freshness
 
-Use one metric path per backend. Prometheus scrapes and OTLP pushes carry the same observations. The dashboard uses the Prometheus names in the [metric reference](metrics.md). OTLP gauge timestamps reflect export time, so check `hcp2otel_collection_age_seconds` for the age of the underlying data.
+Use one metric path per backend. Prometheus scrapes and OTLP pushes carry the same observations. The dashboard uses the Prometheus names in the [metric reference](metrics.md). OTLP gauge timestamps reflect export time. To measure time since the collector last finished a job successfully, subtract its last success from `time()`. A job can publish a snapshot and then fail. In that case the snapshot's age and expiry follow publication, but the last success stays unchanged:
+
+```promql
+time() - io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization"}
+```
 
 ### Read the collector metrics
 
@@ -88,6 +97,14 @@ Three metric names are shared with other m7kni.io exporters that have adopted th
 - **Errors**: `io_m7kni_exporter_collector_errors_total` counts reads that failed after their retries. A collection can count errors and still succeed. If a collection fails without any counted read errors, it adds one error in its failure class. A `404` for an optional resource is not counted as a read error. A collector that needs inventory can count `transient` errors until the first inventory scan finishes.
 - **Organisations configured by name only**: duration and errors use `scope="global"` with no `hcp_organization_id` until the first inventory scan has read the ID.
 
+### Read the request and export metrics
+
+These metrics follow the OpenTelemetry semantic conventions, so other services in your backend can send the same names. Filter on `scope` to leave those out. A success has no `error_type`, so `error_type!=""` selects the failures.
+
+- **Requests to HCP Terraform**: `http_client_request_duration_seconds` has one sample for each attempt. Use its `_count` series for request rates. `error_type` is the status code of an error response, or `transient`, `malformed` or `canceled` when no usable response arrived. Each combination of route and status that occurs adds 17 series for each organisation.
+- **Exports**: `otel_sdk_exporter_log_exported_total`, `otel_sdk_exporter_metric_data_point_exported_total` and `otel_sdk_exporter_span_exported_total` count the records whose export has finished. `otel_component_type` names the exporter, for example `otlp_http_log_exporter`.
+- **Lost or waiting**: log records with `error_type` `timeout`, `unavailable` or `rejected` stay in the outbox for another attempt and count again when it finishes. Every other failure is a loss: log records with another `error_type`, and all failed data points and spans. A batch the receiver takes only in part counts its refused records as `partial_rejection`.
+
 ### Move queries to the shared names
 
 !!! warning "Queries on the old names return nothing"
@@ -97,16 +114,25 @@ Three metric names are shared with other m7kni.io exporters that have adopted th
 | --- | --- | --- | --- |
 | `hcp2otel_collection_last_success_seconds` | `io_m7kni_exporter_collector_last_success_timestamp_seconds` | `hcp2otel.collection.last_success` | `io.m7kni.exporter.collector.last_success.timestamp` |
 | label `collector` | label `io_m7kni_exporter_collector_name` | attribute `collector` | attribute `io.m7kni.exporter.collector.name` |
+| `hcp2otel_collection_age_seconds` | `time() - io_m7kni_exporter_collector_last_success_timestamp_seconds` | `hcp2otel.collection.age` | none |
+| `hcp2otel_request_count_total` | `http_client_request_duration_seconds_count` | `hcp2otel.request.count` | `http.client.request.duration` |
+| label `status_class` on that metric | labels `http_response_status_code` and `error_type` | attribute `status_class` on that metric | attributes `http.response.status_code` and `error.type` |
+| `hcp2otel_export_dropped_total`, `hcp2otel_export_failed_total` | `otel_sdk_exporter_log_exported_total`, `otel_sdk_exporter_metric_data_point_exported_total`, `otel_sdk_exporter_span_exported_total` | `hcp2otel.export.dropped`, `hcp2otel.export.failed` | `otel.sdk.exporter.log.exported`, `otel.sdk.exporter.metric_data_point.exported`, `otel.sdk.exporter.span.exported` |
+| label `signal` | label `otel_component_type` | attribute `signal` | attribute `otel.component.type` |
+| label `reason` on those two | label `error_type` | attribute `reason` | attribute `error.type` |
+| `hcp2otel_target_info` | `target_info` | none | none |
 
-The label change applies to `hcp2otel_collection_age_seconds`, `hcp2otel_collection_status` and `hcp2otel_collection_failure` too, and to alerts from the bundled rules, so check Alertmanager routes and silences that match `collector`. The old last success metric was `0` before the first success. The new one is absent, so remove any `> 0` filter. Import the bundled dashboard and rules again with the upgrade.
+The `collector` label also changes on `hcp2otel_collection_status` and `hcp2otel_collection_failure`. Alerts from the bundled rules carry the new labels, so check Alertmanager routes and silences that match `collector`, `signal` or `reason`. The old last success metric was `0` before the first success. The new one is absent, so remove any `> 0` filter. The new export metrics count successes too, so add `error_type!=""` to a query for failures. Failed log deliveries count records, not batches. The totals of the request and export counters start again from zero.
+
+Import the bundled dashboard and rules again with the upgrade.
 
 ## Alert rules, freshness guards and threshold tuning
 
 [`deploy/alerts/hcp2otel-rules.yaml`](https://github.com/rknightion/hcp2otel/blob/main/deploy/alerts/hcp2otel-rules.yaml) provides portable Prometheus recording and alert rules across exporter health, runs, agent capacity, drift, and token expiry.
 
-- **Organisations configured by name only**: until the first inventory scan reads the organisation, `hcp2otel` does not know its immutable ID and publishes no series for it. The configured name is never used as `hcp_organization_id`. A failing organisation read therefore has no `hcp2otel_collection_*` series to alert on. `Hcp2OtelOrganizationReadFailing` covers it from the label-free global `hcp2otel_request_count_total{route_template="organizations"}` series (more than one non-`2xx` response and no `2xx` in 15m, held for 10m), and `/status` shows the failing job. The `hcp2otel_collection_*` series appear under the immutable ID after the first successful scan. Set `id` on the organisation to publish failure series from the first attempt.
-- **Failed log deliveries**: `Hcp2OtelExportFailing` warns when the receiver has refused or not answered log batches for 15m. `reason="rejected"` does not clear by itself: read the receiver's message in the exporter log, then change the receiver or the configuration. `unavailable` and `timeout` can clear without a change. The records are kept for retry while the outbox has room.
-- **Freshness guards**: Domain alerts require both `hcp2otel_collection_status{scope="organization",coverage="healthy"} == 1` and `hcp2otel_collection_age_seconds` within that collector's freshness limit before firing. Once an organisation's ID is known, exporter outages, stale snapshots, or persistent partial coverage trigger `Hcp2OtelCollectorUnhealthy`, `Hcp2OtelCollectionStale`, or `Hcp2OtelCollectorPartialCoverage` instead of false-positive domain alerts.
+- **Organisations configured by name only**: until the first inventory scan reads the organisation, `hcp2otel` does not know its immutable ID and publishes no series for it. The configured name is never used as `hcp_organization_id`. A failing organisation read therefore has no `hcp2otel_collection_*` series to alert on. `Hcp2OtelOrganizationReadFailing` covers it from the global `http_client_request_duration_seconds_count{scope="global",route_template="organizations"}` series (more than one failure and no success in 15m, held for 10m), and `/status` shows the failing job. The `hcp2otel_collection_*` series appear under the immutable ID after the first successful scan. Set `id` on the organisation to publish failure series from the first attempt.
+- **Failed log deliveries**: `Hcp2OtelExportFailing` warns when the receiver has refused or not answered log batches for 15m. `error_type="rejected"` does not clear by itself: read the receiver's message in the exporter log, then change the receiver or the configuration. `unavailable` and `timeout` can clear without a change. The records are kept for retry while the outbox has room.
+- **Freshness guards**: Domain alerts require both `hcp2otel_collection_status{scope="organization",coverage="healthy"} == 1` and a last success within that collector's freshness limit before firing. Once an organisation's ID is known, exporter outages, stale snapshots, or persistent partial coverage trigger `Hcp2OtelCollectorUnhealthy`, `Hcp2OtelCollectionStale`, or `Hcp2OtelCollectorPartialCoverage` instead of false-positive domain alerts.
 - **Stable unavailable capability**: a collector that reports `coverage="unavailable"` because the plan or API lacks the capability (for example the stacks list returning `404`) is not an outage. `hcp2otel_collection_failure{failure_class}` carries the scheduler's class for each collector's last run (`none`, `transient`, `rate_limited`, `denied`, `canceled`, `permanent`, `unavailable`, `unknown`; the active class is `1`). `Hcp2OtelCollectorUnhealthy` skips `coverage="unavailable"` only while `failure_class="unavailable"` is active, joining on `hcp_organization_id` and `io_m7kni_exporter_collector_name` so exporter restarts and instance labels do not matter. The `info` alert `Hcp2OtelCollectorCapabilityUnavailable` reports it without paging. `denied`, `stale` and `unknown` coverage always page, and so does unavailable coverage with any other class, including no class yet after a restart (the 5m `for` covers the first run). The class is held in memory and a restart clears it until the job runs again.
 - **Zero-online agent pool alert**: `Hcp2OtelAgentPoolNoOnlineAgents` warns when a readable pool has positive `hcp_terraform_agent_pool_queued_runs` and zero online agents (`sum(hcp_terraform_agent_count) - hcp_terraform_agent_pool_offline == 0`, catching both readable-empty pools and pools where every agent has gone stale/offline), while keeping `hcp_terraform_agent_pool_saturation_ratio` undefined/absent and leaving denied or missing capacity uncoerced.
 - **Stuck run alert**: `Hcp2OtelRunStuck` warns when the oldest `awaiting_confirmation` or `pending` run (`hcp_terraform_run_active_oldest_age_seconds`) has waited longer than `hcp2otel:threshold:run_stuck_seconds` (default `14400`, 4h) for 10m. The age is measured at the last collection, so the freshness guards apply; raise the threshold if your workflow holds runs for manual approval.

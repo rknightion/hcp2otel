@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Deployment
 
 `hcp2otel` runs as a single-writer exporter process. Every deployment mode keeps one active process attached to one local state directory, mounts credentials read-only, binds admin and scrape endpoints privately, and stops cleanly on `SIGTERM`.

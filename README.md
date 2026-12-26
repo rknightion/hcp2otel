@@ -53,10 +53,10 @@ flowchart LR
 | --- | --- | --- |
 | Organisations, projects and workspaces | Execution modes, lock state, idle bands, total resources and billable resources under management (RUM) joined by immutable ID | [Operator guide](docs/operator-guide.md) |
 | Drift and health assessments | One result per visible workspace (`clean`, `drifted`, `assessment_failed`, `failed_checks`, `stale`, `never_assessed`, `disabled`), drifted vs undrifted resource counts and confirmed health-change logs | [Metric reference](docs/metrics.md) |
-| Runs, policy and governance | Active and stuck run age, queue/plan/apply durations, terminal outcomes, Sentinel/OPA policy checks, run tasks and opt-in cost estimates | [Event and capacity notes](docs/events.md) |
+| Runs, policy and governance | Active and stuck run age, queue/plan/apply durations, terminal outcomes, Sentinel/OPA policy checks, run tasks and opt-in cost estimates | [Event and capacity notes](reference/events.md) |
 | Module adoption and Terraform versions | Private registry version usage vs latest stable release and outdated workspace log observations | [Observability guide](docs/observability.md) |
 | Agent pools and capacity | Queued work, idle and offline agents, pool saturation and last contact timestamps | [Metric reference](docs/metrics.md) |
-| Access, audit and optional streams | Token expiry bands, team/project access, opt-in audit trail, stacks, VCS health, state metadata and native metrics | [Read inventory](docs/reads.md) |
+| Access, audit and optional streams | Token expiry bands, team/project access, opt-in audit trail, stacks, VCS health, state metadata and native metrics | [Read inventory](reference/reads.md) |
 | Exporter health and privacy | Explicit `healthy`, `partial`, `stale`, `denied` and `unavailable` coverage states, freshness-guarded alerts and 5-surface privacy redaction | [Offline proof](docs/proof.md) |
 
 ## Grafana dashboard and alerts
@@ -80,9 +80,9 @@ flowchart LR
 The published site at <https://m7kni.io/hcp2otel/> carries the same pages as `docs/`.
 
 - **Start here**: [Offline Quick Start](docs/quickstart.md), [Operator Guide](docs/operator-guide.md) (collector permissions, rate budgets, sizing, privacy, [interpreting resource and assessment counts](docs/operator-guide.md#resource-and-assessment-counts) and recovery) and [Architecture and Design](DESIGN.md).
-- **API and signal contracts**: [read inventory](docs/reads.md), [API surface classification](docs/api-surface.md), [API evidence](docs/sources.md), [metric reference](docs/metrics.md) and [event and capacity notes](docs/events.md).
+- **API and signal contracts**: [read inventory](reference/reads.md), [API surface classification](reference/api-surface.md), [API evidence](reference/sources.md), [metric reference](docs/metrics.md) and [event and capacity notes](reference/events.md).
 - **Configuration and examples**: [JSON Schema](docs/config.schema.json), [generated config reference](docs/config.example.yaml), [synthetic config profiles](examples/configs/otlp-minimal.yaml) and [offline demo fixtures](examples/demo/README.md).
-- **Operations and deployment**: [deployment guide](docs/deployment.md), [Kubernetes Helm chart](docs/helm.md), [release automation](docs/release.md), [admin and status endpoints](docs/admin.md), [webhook notifications](docs/webhooks.md) and [Grafana dashboard and Prometheus alerts](docs/observability.md).
+- **Operations and deployment**: [deployment guide](docs/deployment.md), [Kubernetes Helm chart](docs/helm.md), [release verification](docs/release.md), [release process](RELEASING.md), [admin and status endpoints](docs/admin.md), [webhook notifications](docs/webhooks.md) and [Grafana dashboard and Prometheus alerts](docs/observability.md).
 - **Verification**: [offline 10k scale, recovery and privacy proof](docs/proof.md) and [live verification limits](docs/operator-guide.md#live-verification-limits).
 
 Licensed under [Apache-2.0](LICENSE).

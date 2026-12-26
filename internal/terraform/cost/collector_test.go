@@ -3,6 +3,7 @@ package cost_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -1451,6 +1452,148 @@ func TestRestartRestoresTrackedEstimatesAndPendingRetries(t *testing.T) {
 	})
 }
 
+func TestCancelledCostBatchPreservesRetriesThroughRestart(t *testing.T) {
+	const (
+		done            = "ce-done"
+		transient       = "ce-transient"
+		denied          = "ce-denied"
+		interrupted     = "ce-interrupted"
+		tail            = "ce-tail"
+		seed            = "seed"
+		cancelBatch     = "cancel batch"
+		checkpointBatch = "checkpoint batch"
+		restarted       = "restarted"
+	)
+	clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	cat := extendedCatalogue(t)
+	cpDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	phase := seed
+	var requests []string
+	nextPhase := func(next string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := requests
+		requests, phase = nil, next
+		return got
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/v2/cost-estimates/")
+		mu.Lock()
+		requests = append(requests, id)
+		current := phase
+		mu.Unlock()
+		switch {
+		case current == cancelBatch && id == interrupted:
+			cancel()
+			return
+		case current == cancelBatch && id == denied:
+			w.WriteHeader(http.StatusForbidden)
+			return
+		case current == cancelBatch && id == transient,
+			current == checkpointBatch && (id == transient || id == denied):
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		status := "finished"
+		if current == seed {
+			status = "pending"
+		}
+		w.Header().Set("Content-Type", "application/vnd.api+json")
+		fmt.Fprintf(w, `{"data":{"id":%q,"type":"cost-estimates","attributes":{"status":%q,"delta-monthly-cost":"1.00"}}}`, id, status)
+	}))
+	t.Cleanup(ts.Close)
+	org := config.OrganizationConfig{Name: "example", ID: "org-1", APIURL: ts.URL}
+	client := newTestClient(t, ts.URL, org.Name, clk)
+	openCollector := func() (*cost.Collector, *checkpoint.Store, *snapshot.Store) {
+		t.Helper()
+		cp, err := checkpoint.Open(cpDir, &checkpoint.Options{Clock: clk.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cp.Close() })
+		store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		collector, err := cost.NewCollector(cost.Config{
+			Writer: store, Checkpoints: cp, Catalogue: cat, Clock: clk.Now, MaxFetchesPerTick: 5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return collector, cp, store
+	}
+
+	collector, cp, _ := openCollector()
+	job := collector.Job(org, client)
+	notify := func(status string, ids ...string) {
+		var changes []runs.ChangedRun
+		for _, id := range ids {
+			changes = append(changes, runs.ChangedRun{ObservedAt: clk.Now(), Run: runs.RunRecord{
+				ID: "run-" + id, OrganizationID: org.ID, WorkspaceID: "ws-" + id, ProjectID: "prj-1",
+				Status: status, CostEstimateID: id,
+			}})
+		}
+		collector.OnRunsChanged(context.Background(), org, changes)
+	}
+	// Cache non-terminal estimates so restart cannot reconstruct lost retries from missing estimates.
+	notify("planning", transient, denied)
+	if err := job.Run(context.Background(), scheduler.RunContext{}); err != nil {
+		t.Fatalf("seed pending estimates: %v", err)
+	}
+	nextPhase(cancelBatch)
+	clk.Advance(time.Minute)
+	notify("applied", done, transient, denied, interrupted, tail)
+	if err := job.Run(ctx, scheduler.RunContext{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled job: got %v, want context.Canceled", err)
+	}
+	if got, want := nextPhase(checkpointBatch), []string{done, transient, denied, interrupted}; !slices.Equal(got, want) {
+		t.Fatalf("cancelled batch: got %v, want %v", got, want)
+	}
+
+	// The interrupted and untouched requests now succeed while the earlier two still need retries.
+	checkpointAt := clk.Advance(time.Minute)
+	if err := job.Run(context.Background(), scheduler.RunContext{}); err != nil {
+		t.Fatalf("checkpoint job: %v", err)
+	}
+	key := cost.StreamKey(mustURLHost(t, ts.URL), org.ID)
+	if cursor, ok, err := cp.Cursor(key); err != nil || !ok || !cursor.UpdatedAt.Equal(checkpointAt) {
+		t.Fatalf("want checkpoint at %v, got %v (found=%v, err=%v)", checkpointAt, cursor.UpdatedAt, ok, err)
+	}
+	if err := cp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkpointRequests := nextPhase(restarted)
+
+	collector, _, store := openCollector()
+	job = collector.Job(org, client)
+	clk.Advance(time.Minute)
+	if err := job.Run(context.Background(), scheduler.RunContext{}); err != nil {
+		t.Fatalf("restarted job: %v", err)
+	}
+	if got, want := nextPhase(restarted), []string{transient, denied}; !slices.Equal(got, want) {
+		t.Fatalf("queued retries after restart: got %v, want %v", got, want)
+	}
+	if want := []string{transient, denied, interrupted, tail}; !slices.Equal(checkpointRequests, want) {
+		t.Fatalf("checkpoint batch: got %v, want %v", checkpointRequests, want)
+	}
+	counts := findObservations(store.ReadAt(clk.Now()).Gauges, cost.MetricCostEstimateCount, telemetry.ScopeOrganization)
+	if len(counts) != 1 || attrVal(counts[0], telemetry.AttrStatus) != string(cost.StatusComplete) || counts[0].Value != 5 {
+		t.Fatalf("want five complete estimates after restart, got %+v", counts)
+	}
+	clk.Advance(time.Minute)
+	if err := job.Run(context.Background(), scheduler.RunContext{}); err != nil {
+		t.Fatalf("job after retries drained: %v", err)
+	}
+	if got := nextPhase(restarted); len(got) != 0 {
+		t.Fatalf("duplicate fetches after retries drained: %v", got)
+	}
+}
+
 func TestInventoryReconciliationPrunesDisappearedWorkspaces(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	clk := scheduler.NewFakeClock(now)
@@ -1575,6 +1718,93 @@ func TestInventoryReconciliationPrunesDisappearedWorkspaces(t *testing.T) {
 		if o.WorkspaceID == "ws-b" || o.ProjectID == "prj-2" {
 			t.Fatalf("pruned workspace ws-b / project prj-2 still emitted metric %+v", o)
 		}
+	}
+}
+
+// A workspace created after the last inventory is not in it. Its run must be
+// kept until an inventory that started later still does not list the workspace.
+func TestInventoryOlderThanRunKeepsItsCost(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	cat := extendedCatalogue(t)
+	store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	srv := newMockCostServer()
+	for id, delta := range map[string]string{"ce-a": "100.00", "ce-new": "250.00", "ce-mid": "1000.00"} {
+		srv.setEstimate(id, map[string]any{"status": "finished", "delta-monthly-cost": delta, "currency": "USD"})
+	}
+	ts := srv.start(t)
+	host := mustURLHost(t, ts.URL)
+	client := newTestClient(t, ts.URL, "example", clk)
+
+	onlyA := buildTestInventory(t, "example", "org-1", host, map[string]string{"ws-a": "prj-1"}, 100)
+	inv := newStaticInventoryProvider(onlyA)
+	collector, err := cost.NewCollector(cost.Config{
+		Writer:                 store,
+		Inventory:              inv,
+		Catalogue:              cat,
+		InventoryMaxAge:        time.Hour,
+		MaxFetchesPerTick:      1,
+		FinancialDetailEnabled: true,
+		Clock:                  clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+
+	orgCfg := config.OrganizationConfig{Name: "example", ID: "org-1"}
+	change := func(run, ws, estimate string, createdAt, observedAt time.Time) runs.ChangedRun {
+		return runs.ChangedRun{Kind: runs.ChangeCompleted, ObservedAt: observedAt, Run: runs.RunRecord{
+			ID: run, OrganizationID: "org-1", WorkspaceID: ws, ProjectID: "prj-1",
+			Status: "applied", CostEstimateID: estimate, CreatedAt: createdAt,
+		}}
+	}
+	collector.OnRunsChanged(context.Background(), orgCfg, []runs.ChangedRun{
+		change("run-a", "ws-a", "ce-a", now.Add(-time.Hour), now.Add(time.Minute)),
+		change("run-new", "ws-new", "ce-new", now.Add(30*time.Second), now.Add(time.Minute)),
+		// A run walk that began before the inventory scan can still report a
+		// run created after it.
+		change("run-mid", "ws-mid", "ce-mid", now.Add(time.Second), now.Add(-time.Second)),
+	})
+
+	// One fetch per collection, so the other two estimates stay queued across
+	// reconciliation and must survive it.
+	var res cost.CollectResult
+	for i := range 3 {
+		res, err = collector.CollectAt(context.Background(), orgCfg, client, now.Add(time.Duration(i+2)*time.Minute), time.Minute)
+		if err != nil {
+			t.Fatalf("CollectAt %d: %v", i+1, err)
+		}
+	}
+	if res.StatusCounts[cost.StatusComplete] != 3 {
+		t.Fatalf("runs in workspaces newer than the inventory were dropped: counts=%+v records=%+v", res.StatusCounts, res.Records)
+	}
+	org := findObservations(store.ReadAt(now.Add(4*time.Minute)).Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization)
+	if len(org) != 1 || org[0].Value != 1350.0 {
+		t.Fatalf("org delta = %+v, want 1350", org)
+	}
+
+	// An inventory that started after both runs and lacks their workspaces
+	// means they are deleted.
+	later := onlyA
+	later.CollectedAt = now.Add(5 * time.Minute)
+	inv.mu.Lock()
+	inv.snaps["example"] = later
+	inv.mu.Unlock()
+
+	res, err = collector.CollectAt(context.Background(), orgCfg, client, now.Add(6*time.Minute), time.Minute)
+	if err != nil {
+		t.Fatalf("CollectAt after deletion: %v", err)
+	}
+	if len(res.Records) != 1 || res.Records[0].WorkspaceID != "ws-a" {
+		t.Fatalf("expected only ws-a after its siblings were deleted, got %+v", res.Records)
+	}
+	org = findObservations(store.ReadAt(now.Add(6*time.Minute)).Gauges, telemetry.MetricCostDelta, telemetry.ScopeOrganization)
+	if len(org) != 1 || org[0].Value != 100.0 {
+		t.Fatalf("org delta after deletion = %+v, want 100", org)
 	}
 }
 

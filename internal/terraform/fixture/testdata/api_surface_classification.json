@@ -36,7 +36,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Requires workspace/project/team admin rights and schema includes HMAC `token`, webhook `url`, `email-addresses` and `delivery-responses`; webhook receiver uses only the shared secret (docs/events.md).",
+      "exclusion_reason": "Requires workspace/project/team admin rights and schema includes HMAC `token`, webhook `url`, `email-addresses` and `delivery-responses`; webhook receiver uses only the shared secret (reference/events.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -758,7 +758,7 @@
       "edition": "standard",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Assessment JSON output, schema, console log-output or sanitized-plan download; excluded by DESIGN.md and docs/sources.md.",
+      "exclusion_reason": "Assessment JSON output, schema, console log-output or sanitized-plan download; excluded by DESIGN.md and reference/sources.md.",
       "notes": "Excluded from polling."
     },
     {
@@ -780,7 +780,7 @@
       "edition": "standard",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Assessment JSON output, schema, console log-output or sanitized-plan download; excluded by DESIGN.md and docs/sources.md.",
+      "exclusion_reason": "Assessment JSON output, schema, console log-output or sanitized-plan download; excluded by DESIGN.md and reference/sources.md.",
       "notes": "Excluded from polling."
     },
     {
@@ -802,7 +802,7 @@
       "edition": "standard",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Assessment JSON output, schema, console log-output or sanitized-plan download; excluded by DESIGN.md and docs/sources.md.",
+      "exclusion_reason": "Assessment JSON output, schema, console log-output or sanitized-plan download; excluded by DESIGN.md and reference/sources.md.",
       "notes": "Excluded from polling."
     },
     {
@@ -824,7 +824,7 @@
       "edition": "standard",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Assessment JSON output, schema, console log-output or sanitized-plan download; excluded by DESIGN.md and docs/sources.md.",
+      "exclusion_reason": "Assessment JSON output, schema, console log-output or sanitized-plan download; excluded by DESIGN.md and reference/sources.md.",
       "notes": "Excluded from polling."
     },
     {
@@ -1276,7 +1276,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, docs/reads.md).",
+      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, reference/reads.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -1369,7 +1369,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, docs/reads.md).",
+      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, reference/reads.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -2522,7 +2522,7 @@
       "edition": "standard",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Administrative metrics-token endpoint; scraping native metrics uses the bearer token directly without calling /metrics-tokens, and list responses lack reliable expiry/paging (docs/events.md).",
+      "exclusion_reason": "Administrative metrics-token endpoint; scraping native metrics uses the bearer token directly without calling /metrics-tokens, and list responses lack reliable expiry/paging (reference/events.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -2557,7 +2557,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Requires workspace/project/team admin rights and schema includes HMAC `token`, webhook `url`, `email-addresses` and `delivery-responses`; webhook receiver uses only the shared secret (docs/events.md).",
+      "exclusion_reason": "Requires workspace/project/team admin rights and schema includes HMAC `token`, webhook `url`, `email-addresses` and `delivery-responses`; webhook receiver uses only the shared secret (reference/events.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -2592,7 +2592,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Requires workspace/project/team admin rights and schema includes HMAC `token`, webhook `url`, `email-addresses` and `delivery-responses`; webhook receiver uses only the shared secret (docs/events.md).",
+      "exclusion_reason": "Requires workspace/project/team admin rights and schema includes HMAC `token`, webhook `url`, `email-addresses` and `delivery-responses`; webhook receiver uses only the shared secret (reference/events.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -2627,7 +2627,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Requires workspace/project/team admin rights and schema includes HMAC `token`, webhook `url`, `email-addresses` and `delivery-responses`; webhook receiver uses only the shared secret (docs/events.md).",
+      "exclusion_reason": "Requires workspace/project/team admin rights and schema includes HMAC `token`, webhook `url`, `email-addresses` and `delivery-responses`; webhook receiver uses only the shared secret (reference/events.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -2953,7 +2953,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, docs/reads.md).",
+      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, reference/reads.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -3638,7 +3638,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, docs/reads.md).",
+      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, reference/reads.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -3689,7 +3689,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, docs/reads.md).",
+      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, reference/reads.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -4929,7 +4929,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Workspace-filtered alias of /workspaces/{id}/runs; use /organizations/{org}/runs with /workspaces/{id}/runs scoped fallback (docs/sources.md).",
+      "exclusion_reason": "Workspace-filtered alias of /workspaces/{id}/runs; use /organizations/{org}/runs with /workspaces/{id}/runs scoped fallback (reference/sources.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -6569,7 +6569,7 @@
       "edition": "free",
       "cost": "excluded_no_poll",
       "collector": "excluded",
-      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, docs/reads.md).",
+      "exclusion_reason": "Presigned redirect payload/archive/log download; never follow arbitrary response URLs or download raw artifacts (DESIGN.md, reference/reads.md).",
       "notes": "Excluded from polling."
     },
     {
@@ -8403,7 +8403,7 @@
       "cost": "low_org_page",
       "collector": "inventory",
       "exclusion_reason": "",
-      "notes": "Absent from go-tfe OpenAPI snapshot; primary bulk inventory source per DESIGN.md and docs/sources.md (edition floor unverified; test view-all workspaces permission)."
+      "notes": "Absent from go-tfe OpenAPI snapshot; primary bulk inventory source per DESIGN.md and reference/sources.md (edition floor unverified; test view-all workspaces permission)."
     },
     {
       "tag": "native-metrics",
@@ -8435,7 +8435,7 @@
       "cost": "low_org_page",
       "collector": "native_metrics",
       "exclusion_reason": "",
-      "notes": "Served on api.cloud.hashicorp.com outside /api/v2; low-cost Prometheus exposition feed requiring metrics service bearer token (docs/events.md)."
+      "notes": "Served on api.cloud.hashicorp.com outside /api/v2; low-cost Prometheus exposition feed requiring metrics service bearer token (reference/events.md)."
     },
     {
       "tag": "webhooks",
@@ -8470,7 +8470,7 @@
       "cost": "inbound_push",
       "collector": "webhooks",
       "exclusion_reason": "",
-      "notes": "Inbound HMAC-SHA512 verified webhook delivery body (X-TFE-Notification-Signature); not an outbound API call and never sends requests upstream (docs/events.md)."
+      "notes": "Inbound HMAC-SHA512 verified webhook delivery body (X-TFE-Notification-Signature); not an outbound API call and never sends requests upstream (reference/events.md)."
     }
   ]
 }

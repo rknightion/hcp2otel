@@ -184,6 +184,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 
 	snapStore, err := snapshot.NewStore(
 		snapshot.WithCatalogue(cat),
+		snapshot.WithScheduledCollections(),
 		snapshot.WithClock(so.clock.Now),
 		snapshot.WithResource(res),
 	)
@@ -241,7 +242,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 
 	budgetOpts := []schedule.BudgetOption{
 		schedule.WithBudgetClock(so.clock),
-		schedule.WithCounterWriter(snapStore),
+		schedule.WithRequestRecorder(snapStore),
 		schedule.WithCatalogue(cat),
 	}
 	if len(extraOverrides) > 0 {
@@ -284,26 +285,53 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 	if so.transportRetry != nil {
 		clientOpts.Retry = *so.transportRetry
 	}
+	if otlpPipeline.TracesEnabled() {
+		clientOpts.NewBaseTransport = func() http.RoundTripper {
+			base := http.DefaultTransport
+			if dt, ok := base.(*http.Transport); ok && dt != nil {
+				base = dt.Clone()
+			}
+			return otlpPipeline.HTTPTransport(base)
+		}
+	}
 
 	orgClients := make(map[string]*transport.OrgClients, len(normCfg.Terraform.Organizations))
 	for _, org := range normCfg.Terraform.Organizations {
-		oc, clientErr := buildOrgClients(org, clientOpts, otlpPipeline)
+		oc, clientErr := transport.NewOrgClients(org, clientOpts)
 		if clientErr != nil {
 			return nil, fmt.Errorf("app: build transport clients for %q: %w", org.EffectiveName(), clientErr)
 		}
 		orgClients[org.EffectiveName()] = oc
 	}
 
+	// A lazy audit job has no partition at registration, only a stable job ID.
+	lazyAuditJobs := make(map[string]*lazyAuditRunner)
 	schedCfg := scheduler.Config{
 		Workers:       normCfg.Scheduler.Workers,
 		Clock:         so.clock,
 		ClassifyError: schedule.ClassifyError,
 		Budget:        budget,
 		OnJobResult: func(r scheduler.JobResult) {
+			lazy := lazyAuditJobs[r.JobID]
+			if lazy != nil {
+				r.Partition = lazy.partitionKey()
+			}
 			snapStore.RecordFailureClass(r.Partition, string(r.Kind))
 			orgID := r.Partition.OrganizationID
-			if nameOnlyOrgs[orgID] {
+			byName := lazy == nil && nameOnlyOrgs[orgID]
+			if byName {
 				orgID = resolveOrgID(orgID)
+			}
+			if r.Kind == scheduler.ErrorNone {
+				key := r.Partition
+				key.OrganizationID = orgID
+				if byName && orgID == "" {
+					// Collectors can resolve their own ID with inventory disabled.
+					key.OrganizationID = orgClients[r.Partition.OrganizationID].API.ResolvedOrganizationID()
+				}
+				if key.OrganizationID != "" {
+					snapStore.RecordJobSuccess(key, r.CompletedAt)
+				}
 			}
 			errorCounts := make(map[string]int, len(r.Errors))
 			for kind, n := range r.Errors {
@@ -335,6 +363,9 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		return nil, fmt.Errorf("app: create inventory collector: %w", err)
 	}
 	invForOrgIDs = invCollector
+	// Every collector that reads the inventory trusts it for as long as its own
+	// metrics last.
+	inventoryMaxAge := snapshot.DefaultStaleMultiplier * normCfg.Scheduler.InventoryInterval.Std()
 
 	saveMu := &sync.Mutex{}
 
@@ -388,12 +419,14 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		Catalogue: cat,
 		Inventory: invCollector,
 		QueuedWork: agents.RunsQueuedWork{
-			Runs:      runsCollector,
-			Inventory: invCollector,
-			Clock:     so.clock.Now,
+			Runs:            runsCollector,
+			Inventory:       invCollector,
+			InventoryMaxAge: inventoryMaxAge,
+			Clock:           so.clock.Now,
 		},
-		Interval: normCfg.Scheduler.AgentsInterval.Std(),
-		Clock:    so.clock.Now,
+		InventoryMaxAge: inventoryMaxAge,
+		Interval:        normCfg.Scheduler.AgentsInterval.Std(),
+		Clock:           so.clock.Now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("app: create agents collector: %w", err)
@@ -491,6 +524,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 			OnModuleSnapshot: onModules,
 			Writer:           snapStore,
 			Inventory:        invCollector,
+			InventoryMaxAge:  inventoryMaxAge,
 			Catalogue:        cat,
 			Interval:         resolveOptionalInterval(so.optionalCollectors.RegistryInterval, normCfg.Scheduler.RegistryInterval.Std()),
 			Clock:            so.clock.Now,
@@ -503,11 +537,12 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 	var stateCollector *state.Collector
 	if anyState {
 		stateCollector, err = state.NewCollector(state.Config{
-			Writer:    snapStore,
-			Inventory: invCollector,
-			Catalogue: cat,
-			Interval:  resolveOptionalInterval(so.optionalCollectors.StateInterval, normCfg.Scheduler.StateInterval.Std()),
-			Clock:     so.clock.Now,
+			Writer:          snapStore,
+			Inventory:       invCollector,
+			InventoryMaxAge: inventoryMaxAge,
+			Catalogue:       cat,
+			Interval:        resolveOptionalInterval(so.optionalCollectors.StateInterval, normCfg.Scheduler.StateInterval.Std()),
+			Clock:           so.clock.Now,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("app: create state collector: %w", err)
@@ -554,7 +589,11 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 		}
 
 		if org.Collectors.InventoryEnabled() {
-			if err := register(details.observe(invCollector.Job(org, oc.API), org)); err != nil {
+			job := details.observe(invCollector.Job(org, oc.API), org)
+			if registryCollector != nil {
+				job = publishPendingRegistry(job, registryCollector, orgKey, so.logger)
+			}
+			if err := register(job); err != nil {
 				return nil, fmt.Errorf("app: register inventory job for %q: %w", orgKey, err)
 			}
 		}
@@ -585,6 +624,7 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				Writer:                 snapStore,
 				Checkpoints:            checkpoints,
 				Inventory:              invCollector,
+				InventoryMaxAge:        inventoryMaxAge,
 				Catalogue:              cat,
 				WorkspaceLimit:         &wsLimit,
 				Interval:               normCfg.Scheduler.CostEstimatesInterval.Std(),
@@ -650,7 +690,9 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 				// ID is resolved from inventory or /api/v2/organizations/{name}.
 				lazy := newLazyAuditRunner(org, jobKey, oc.API, oc.Audit, invCollector, checkpoints, details, snapStore, so.clock.Now)
 				auditDeliverers = append(auditDeliverers, lazy)
-				if err := register(lazy.Job()); err != nil {
+				job := lazy.Job()
+				lazyAuditJobs[job.ID] = lazy
+				if err := register(job); err != nil {
 					return nil, fmt.Errorf("app: register lazy audit job for %q: %w", orgKey, err)
 				}
 			}
@@ -825,6 +867,23 @@ func New(cfg config.Config, opts ...Option) (*Service, error) {
 
 	cleanupOnErr = false
 	return svc, nil
+}
+
+// publishPendingRegistry lets a registry scan that ran before the inventory, as
+// after a restart, add its inventory metrics without waiting for its next poll.
+func publishPendingRegistry(job scheduler.Job, reg *registry.Collector, orgKey string, logger *slog.Logger) scheduler.Job {
+	run := job.Run
+	job.Run = func(ctx context.Context, rc scheduler.RunContext) error {
+		if err := run(ctx, rc); err != nil {
+			return err
+		}
+		// The inventory itself succeeded, so this failure is only logged.
+		if err := reg.PublishPending(ctx, orgKey); err != nil {
+			logger.WarnContext(ctx, "publish registry metrics after inventory", "organization", orgKey, "error", err)
+		}
+		return nil
+	}
+	return job
 }
 
 func (s *Service) dependencies() CollectorDependencies {
@@ -1431,185 +1490,11 @@ func restoreSnapshotState(checkpoints *checkpoint.Store, snapStore *snapshot.Sto
 
 func normalizeConfig(cfg config.Config) (config.Config, error) {
 	cfg.ApplyDefaults()
-	populateProgrammaticOTLP(&cfg)
+	cfg.OTLP.ResolveProgrammaticSignals()
 	if err := cfg.Validate(); err != nil {
 		return config.Config{}, err
 	}
 	return cfg, nil
-}
-
-// populateProgrammaticOTLP fills OTLP.Resolved when a Config was constructed
-// directly in Go code instead of via config.Load/LoadBytes, while preserving
-// any signals already resolved by config.Load.
-func populateProgrammaticOTLP(cfg *config.Config) {
-	if !cfg.OTLP.IsEnabled() {
-		return
-	}
-	resolve := func(dst *config.ResolvedOTLPSignal, enabled bool, sig config.OTLPSignalConfig) {
-		if dst.Endpoint != "" || !enabled {
-			return
-		}
-		endpoint := sig.Endpoint
-		signalSpecific := sig.Endpoint != ""
-		if endpoint == "" {
-			endpoint = cfg.OTLP.Endpoint
-		}
-		if endpoint == "" {
-			return
-		}
-		headers := make(map[string]config.Secret)
-		for k, v := range cfg.OTLP.Headers {
-			headers[k] = v
-		}
-		for k, v := range sig.Headers {
-			headers[k] = v
-		}
-		insecure := false
-		if sig.TLS.Insecure != nil {
-			insecure = *sig.TLS.Insecure
-		} else if cfg.OTLP.TLS.Insecure != nil {
-			insecure = *cfg.OTLP.TLS.Insecure
-		}
-		ca := sig.TLS.CAFile
-		if ca == "" {
-			ca = cfg.OTLP.TLS.CAFile
-		}
-		cert := sig.TLS.CertFile
-		if cert == "" {
-			cert = cfg.OTLP.TLS.CertFile
-		}
-		key := sig.TLS.KeyFile
-		if key == "" {
-			key = cfg.OTLP.TLS.KeyFile
-		}
-		*dst = config.ResolvedOTLPSignal{
-			Enabled:                true,
-			Endpoint:               endpoint,
-			EndpointSignalSpecific: signalSpecific,
-			Protocol:               cfg.OTLP.Protocol,
-			Headers:                headers,
-			Timeout:                cfg.OTLP.Timeout.Std(),
-			Compression:            cfg.OTLP.Compression,
-			Insecure:               insecure,
-			CAFile:                 ca,
-			CertFile:               cert,
-			KeyFile:                key,
-		}
-	}
-
-	resolve(&cfg.OTLP.Resolved.Metrics, cfg.OTLP.MetricsEnabled(), cfg.OTLP.Metrics)
-	resolve(&cfg.OTLP.Resolved.Logs, cfg.OTLP.LogsEnabled(), cfg.OTLP.Logs)
-	resolve(&cfg.OTLP.Resolved.Traces, cfg.OTLP.TracesEnabled(), cfg.OTLP.Traces)
-}
-
-func buildOrgClients(org config.OrganizationConfig, opts transport.OrgClientOptions, pipe *otlp.Pipeline) (*transport.OrgClients, error) {
-	if pipe == nil || !pipe.TracesEnabled() {
-		return transport.NewOrgClients(org, opts)
-	}
-
-	orgName := org.EffectiveName()
-	principal := org.EffectivePrincipal()
-	tracedBase := func() http.RoundTripper {
-		return pipe.HTTPTransport(cloneDefaultHTTPTransport())
-	}
-
-	apiClient, err := transport.NewClient(transport.ClientConfig{
-		Origin:           org.EffectiveAPIURL(),
-		Organization:     orgName,
-		Principal:        principal,
-		AuthScope:        transport.AuthScopeAPI,
-		Token:            org.Token,
-		UserAgent:        opts.UserAgent,
-		Version:          opts.Version,
-		RequestTimeout:   opts.RequestTimeout,
-		MaxResponseBytes: opts.MaxResponseBytes,
-		MaxPages:         opts.MaxPages,
-		Retry:            opts.Retry,
-		Clock:            opts.Clock,
-		Sleep:            opts.Sleep,
-		BudgetHook:       opts.BudgetHook,
-		Observer:         opts.Observer,
-		ReadErrorHook:    opts.ReadErrorHook,
-		BaseTransport:    tracedBase(),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("organization %q api client: %w", orgName, err)
-	}
-
-	bundle := &transport.OrgClients{
-		Organization: orgName,
-		Principal:    principal,
-		API:          apiClient,
-	}
-
-	if org.Audit.Enabled {
-		auditOrigin := org.Audit.APIURL
-		if auditOrigin == "" {
-			auditOrigin = org.EffectiveAPIURL()
-		}
-		auditClient, err := transport.NewAuditClient(transport.ClientConfig{
-			Origin:           auditOrigin,
-			Organization:     orgName,
-			Principal:        principal,
-			AuthScope:        transport.AuthScopeAudit,
-			Token:            org.Audit.Token,
-			UserAgent:        opts.UserAgent,
-			Version:          opts.Version,
-			RequestTimeout:   opts.RequestTimeout,
-			MaxResponseBytes: opts.MaxResponseBytes,
-			MaxPages:         opts.MaxPages,
-			Retry:            opts.Retry,
-			Clock:            opts.Clock,
-			Sleep:            opts.Sleep,
-			BudgetHook:       opts.BudgetHook,
-			Observer:         opts.Observer,
-			ReadErrorHook:    opts.ReadErrorHook,
-			BaseTransport:    tracedBase(),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("organization %q audit client: %w", orgName, err)
-		}
-		bundle.Audit = auditClient
-	}
-
-	if org.NativeMetrics.Enabled {
-		nmOrigin := org.NativeMetrics.APIURL
-		if nmOrigin == "" {
-			nmOrigin = config.DefaultNativeMetricsAPIURL
-		}
-		nmClient, err := transport.NewNativeMetricsClient(transport.ClientConfig{
-			Origin:           nmOrigin,
-			Organization:     orgName,
-			Principal:        principal,
-			AuthScope:        transport.AuthScopeNativeMetrics,
-			Token:            org.NativeMetrics.Token,
-			UserAgent:        opts.UserAgent,
-			Version:          opts.Version,
-			RequestTimeout:   opts.RequestTimeout,
-			MaxResponseBytes: opts.MaxResponseBytes,
-			MaxPages:         opts.MaxPages,
-			Retry:            opts.Retry,
-			Clock:            opts.Clock,
-			Sleep:            opts.Sleep,
-			BudgetHook:       opts.BudgetHook,
-			Observer:         opts.Observer,
-			ReadErrorHook:    opts.ReadErrorHook,
-			BaseTransport:    tracedBase(),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("organization %q native metrics client: %w", orgName, err)
-		}
-		bundle.NativeMetrics = nmClient
-	}
-
-	return bundle, nil
-}
-
-func cloneDefaultHTTPTransport() http.RoundTripper {
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		return dt.Clone()
-	}
-	return http.DefaultTransport
 }
 
 func resolveLoopIntervals(cfg config.Config, so serviceOptions) (metricsInt, outboxInt, stateInt time.Duration) {

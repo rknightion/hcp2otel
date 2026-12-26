@@ -45,7 +45,10 @@ type Collector struct {
 	streamKey    checkpoint.StreamKey
 	partitionKey snapshot.PartitionKey
 
-	mu           sync.Mutex
+	// pollMu serialises whole intervals. Only a poll takes both locks, always
+	// pollMu first. Delivery needs only outboxMu and can run during pagination.
+	pollMu       sync.Mutex
+	outboxMu     sync.Mutex // commits, delivery through acknowledgement, and pause state
 	outboxPaused bool
 }
 
@@ -210,8 +213,8 @@ func (c *Collector) PartitionKey() snapshot.PartitionKey { return c.partitionKey
 // OutboxPaused reports whether upstream audit polling is currently paused due to
 // a full durable outbox waiting for OTLP delivery to drain.
 func (c *Collector) OutboxPaused() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.outboxMu.Lock()
+	defer c.outboxMu.Unlock()
 	return c.outboxPaused
 }
 
@@ -238,8 +241,8 @@ func (c *Collector) Job() scheduler.Job {
 // Deliver drains pending audit records from the durable outbox to the OTLP log
 // sink without polling upstream. It is safe to invoke during graceful shutdown.
 func (c *Collector) Deliver(ctx context.Context) (DeliverResult, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.outboxMu.Lock()
+	defer c.outboxMu.Unlock()
 	return c.deliverLocked(ctx)
 }
 
@@ -251,21 +254,21 @@ func (c *Collector) Collect(ctx context.Context) (CollectResult, error) {
 }
 
 func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) (CollectResult, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.pollMu.Lock()
+	defer c.pollMu.Unlock()
 
 	now := clk().UTC()
 	var result CollectResult
 
 	// Phase 1: Drain pending outbox first so crash recovery replays persisted
 	// records and stalled-sink recovery frees outbox bytes before polling.
-	d1, deliverErr := c.deliverLocked(ctx)
+	d1, deliverErr := c.Deliver(ctx)
 	result.Delivery = d1
 	if deliverErr != nil {
 		if errors.Is(deliverErr, context.Canceled) {
 			return result, deliverErr
 		}
-		if c.outboxPaused {
+		if c.OutboxPaused() {
 			result.OutboxPaused = true
 			c.recordFailure(snapshot.CoverageUnavailable, now, "audit stream paused: outbox full")
 			return result, scheduler.AsTransient(fmt.Errorf("%w: %w", checkpoint.ErrOutboxFull, deliverErr))
@@ -342,6 +345,11 @@ func (c *Collector) collectWithClock(ctx context.Context, clk func() time.Time) 
 	if countErr != nil {
 		c.recordFailure(snapshot.CoverageUnavailable, now, otlp.SanitizeErrorMessage(countErr.Error()))
 		return result, countErr
+	}
+	c.outboxMu.Lock()
+	defer c.outboxMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 	cursorCommitted, deliverErr, commitErr := c.commitIntervalLocked(ctx, eventRecords, counts, initialBoundary, nextCursor, deliverErr, &result)
 	if cursorCommitted {
@@ -517,7 +525,7 @@ func (c *Collector) commitIntervalLocked(
 // pendingEventCounts returns one counter delta per fetched event that the
 // dedup set has not yet recorded, keyed by event ID. Counting only unseen IDs
 // is what keeps overlap replays and restarts from double counting; the caller
-// holds c.mu, so nothing else can commit between this check and the commit.
+// holds pollMu, so no other poll can commit between this check and the commit.
 // It returns nil when no snapshot writer is wired.
 func (c *Collector) pendingEventCounts(collected []sanitizedEvent, observedAt time.Time) (map[string]telemetry.Observation, error) {
 	if c.snapshot == nil {

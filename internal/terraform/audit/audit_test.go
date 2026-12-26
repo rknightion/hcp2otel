@@ -439,7 +439,7 @@ func TestAuditStream_FixtureEndToEndDedicatedAuthAndIsolatedBudget(t *testing.T)
 	budget, err := schedule.NewBudgetFromConfig(
 		config.SchedulerConfig{RequestsPerSecond: 5, OrganizationRunsPerMinute: 10},
 		schedule.WithBudgetClock(clk),
-		schedule.WithCounterWriter(snap),
+		schedule.WithRequestRecorder(snap),
 		schedule.WithExtraOverrides(audit.DefaultBudgetOverride()),
 	)
 	if err != nil {
@@ -921,6 +921,126 @@ func TestAuditStream_CrashDuringDeliveryAndRestartRecovery(t *testing.T) {
 	})
 }
 
+func TestAuditStream_DrainDuringStalledPage(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clk := scheduler.NewFakeClock(now)
+	event := func(n int) map[string]any {
+		return makeAuditEvent(fmt.Sprintf("aud-%d", n), now.Add(time.Duration(n-6)*time.Minute), "run", "run-example", "apply", "user-1")
+	}
+	srv := newProgrammableAuditServer(t, []map[string]any{event(2), event(1)})
+	recv := newLocalLogReceiver(t)
+	recv.SetBehavior(func(int, *collectorlogspb.ExportLogsServiceRequest) logReceiverBehavior {
+		return logReceiverBehavior{httpStatus: http.StatusServiceUnavailable}
+	})
+	snap, _ := snapshot.NewStore(snapshot.WithClock(clk.Now))
+	logs := newTestLogExporter(t, recv.URL(), snap, clk.Now)
+	dir := t.TempDir()
+	stall := make(chan struct{}, 1)
+	waiting := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page[number]") == "2" {
+			select {
+			case <-stall:
+				close(waiting)
+				<-r.Context().Done()
+				return
+			default:
+			}
+		}
+		srv.handleAuditTrail(w, r)
+	}))
+	defer upstream.Close()
+	open := func() (*audit.Collector, *checkpoint.Store) {
+		t.Helper()
+		// Two pending records and three new ones cannot fit together.
+		store, err := checkpoint.Open(dir, &checkpoint.Options{Clock: clk.Now, MaxOutboxBytes: 1800})
+		if err != nil {
+			t.Fatal(err)
+		}
+		col, err := audit.NewCollector(audit.Config{
+			OrganizationID: "org-example", Client: newTestAuditClient(t, upstream.URL, "audit-tok", clk),
+			Checkpoints: store, Logs: logs, Snapshot: snap, Clock: clk.Now, PageSize: 2, DeliveryBatchSize: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return col, store
+	}
+	ctx := t.Context()
+	first, db := open()
+	if res, err := first.Collect(ctx); err == nil || res.Delivery.Remaining != 2 {
+		t.Fatalf("buffer events: %+v, %v", res, err)
+	}
+	srv.SetEvents([]map[string]any{event(5), event(4), event(3), event(2), event(1)})
+	if _, err := first.Collect(ctx); !errors.Is(err, checkpoint.ErrOutboxFull) || !first.OutboxPaused() {
+		t.Fatalf("expected full outbox and paused poll, got %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restart with pending records. The initial drain still fails, then the
+	// sink recovers while the second page is waiting on the upstream.
+	stall <- struct{}{}
+	col, store := open()
+	defer store.Close()
+	pollCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	polled := make(chan error, 1)
+	wg.Go(func() {
+		_, err := col.Collect(pollCtx)
+		polled <- err
+	})
+	select {
+	case <-waiting:
+	case err := <-polled:
+		t.Fatalf("poll ended before page two: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("page two never started")
+	}
+	recv.SetBehavior(nil)
+	drained := make(chan int, 2)
+	for range 2 {
+		wg.Go(func() {
+			res, err := col.Deliver(ctx)
+			if err != nil || res.Remaining != 0 || col.OutboxPaused() {
+				t.Errorf("drain during poll: %+v, %v", res, err)
+			}
+			drained <- res.AckedRecords
+		})
+	}
+	acked := 0
+	for range 2 {
+		select {
+		case n := <-drained:
+			acked += n
+		case <-time.After(3 * time.Second):
+			t.Fatal("outbox drain blocked by stalled audit page")
+		}
+	}
+	cancel()
+	if err := <-polled; !transport.IsCanceled(err) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled poll: %v", err)
+	}
+	cur, ok, err := store.Cursor(col.StreamKey())
+	if acked != 2 || err != nil || !ok || !cur.HighWaterMark.Equal(now.Add(-4*time.Minute)) {
+		t.Fatalf("after cancellation: acked=%d cursor=%+v err=%v", acked, cur, err)
+	}
+	res, err := col.Collect(ctx)
+	if err != nil || res.EventsApplied != 3 || res.Delivery.AckedRecords != 3 {
+		t.Fatalf("resume: %+v, %v", res, err)
+	}
+	var ids []string
+	for _, rec := range recv.AllRecords() {
+		ids = append(ids, logRecordAttrs(rec)["event.id"])
+	}
+	if !slices.Equal(ids, []string{"aud-1", "aud-2", "aud-3", "aud-4", "aud-5"}) {
+		t.Fatalf("delivery order across restart: %v", ids)
+	}
+}
+
 func TestAuditStream_StalledSinkOutboxFullPauseAndRecovery(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	clk := scheduler.NewFakeClock(now)
@@ -1148,16 +1268,17 @@ func TestAuditStream_PartialRejectionParksBatchAndPreservesCursor(t *testing.T) 
 		t.Fatalf("coverage after partial rejection = %q, want partial", st.Coverage)
 	}
 
-	// Verify hcp2otel.export.dropped{signal=logs,reason=partial_rejection} incremented.
+	// The refused records must count as failed exports.
 	rv := snap.Read()
 	foundDrop := false
 	for _, c := range rv.Counters {
-		if c.Observation.Instrument == telemetry.MetricExportDropped && c.Observation.Value >= 1 {
+		if c.Observation.Instrument == telemetry.MetricLogsExported && c.Observation.Value >= 1 &&
+			slices.Contains(c.Observation.Attributes, telemetry.Attribute{Key: telemetry.AttrErrorType, Value: "partial_rejection"}) {
 			foundDrop = true
 		}
 	}
 	if !foundDrop {
-		t.Fatalf("expected hcp2otel.export.dropped counter after partial rejection")
+		t.Fatalf("expected a partial_rejection in the exported log records")
 	}
 
 	// Subsequent healthy tick advances cursor cleanly without re-sending parked events.

@@ -19,6 +19,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/runs"
@@ -169,11 +170,11 @@ func NewCollector(cfg Config) (*Collector, error) {
 		}
 	}
 
-	enfSpec, err := lookupDimensionSpec(cat, telemetry.MetricPolicyCount, telemetry.AttrEnforcement)
+	enfSpec, err := cat.LookupDimensionSpec("policy", telemetry.MetricPolicyCount, telemetry.AttrEnforcement)
 	if err != nil {
 		return nil, err
 	}
-	resSpec, err := lookupDimensionSpec(cat, telemetry.MetricPolicyCount, telemetry.AttrResult)
+	resSpec, err := cat.LookupDimensionSpec("policy", telemetry.MetricPolicyCount, telemetry.AttrResult)
 	if err != nil {
 		return nil, err
 	}
@@ -296,19 +297,6 @@ func enumSpec(vals []string) telemetry.DimensionSpec {
 		Kind:          telemetry.DimensionEnum,
 		AllowedValues: vals,
 	}
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("policy: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("policy: dimension %q missing from instrument %q", key, instrument)
 }
 
 // RegisterClient associates a read-only API transport client with orgName for
@@ -515,7 +503,7 @@ func (c *Collector) PolicySetsJob(org config.OrganizationConfig, client *transpo
 
 	orgID := org.ID
 	if orgID == "" {
-		if inv, ok := c.lookupInventory(org); ok && inv.OrganizationID != "" {
+		if inv, ok := inventory.LookupSnapshot(c.inventory, org); ok && inv.OrganizationID != "" {
 			orgID = inv.OrganizationID
 		}
 	}
@@ -538,7 +526,7 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 
 	orgID := org.ID
 	if orgID == "" {
-		if inv, ok := c.lookupInventory(org); ok && inv.OrganizationID != "" {
+		if inv, ok := inventory.LookupSnapshot(c.inventory, org); ok && inv.OrganizationID != "" {
 			orgID = inv.OrganizationID
 		}
 	}
@@ -897,7 +885,7 @@ func (c *Collector) collectWithOptions(
 	}
 
 	if c.checkpoints != nil {
-		if hasPageCommitWork(pageCommit) {
+		if pageCommit.HasWork() {
 			if _, err := c.checkpoints.CommitPage(streamKey, pageCommit); err != nil {
 				c.requeueRuns(st, queuedRuns)
 				c.recordFailure(ctx, partKey, interval, collectedAt, err)
@@ -997,7 +985,7 @@ func (c *Collector) fetchPolicySets(
 	}
 
 	path := "/api/v2/organizations/" + escapedOrg + "/policy-sets"
-	opts := c.listOptions(transport.WithNotFoundAsHidden())
+	opts := transport.FirstPageOptions(c.pageSize, transport.WithNotFoundAsHidden())
 
 	byID := make(map[string]PolicySetRecord)
 	var orderedIDs []string
@@ -2322,7 +2310,7 @@ func (c *Collector) buildPolicyDecisionEvent(eventID string, chk PolicyCheckReco
 			AttrStage:                    chk.Stage,
 		}
 		if chk.RunID != "" {
-			attrs["run_id"] = chk.RunID
+			attrs[telemetry.AttrRunID] = chk.RunID
 		}
 		if chk.ProjectID != "" {
 			attrs[telemetry.AttrProjectID] = chk.ProjectID
@@ -2361,13 +2349,13 @@ func (c *Collector) buildTaskStageEvent(eventID string, stage TaskStageRecord, o
 	var outbox *checkpoint.OutboxPayload
 	if c.emitDecisionLogs {
 		attrs := map[string]string{
-			telemetry.AttrOrganizationID: stage.OrganizationID,
-			AttrStage:                    stage.Stage,
-			telemetry.AttrStatus:         stage.Status,
-			"resource_type":              "task_stage",
+			telemetry.AttrOrganizationID:    stage.OrganizationID,
+			AttrStage:                       stage.Stage,
+			telemetry.AttrStatus:            stage.Status,
+			string(semconv.ResourceTypeKey): "task_stage",
 		}
 		if stage.RunID != "" {
-			attrs["run_id"] = stage.RunID
+			attrs[telemetry.AttrRunID] = stage.RunID
 		}
 		if stage.ProjectID != "" {
 			attrs[telemetry.AttrProjectID] = stage.ProjectID
@@ -2401,14 +2389,14 @@ func (c *Collector) buildTaskResultEvent(eventID string, res TaskResultRecord, o
 	var outbox *checkpoint.OutboxPayload
 	if c.emitDecisionLogs {
 		attrs := map[string]string{
-			telemetry.AttrOrganizationID: res.OrganizationID,
-			AttrStage:                    res.Stage,
-			telemetry.AttrEnforcement:    res.Enforcement,
-			telemetry.AttrStatus:         res.Status,
-			"resource_type":              "task_result",
+			telemetry.AttrOrganizationID:    res.OrganizationID,
+			AttrStage:                       res.Stage,
+			telemetry.AttrEnforcement:       res.Enforcement,
+			telemetry.AttrStatus:            res.Status,
+			string(semconv.ResourceTypeKey): "task_result",
 		}
 		if res.RunID != "" {
-			attrs["run_id"] = res.RunID
+			attrs[telemetry.AttrRunID] = res.RunID
 		}
 		if res.ProjectID != "" {
 			attrs[telemetry.AttrProjectID] = res.ProjectID
@@ -3312,7 +3300,7 @@ func (c *Collector) resolveOrgContext(
 	st *orgRuntimeState,
 ) (resolvedOrgContext, error) {
 	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
-	inv, hasInv := c.lookupInventory(org)
+	inv, hasInv := inventory.LookupSnapshot(c.inventory, org)
 
 	orgID := org.ID
 	if orgID == "" && hasInv && inv.OrganizationID != "" {
@@ -3346,21 +3334,6 @@ func (c *Collector) resolveOrgContext(
 		inventory:          inv,
 		projectByWorkspace: projByWS,
 	}, nil
-}
-
-func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.OrgInventory, bool) {
-	if c.inventory == nil {
-		return inventory.OrgInventory{}, false
-	}
-	if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok {
-		return snap, true
-	}
-	if org.Name != "" && org.Name != org.EffectiveName() {
-		if snap, ok := c.inventory.Snapshot(org.Name); ok {
-			return snap, true
-		}
-	}
-	return inventory.OrgInventory{}, false
 }
 
 func (c *Collector) clientForOrg(org config.OrganizationConfig) *transport.Client {
@@ -3399,13 +3372,6 @@ func (c *Collector) getOrgState(effectiveName string) *orgRuntimeState {
 	return st
 }
 
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
-}
-
 func (c *Collector) partitionKey(host, orgID string) snapshot.PartitionKey {
 	return snapshot.PartitionKey{
 		Product:        productName,
@@ -3439,16 +3405,6 @@ func (c *Collector) normalizeTime(t time.Time) time.Time {
 		return c.clock().UTC()
 	}
 	return t.UTC()
-}
-
-func hasPageCommitWork(pc checkpoint.PageCommit) bool {
-	return pc.Cursor != nil ||
-		len(pc.Events) > 0 ||
-		len(pc.DedupEntries) > 0 ||
-		len(pc.CounterDeltas) > 0 ||
-		len(pc.Outbox) > 0 ||
-		len(pc.ActiveUpserts) > 0 ||
-		len(pc.ActiveDeletes) > 0
 }
 
 func checkKey(source, id string) string {

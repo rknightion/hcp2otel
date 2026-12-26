@@ -70,14 +70,14 @@ func NewCollector(cfg Config) (*Collector, error) {
 		}
 	}
 
-	statusSpec, err := lookupDimensionSpec(cat, MetricStackDeploymentCount, telemetry.AttrStatus)
+	statusSpec, err := cat.LookupDimensionSpec("stacks", MetricStackDeploymentCount, telemetry.AttrStatus)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := lookupDimensionSpec(cat, MetricStackDeploymentRunCount, telemetry.AttrStatus); err != nil {
+	if _, err := cat.LookupDimensionSpec("stacks", MetricStackDeploymentRunCount, telemetry.AttrStatus); err != nil {
 		return nil, err
 	}
-	outcomeSpec, err := lookupDimensionSpec(cat, MetricStackDeploymentCount, telemetry.AttrOutcome)
+	outcomeSpec, err := cat.LookupDimensionSpec("stacks", MetricStackDeploymentCount, telemetry.AttrOutcome)
 	if err != nil {
 		return nil, err
 	}
@@ -112,19 +112,6 @@ func NewCollector(cfg Config) (*Collector, error) {
 		orgState:                  make(map[string]*orgRuntimeState),
 		published:                 make(map[snapshot.PartitionKey]struct{}),
 	}, nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("stacks: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("stacks: dimension %q missing from instrument %q", key, instrument)
 }
 
 // Collect performs a complete Stacks scan for org using the collector's
@@ -527,7 +514,7 @@ func (c *Collector) fetchStacks(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("fetch stacks for %q: %w", orgName, err)
@@ -793,7 +780,7 @@ func (c *Collector) fetchStackConfigurationIDs(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -840,7 +827,7 @@ func (c *Collector) fetchDeploymentGroupIDs(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -901,7 +888,7 @@ func (c *Collector) fetchDeploymentRuns(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -950,7 +937,7 @@ func (c *Collector) fetchFailedStepCount(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -1053,7 +1040,7 @@ func (c *Collector) fetchStackDeployments(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -1116,7 +1103,7 @@ func (c *Collector) fetchDirectDeploymentRuns(
 			}
 			return nil
 		},
-		c.listOptions()...,
+		transport.FirstPageOptions(c.pageSize)...,
 	)
 	if err != nil {
 		if transport.IsDeniedOrHidden(err) || transport.IsAbsent(err) {
@@ -1543,13 +1530,6 @@ func latestDeploymentRunTimestamp(attrs stackDeploymentRunAttributes) time.Time 
 		}
 	}
 	return latest
-}
-
-func (c *Collector) listOptions(base ...transport.RequestOption) []transport.RequestOption {
-	if c.pageSize > 0 {
-		return append(base, transport.WithPage(1, c.pageSize))
-	}
-	return base
 }
 
 func (c *Collector) recordFailure(

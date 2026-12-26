@@ -295,9 +295,9 @@ webhook:
 
 	// Measure observed collection lag and process RSS while running.
 	var maxCollectionAge float64
-	if mf, ok := promFams["hcp2otel_collection_age_seconds"]; ok {
+	if mf, ok := promFams["io_m7kni_exporter_collector_last_success_timestamp_seconds"]; ok {
 		for _, m := range mf.GetMetric() {
-			if v := m.GetGauge().GetValue(); v > maxCollectionAge {
+			if v := time.Since(time.Unix(int64(m.GetGauge().GetValue()), 0)).Seconds(); v > maxCollectionAge {
 				maxCollectionAge = v
 			}
 		}
@@ -727,12 +727,12 @@ admin:
 		if err != nil {
 			return false
 		}
-		mf, ok := fams["hcp2otel_request_count_total"]
+		mf, ok := fams["http_client_request_duration_seconds"]
 		if !ok {
 			return false
 		}
 		for _, m := range mf.GetMetric() {
-			if PromLabel(m, "status_class") == "429" && m.GetCounter().GetValue() >= 1 {
+			if PromLabel(m, "http_response_status_code") == "429" && m.GetHistogram().GetSampleCount() >= 1 {
 				return true
 			}
 		}

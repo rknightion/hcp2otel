@@ -22,6 +22,7 @@ type storeConfig struct {
 	staleMultiplier int
 	resource        telemetry.Resource
 	hasResource     bool
+	jobSuccess      map[PartitionKey]time.Time
 }
 
 // Option configures a Store created with NewStore.
@@ -40,6 +41,14 @@ func WithCatalogue(cat *telemetry.Catalogue) Option {
 func WithClock(clock Clock) Option {
 	return func(c *storeConfig) {
 		c.clock = clock
+	}
+}
+
+// WithScheduledCollections makes the last-success gauge wait for RecordJobSuccess.
+// For standalone stores a complete publication is the collection itself.
+func WithScheduledCollections() Option {
+	return func(c *storeConfig) {
+		c.jobSuccess = make(map[PartitionKey]time.Time)
 	}
 }
 
@@ -95,7 +104,6 @@ type Store struct {
 	startedAt          time.Time
 	collectorDim       telemetry.DimensionSpec
 	hasCollectorDim    bool
-	hasAgeMetric       bool
 	hasLastSuccess     bool
 	hasStatusMetric    bool
 	statusCoverageVals []string
@@ -109,6 +117,7 @@ type Store struct {
 	// failureClass holds the scheduler's last job result class per partition. It is
 	// in-memory only and absent (none) until a job has reported after a restart.
 	failureClass map[PartitionKey]string
+	jobSuccess   map[PartitionKey]time.Time
 	// orgIDResolver maps a configured organisation name to its immutable ID (empty
 	// while unknown). Scheduler jobs of name-only organisations are keyed by name
 	// until the ID is learned, but partitions are published under the ID.
@@ -144,7 +153,6 @@ func NewStore(opts ...Option) (*Store, error) {
 		}
 	}
 
-	_, hasAge := cfg.catalogue.Lookup(telemetry.MetricCollectionAge)
 	_, hasLastSuccess := cfg.catalogue.Lookup(telemetry.MetricCollectionLastSuccess)
 
 	var collectorDim telemetry.DimensionSpec
@@ -177,6 +185,7 @@ func NewStore(opts ...Option) (*Store, error) {
 		hasFailureMetric:   hasFailure,
 		failureClassVals:   failureClassVals,
 		failureClass:       make(map[PartitionKey]string),
+		jobSuccess:         cfg.jobSuccess,
 		catalogue:          cfg.catalogue,
 		clock:              cfg.clock,
 		staleMultiplier:    cfg.staleMultiplier,
@@ -184,7 +193,6 @@ func NewStore(opts ...Option) (*Store, error) {
 		startedAt:          cfg.clock().UTC(),
 		collectorDim:       collectorDim,
 		hasCollectorDim:    hasCollectorDim,
-		hasAgeMetric:       hasAge,
 		hasLastSuccess:     hasLastSuccess,
 		hasStatusMetric:    hasStatus,
 		statusCoverageVals: statusCoverageVals,
@@ -309,9 +317,20 @@ func (s *Store) RemovePartition(key PartitionKey) bool {
 		return false
 	}
 	delete(s.partitions, key)
+	delete(s.jobSuccess, key)
 	delete(s.failureClass, key)
 	s.generation++
 	return true
+}
+
+// RecordJobSuccess records completion under the published partition key without
+// refreshing its data. A failed job may already have published a new snapshot.
+func (s *Store) RecordJobSuccess(key PartitionKey, completedAt time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.jobSuccess != nil && completedAt.After(s.jobSuccess[key]) {
+		s.jobSuccess[key] = completedAt
+	}
 }
 
 // RecordFailureClass records the scheduler's failure class for the partition's
@@ -430,7 +449,7 @@ func (s *Store) validatePartitionObservations(
 		out = append(out, obs)
 	}
 
-	slices.SortFunc(out, compareObservation)
+	slices.SortFunc(out, telemetry.CompareObservationSeries)
 	return out, nil
 }
 
@@ -653,10 +672,10 @@ func (s *Store) ExportState() CumulativeState {
 	s.mu.RUnlock()
 
 	slices.SortFunc(counters, func(a, b CounterPoint) int {
-		return compareObservation(a.Observation, b.Observation)
+		return telemetry.CompareObservationSeries(a.Observation, b.Observation)
 	})
 	slices.SortFunc(histograms, func(a, b HistogramPoint) int {
-		return compareObservation(a.Observation, b.Observation)
+		return telemetry.CompareObservationSeries(a.Observation, b.Observation)
 	})
 
 	return CumulativeState{
@@ -666,6 +685,12 @@ func (s *Store) ExportState() CumulativeState {
 		Histograms:     histograms,
 	}
 }
+
+// retiredCounters are counters that 0.2 and earlier builds persisted and this one
+// no longer has. Their replacements count something else, so the old totals are
+// dropped. Without this an upgrade fails at startup, because any other unknown
+// name in the state is an error. Remove it once no 0.2 state can be upgraded.
+var retiredCounters = []string{"hcp2otel.request.count", "hcp2otel.export.dropped", "hcp2otel.export.failed"}
 
 // RestoreState validates every counter and histogram in state and atomically
 // replaces the store's cumulative state, preserving each series' original start
@@ -682,6 +707,8 @@ func (s *Store) RestoreState(state CumulativeState) error {
 // name-labelled series, so only state older than StateVersion is filtered.
 // State written by this build is restored whole, because an id can legitimately
 // equal the organisation name.
+//
+// Series of retiredCounters are left out in any version and not counted.
 func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[string]struct{}) (int, error) {
 	now := s.now()
 	fallbackStart := state.StoreStartedAt.UTC()
@@ -695,6 +722,9 @@ func (s *Store) RestoreStateExcluding(state CumulativeState, excludeOrgIDs map[s
 	}
 	nextCounters := make(map[string]*counterRecord, len(state.Counters))
 	for i, cp := range state.Counters {
+		if slices.Contains(retiredCounters, cp.Observation.Instrument) {
+			continue
+		}
 		if _, drop := excludeOrgIDs[cp.Observation.OrganizationID]; drop {
 			dropped++
 			continue
@@ -871,6 +901,7 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 	for _, p := range s.partitions {
 		partitions = append(partitions, p)
 	}
+	jobSuccess := maps.Clone(s.jobSuccess)
 	rawFailureClasses := maps.Clone(s.failureClass)
 	resolveOrgID := s.orgIDResolver
 	counters := make([]CounterPoint, 0, len(s.counters))
@@ -925,10 +956,9 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 		collector string
 	}
 	type collectorRollup struct {
-		coverage       Coverage
-		failureClass   string
-		allHaveSuccess bool
-		oldestSuccess  time.Time
+		coverage      Coverage
+		failureClass  string
+		oldestSuccess time.Time
 	}
 	rollups := make(map[collectorRollupKey]*collectorRollup)
 
@@ -955,14 +985,17 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 				orgID:     p.key.OrganizationID,
 				collector: s.normalizeCollector(p.key.Collector),
 			}
+			success := st.LastSuccessAt
+			if jobSuccess != nil {
+				success = jobSuccess[p.key]
+			}
 			fc := failureClasses[p.key]
 			r, exists := rollups[rk]
 			if !exists {
 				r = &collectorRollup{
-					failureClass:   fc,
-					coverage:       st.Coverage,
-					allHaveSuccess: st.HasSuccess,
-					oldestSuccess:  st.LastSuccessAt,
+					failureClass:  fc,
+					coverage:      st.Coverage,
+					oldestSuccess: success,
 				}
 				rollups[rk] = r
 			} else {
@@ -972,11 +1005,9 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 				if failureClassSeverity(fc) > failureClassSeverity(r.failureClass) {
 					r.failureClass = fc
 				}
-				if !st.HasSuccess {
-					r.allHaveSuccess = false
-					r.oldestSuccess = time.Time{}
-				} else if r.allHaveSuccess && (r.oldestSuccess.IsZero() || st.LastSuccessAt.Before(r.oldestSuccess)) {
-					r.oldestSuccess = st.LastSuccessAt
+				// Zero sorts first: every partition must have succeeded.
+				if success.Before(r.oldestSuccess) {
+					r.oldestSuccess = success
 				}
 			}
 		}
@@ -994,38 +1025,21 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 		return cmp.Compare(a.collector, b.collector)
 	})
 
-	freshnessObs := make([]telemetry.Observation, 0, len(rollupKeys)*(len(s.statusCoverageVals)+len(s.failureClassVals)+2))
+	freshnessObs := make([]telemetry.Observation, 0, len(rollupKeys)*(len(s.statusCoverageVals)+len(s.failureClassVals)+1))
 	for _, rk := range rollupKeys {
 		r := rollups[rk]
 		collectorAttr := telemetry.Attribute{Key: telemetry.AttrCollector, Value: rk.collector}
 
-		if r.allHaveSuccess && !r.oldestSuccess.IsZero() {
-			if s.hasAgeMetric {
-				age := now.Sub(r.oldestSuccess).Seconds()
-				if age < 0 {
-					age = 0
-				}
-				freshnessObs = append(freshnessObs,
-					telemetry.NewGauge(
-						telemetry.MetricCollectionAge,
-						telemetry.ScopeOrganization,
-						rk.orgID,
-						age,
-						collectorAttr,
-					).WithObservedAt(now),
-				)
-			}
-			if s.hasLastSuccess {
-				freshnessObs = append(freshnessObs,
-					telemetry.NewGauge(
-						telemetry.MetricCollectionLastSuccess,
-						telemetry.ScopeOrganization,
-						rk.orgID,
-						unixSecondsFloat(r.oldestSuccess),
-						collectorAttr,
-					).WithObservedAt(now),
-				)
-			}
+		if s.hasLastSuccess && !r.oldestSuccess.IsZero() {
+			freshnessObs = append(freshnessObs,
+				telemetry.NewGauge(
+					telemetry.MetricCollectionLastSuccess,
+					telemetry.ScopeOrganization,
+					rk.orgID,
+					unixSecondsFloat(r.oldestSuccess),
+					collectorAttr,
+				).WithObservedAt(now),
+			)
 		}
 
 		if s.hasStatusMetric {
@@ -1079,13 +1093,13 @@ func (s *Store) ReadAt(now time.Time) *ReadView {
 		gauges = append(gauges, mg.obs)
 	}
 	gauges = append(gauges, freshnessObs...)
-	slices.SortFunc(gauges, compareObservation)
+	slices.SortFunc(gauges, telemetry.CompareObservationSeries)
 
 	slices.SortFunc(counters, func(a, b CounterPoint) int {
-		return compareObservation(a.Observation, b.Observation)
+		return telemetry.CompareObservationSeries(a.Observation, b.Observation)
 	})
 	slices.SortFunc(histograms, func(a, b HistogramPoint) int {
-		return compareObservation(a.Observation, b.Observation)
+		return telemetry.CompareObservationSeries(a.Observation, b.Observation)
 	})
 
 	return &ReadView{

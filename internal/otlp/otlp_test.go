@@ -142,21 +142,20 @@ func attrMapFromProto(kvs []*commonpb.KeyValue) map[string]string {
 	return out
 }
 
-func findDropCounter(view *snapshot.ReadView, signal, reason string) (float64, bool) {
+// exportedPoints returns the count of instrument for errorType. An empty
+// errorType selects the successful exports.
+func exportedPoints(view *snapshot.ReadView, instrument, errorType string) (float64, bool) {
 	for _, cp := range view.Counters {
-		if cp.Observation.Instrument != telemetry.MetricExportDropped {
+		if cp.Observation.Instrument != instrument {
 			continue
 		}
-		var sig, rsn string
+		var got string
 		for _, a := range cp.Observation.Attributes {
-			if a.Key == telemetry.AttrSignal {
-				sig = a.Value
-			}
-			if a.Key == telemetry.AttrReason {
-				rsn = a.Value
+			if a.Key == telemetry.AttrErrorType {
+				got = a.Value
 			}
 		}
-		if sig == signal && rsn == reason {
+		if got == errorType {
 			return cp.Observation.Value, true
 		}
 	}
@@ -459,9 +458,12 @@ func TestLogExporter_PartialRejection_HTTPAndGRPC(t *testing.T) {
 				t.Fatalf("unexpected partial rejection result: %+v", result)
 			}
 
-			drops, ok := findDropCounter(st.Read(), "logs", "partial_rejection")
+			drops, ok := exportedPoints(st.Read(), telemetry.MetricLogsExported, "partial_rejection")
 			if !ok || drops != 1 {
-				t.Fatalf("expected hcp2otel.export.dropped{signal=logs,reason=partial_rejection}=1, got %v (ok=%v)", drops, ok)
+				t.Fatalf("log records refused in a partial success = %v (ok=%v), want 1", drops, ok)
+			}
+			if sent, _ := exportedPoints(st.Read(), telemetry.MetricLogsExported, ""); sent != 1 {
+				t.Fatalf("log records exported = %v, want the 1 the receiver kept", sent)
 			}
 		})
 	}
@@ -646,7 +648,7 @@ func TestMetrics_BackpressureAndNonBlockingScrapes(t *testing.T) {
 		t.Fatalf("concurrent scrapes took too long while OTLP receiver stalled: %v", elapsed)
 	}
 
-	drops, ok := findDropCounter(st.Read(), "metrics", "queue_full")
+	drops, ok := exportedPoints(st.Read(), telemetry.MetricDataPointsExported, "queue_full")
 	if !ok || drops < 1 {
 		t.Fatalf("expected queue_full drop recorded, got %v (ok=%v)", drops, ok)
 	}
@@ -718,7 +720,7 @@ func TestLogs_BufferedQueueBackpressure(t *testing.T) {
 		t.Fatalf("expected ErrQueueFull, got %v", err)
 	}
 
-	drops, ok := findDropCounter(st.Read(), "logs", "queue_full")
+	drops, ok := exportedPoints(st.Read(), telemetry.MetricLogsExported, "queue_full")
 	if !ok || drops != 1 {
 		t.Fatalf("expected logs queue_full=1, got %v (ok=%v)", drops, ok)
 	}
@@ -952,7 +954,7 @@ func TestShutdown_FinalFlushAndBoundedDeadline(t *testing.T) {
 		if elapsed > 500*time.Millisecond {
 			t.Fatalf("shutdown exceeded bounded deadline: %v", elapsed)
 		}
-		drops, ok := findDropCounter(st.Read(), "metrics", "shutdown")
+		drops, ok := exportedPoints(st.Read(), telemetry.MetricDataPointsExported, "shutdown")
 		if !ok || drops < 1 {
 			t.Fatalf("expected shutdown drop accounting, got %v (ok=%v)", drops, ok)
 		}

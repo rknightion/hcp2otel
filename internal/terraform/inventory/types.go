@@ -4,6 +4,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/rknightion/hcp2otel/internal/config"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
@@ -13,6 +14,24 @@ import (
 // to downstream collectors without performing upstream HTTP calls.
 type Provider interface {
 	Snapshot(orgName string) (OrgInventory, bool)
+}
+
+// LookupSnapshot prefers the organisation's effective name and falls back to its
+// configured name when distinct and non-empty. A nil provider or miss returns no snapshot.
+func LookupSnapshot(provider Provider, org config.OrganizationConfig) (OrgInventory, bool) {
+	if provider == nil {
+		return OrgInventory{}, false
+	}
+	name := org.EffectiveName()
+	if snap, ok := provider.Snapshot(name); ok {
+		return snap, true
+	}
+	if org.Name != "" && org.Name != name {
+		if snap, ok := provider.Snapshot(org.Name); ok {
+			return snap, true
+		}
+	}
+	return OrgInventory{}, false
 }
 
 // OrgInventory is an immutable point-in-time snapshot of an organization's

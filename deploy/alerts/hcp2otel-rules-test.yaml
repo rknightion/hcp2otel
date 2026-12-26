@@ -11,10 +11,17 @@ tests:
         values: '1+0x10 0+0x10'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs",coverage="unavailable"}'
         values: '0+0x10 1+0x10'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs"}'
-        values: '60+0x10 420+0x10'
-      - series: 'hcp2otel_export_dropped_total{scope="global",signal="logs",reason="queue_full"}'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs"}'
+        values: '-60+60x10 240+60x10'
+      - series: 'otel_sdk_exporter_log_exported_total{scope="global",otel_component_type="otlp_http_log_exporter",error_type="queue_full"}'
         values: '0+0x5 3+0x15'
+      # Successful exports and failures that keep the records are not drops.
+      - series: 'otel_sdk_exporter_log_exported_total{scope="global",otel_component_type="otlp_http_log_exporter"}'
+        values: '0+50x20'
+      - series: 'otel_sdk_exporter_log_exported_total{scope="global",otel_component_type="otlp_http_log_exporter",error_type="unavailable"}'
+        values: '0+5x20'
+      - series: 'otel_sdk_exporter_metric_data_point_exported_total{scope="global",otel_component_type="otlp_http_metric_exporter"}'
+        values: '0+500x20'
     promql_expr_test:
       - expr: hcp2otel:collector:up{hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs"}
         eval_time: 5m
@@ -59,18 +66,18 @@ tests:
           - exp_labels:
               severity: warning
               component: exporter
-              signal: logs
-              reason: queue_full
+              otel_component_type: otlp_http_log_exporter
+              error_type: queue_full
             exp_annotations:
-              summary: "hcp2otel dropped logs records (queue_full)"
-              description: "hcp2otel dropped or parked 3 logs telemetry records over the last 10m due to queue_full."
+              summary: "hcp2otel lost records in otlp_http_log_exporter (queue_full)"
+              description: "otlp_http_log_exporter dropped or parked 3 telemetry records over the last 10m due to queue_full."
 
   # 1b. A lasting delivery failure alerts; one failed attempt does not.
   - interval: 1m
     input_series:
-      - series: 'hcp2otel_export_failed_total{scope="global",signal="logs",reason="rejected"}'
+      - series: 'otel_sdk_exporter_log_exported_total{scope="global",otel_component_type="otlp_http_log_exporter",error_type="rejected"}'
         values: '0+12x40'
-      - series: 'hcp2otel_export_failed_total{scope="global",signal="logs",reason="unavailable"}'
+      - series: 'otel_sdk_exporter_log_exported_total{scope="global",otel_component_type="otlp_http_log_exporter",error_type="unavailable"}'
         values: '0+0x5 1+0x35'
     alert_rule_test:
       - eval_time: 10m
@@ -82,19 +89,19 @@ tests:
           - exp_labels:
               severity: warning
               component: exporter
-              signal: logs
-              reason: rejected
+              otel_component_type: otlp_http_log_exporter
+              error_type: rejected
             exp_annotations:
               summary: "hcp2otel cannot deliver logs (rejected)"
-              description: "The OTLP receiver has not accepted some logs batches for at least 15m (rejected). The records wait in the outbox, and collection pauses when it is full. The exporter log has the receiver's message."
+              description: "The OTLP receiver has not accepted some log records for at least 15m (rejected). The records wait in the outbox, and collection pauses when it is full. The exporter log has the receiver's message."
 
   # 2. Quiet organization and low-sample guards must never false-fire run failure alerts.
   - interval: 1m
     input_series:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-quiet-02",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x30'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-quiet-02",io_m7kni_exporter_collector_name="runs"}'
-        values: '30+0x30'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-quiet-02",io_m7kni_exporter_collector_name="runs"}'
+        values: '-30+60x30'
       # Zero runs in org-quiet-02:
       - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-quiet-02",outcome="applied",operation="plan_apply"}'
         values: '0+0x30'
@@ -103,8 +110,8 @@ tests:
       # Small-sample org (2 runs, 100% errored -> below min_samples=5):
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-tiny-03",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x30'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-tiny-03",io_m7kni_exporter_collector_name="runs"}'
-        values: '30+0x30'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-tiny-03",io_m7kni_exporter_collector_name="runs"}'
+        values: '-30+60x30'
       - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-tiny-03",outcome="errored",operation="plan_apply"}'
         values: '0+0x5 2+0x25'
     alert_rule_test:
@@ -121,8 +128,8 @@ tests:
     input_series:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x30'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs"}'
-        values: '45+0x30'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs"}'
+        values: '-45+60x30'
       - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-synth-01",outcome="applied",operation="plan_apply"}'
         values: '0+1x30'
       - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-synth-01",outcome="errored",operation="plan_apply"}'
@@ -130,8 +137,8 @@ tests:
       # Stale org with high errors must NOT trigger domain run alerts:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x30'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="runs"}'
-        values: '600+0x30'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="runs"}'
+        values: '-600+60x30'
       - series: 'hcp_terraform_run_completed_total{scope="organization",hcp_organization_id="org-stale-04",outcome="errored",operation="plan_apply"}'
         values: '0+1x30'
     alert_rule_test:
@@ -161,21 +168,21 @@ tests:
     input_series:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="agents",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="agents"}'
-        values: '90+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="agents"}'
+        values: '-90+60x20'
       - series: 'hcp_terraform_agent_pool_saturation_ratio{scope="organization",hcp_organization_id="org-synth-01",pool="apool-synth-01"}'
         values: '1.5+0x20'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs"}'
-        values: '40+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="runs"}'
+        values: '-40+60x20'
       - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-synth-01",phase="queued"}'
         values: '12+0x20'
       # Stale agents org must NOT fire saturation alert:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="agents",coverage="stale"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="agents"}'
-        values: '500+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="agents"}'
+        values: '-500+60x20'
       - series: 'hcp_terraform_agent_pool_saturation_ratio{scope="organization",hcp_organization_id="org-stale-04",pool="apool-stale-01"}'
         values: '2.0+0x20'
     alert_rule_test:
@@ -207,8 +214,8 @@ tests:
     input_series:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="assessments",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="assessments"}'
-        values: '300+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="assessments"}'
+        values: '-300+60x20'
       - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-synth-01",result="stale"}'
         values: '2+0x20'
       - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-synth-01",result="drifted"}'
@@ -216,8 +223,8 @@ tests:
       # Stale assessments collector must suppress domain drift/stale alerts:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="assessments",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="assessments"}'
-        values: '3600+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="assessments"}'
+        values: '-3600+60x20'
       - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-stale-04",result="drifted"}'
         values: '5+0x20'
     alert_rule_test:
@@ -248,22 +255,22 @@ tests:
     input_series:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-rise",io_m7kni_exporter_collector_name="assessments",coverage="healthy"}'
         values: '1+0x62'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-rise",io_m7kni_exporter_collector_name="assessments"}'
-        values: '300+0x62'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-rise",io_m7kni_exporter_collector_name="assessments"}'
+        values: '-300+60x62'
       - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-rise",result="clean"}'
         values: '5+0x29 3+0x32'
       - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-rise",result="assessment_failed"}'
         values: '_x30 2+0x32'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-flat",io_m7kni_exporter_collector_name="assessments",coverage="healthy"}'
         values: '1+0x62'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-flat",io_m7kni_exporter_collector_name="assessments"}'
-        values: '300+0x62'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-flat",io_m7kni_exporter_collector_name="assessments"}'
+        values: '-300+60x62'
       - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-flat",result="assessment_failed"}'
         values: '4+0x62'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale",io_m7kni_exporter_collector_name="assessments",coverage="healthy"}'
         values: '1+0x62'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale",io_m7kni_exporter_collector_name="assessments"}'
-        values: '300+0x29 3600+0x32'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-stale",io_m7kni_exporter_collector_name="assessments"}'
+        values: '-300+60x29 -1800+60x32'
       - series: 'hcp_terraform_assessment_count{scope="organization",hcp_organization_id="org-stale",result="assessment_failed"}'
         values: '1+0x29 4+0x32'
     alert_rule_test:
@@ -289,8 +296,8 @@ tests:
     input_series:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="tokens",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="tokens"}'
-        values: '1200+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="tokens"}'
+        values: '-1200+60x20'
       - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-synth-01",expiry_band="0-7d"}'
         values: '2+0x20'
       - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-synth-01",expiry_band="expired"}'
@@ -298,16 +305,16 @@ tests:
       # Safe bands only + stale tokens org must NOT fire:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-safe-05",io_m7kni_exporter_collector_name="tokens",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-safe-05",io_m7kni_exporter_collector_name="tokens"}'
-        values: '600+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-safe-05",io_m7kni_exporter_collector_name="tokens"}'
+        values: '-600+60x20'
       - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-safe-05",expiry_band="7-30d"}'
         values: '4+0x20'
       - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-safe-05",expiry_band="later"}'
         values: '10+0x20'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="tokens",coverage="denied"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="tokens"}'
-        values: '12000+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-stale-04",io_m7kni_exporter_collector_name="tokens"}'
+        values: '-12000+60x20'
       - series: 'hcp_terraform_token_count{scope="organization",hcp_organization_id="org-stale-04",expiry_band="expired"}'
         values: '3+0x20'
     alert_rule_test:
@@ -338,8 +345,8 @@ tests:
     input_series:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-partial-06",io_m7kni_exporter_collector_name="tokens",coverage="partial"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-partial-06",io_m7kni_exporter_collector_name="tokens"}'
-        values: '60+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-partial-06",io_m7kni_exporter_collector_name="tokens"}'
+        values: '-60+60x20'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="tokens",coverage="healthy"}'
         values: '1+0x20'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-synth-01",io_m7kni_exporter_collector_name="tokens",coverage="partial"}'
@@ -369,8 +376,8 @@ tests:
       # 1) Readable-empty pool with 1 queued run -> fires Hcp2OtelAgentPoolNoOnlineAgents.
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-empty-01",io_m7kni_exporter_collector_name="agents",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-empty-01",io_m7kni_exporter_collector_name="agents"}'
-        values: '60+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-empty-01",io_m7kni_exporter_collector_name="agents"}'
+        values: '-60+60x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-empty-01",pool="apool-empty-01",status="idle"}'
         values: '0+0x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-empty-01",pool="apool-empty-01",status="busy"}'
@@ -389,8 +396,8 @@ tests:
       # 2) Stale-last-agent (still in busy or idle status bucket AND counted in offline) with 1 queued run -> fires.
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-agent-02",io_m7kni_exporter_collector_name="agents",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-agent-02",io_m7kni_exporter_collector_name="agents"}'
-        values: '60+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-stale-agent-02",io_m7kni_exporter_collector_name="agents"}'
+        values: '-60+60x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-busy",status="idle"}'
         values: '0+0x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-agent-02",pool="apool-stale-busy",status="busy"}'
@@ -423,8 +430,8 @@ tests:
       # 3) No demand (queued_runs == 0) -> must NOT fire.
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-nodemand-03",io_m7kni_exporter_collector_name="agents",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-nodemand-03",io_m7kni_exporter_collector_name="agents"}'
-        values: '60+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-nodemand-03",io_m7kni_exporter_collector_name="agents"}'
+        values: '-60+60x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-nodemand-03",pool="apool-nodemand-01",status="idle"}'
         values: '0+0x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-nodemand-03",pool="apool-nodemand-01",status="busy"}'
@@ -443,8 +450,8 @@ tests:
       # 4) Denied or missing capacity (missing agent_count and/or offline metric with queued_runs > 0) -> must NOT fire.
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-missing-cap-04",io_m7kni_exporter_collector_name="agents",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-missing-cap-04",io_m7kni_exporter_collector_name="agents"}'
-        values: '60+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-missing-cap-04",io_m7kni_exporter_collector_name="agents"}'
+        values: '-60+60x20'
       - series: 'hcp_terraform_agent_pool_queued_runs{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-denied-both"}'
         values: '2+0x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-missing-cap-04",pool="apool-missing-offline",status="idle"}'
@@ -467,8 +474,8 @@ tests:
       # 5) Stale or unhealthy collection -> must NOT fire.
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-unhealthy-05",io_m7kni_exporter_collector_name="agents",coverage="partial"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-unhealthy-05",io_m7kni_exporter_collector_name="agents"}'
-        values: '60+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-unhealthy-05",io_m7kni_exporter_collector_name="agents"}'
+        values: '-60+60x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-unhealthy-05",pool="apool-unhealthy-01",status="idle"}'
         values: '0+0x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-unhealthy-05",pool="apool-unhealthy-01",status="busy"}'
@@ -485,8 +492,8 @@ tests:
         values: '1+0x20'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stale-coll-06",io_m7kni_exporter_collector_name="agents",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stale-coll-06",io_m7kni_exporter_collector_name="agents"}'
-        values: '500+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-stale-coll-06",io_m7kni_exporter_collector_name="agents"}'
+        values: '-500+60x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-coll-06",pool="apool-stale-coll-01",status="idle"}'
         values: '0+0x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-stale-coll-06",pool="apool-stale-coll-01",status="busy"}'
@@ -505,8 +512,8 @@ tests:
       # 6) Nonzero saturation preserved: 1 online busy agent + 1 queued run -> ratio 2.0, NoOnlineAgents does NOT fire.
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-online-07",io_m7kni_exporter_collector_name="agents",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-online-07",io_m7kni_exporter_collector_name="agents"}'
-        values: '60+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-online-07",io_m7kni_exporter_collector_name="agents"}'
+        values: '-60+60x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy",status="idle"}'
         values: '0+0x20'
       - series: 'hcp_terraform_agent_count{scope="organization",hcp_organization_id="org-online-07",pool="apool-online-busy",status="busy"}'
@@ -576,22 +583,22 @@ tests:
     input_series:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-pending-08",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-pending-08",io_m7kni_exporter_collector_name="runs"}'
-        values: '40+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-pending-08",io_m7kni_exporter_collector_name="runs"}'
+        values: '-40+60x20'
       - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-pending-08",phase="pending"}'
         values: '12+0x20'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-mixed-09",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-mixed-09",io_m7kni_exporter_collector_name="runs"}'
-        values: '40+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-mixed-09",io_m7kni_exporter_collector_name="runs"}'
+        values: '-40+60x20'
       - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-mixed-09",phase="pending"}'
         values: '6+0x20'
       - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-mixed-09",phase="queued"}'
         values: '6+0x20'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-low-10",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x20'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-low-10",io_m7kni_exporter_collector_name="runs"}'
-        values: '40+0x20'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-low-10",io_m7kni_exporter_collector_name="runs"}'
+        values: '-40+60x20'
       - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-low-10",phase="pending"}'
         values: '4+0x20'
       - series: 'hcp_terraform_run_active{scope="organization",hcp_organization_id="org-low-10",phase="planning"}'
@@ -617,13 +624,13 @@ tests:
 
   # 9. A failing organisation metadata read must be alertable without any organisation label
   # (name-only organisations publish no per-organisation series before their ID resolves).
-  # Sustained 401 responses and no 2xx for the route fire after the 10m hold; a single blip,
-  # 2xx-only traffic and failures that still alternate with successes must not.
+  # Sustained 401 responses and no success for the route fire after the 10m hold; a single blip,
+  # traffic without errors and failures that still alternate with successes must not.
   - interval: 1m
     input_series:
-      - series: 'hcp2otel_request_count_total{scope="global",route_template="organizations",status_class="4xx"}'
+      - series: 'http_client_request_duration_seconds_count{scope="global",route_template="organizations",http_response_status_code="401",error_type="401"}'
         values: '0+1x40'
-      - series: 'hcp2otel_request_count_total{scope="global",route_template="organizations",status_class="2xx"}'
+      - series: 'http_client_request_duration_seconds_count{scope="global",route_template="organizations",http_response_status_code="200"}'
         values: '5+1x40'
     alert_rule_test:
       - eval_time: 30m
@@ -635,7 +642,7 @@ tests:
 
   - interval: 1m
     input_series:
-      - series: 'hcp2otel_request_count_total{scope="global",route_template="organizations",status_class="4xx"}'
+      - series: 'http_client_request_duration_seconds_count{scope="global",route_template="organizations",http_response_status_code="401",error_type="401"}'
         values: '0+1x40'
     alert_rule_test:
       - eval_time: 5m
@@ -653,7 +660,7 @@ tests:
 
   - interval: 1m
     input_series:
-      - series: 'hcp2otel_request_count_total{scope="global",route_template="organizations",status_class="5xx"}'
+      - series: 'http_client_request_duration_seconds_count{scope="global",route_template="organizations",http_response_status_code="503",error_type="503"}'
         values: '0+1x40'
     alert_rule_test:
       - eval_time: 30m
@@ -666,12 +673,12 @@ tests:
               summary: "hcp2otel cannot read its organisation metadata"
               description: "Organisation metadata reads (global route organizations) failed without any success for 15m. Name-only organisations publish no per-organisation series until the read succeeds, so check the token, the configured organisation name and HCP availability; /status shows the failing job."
 
-  # Single blip (one 5xx, then nothing) and 2xx-only traffic stay quiet.
+  # Single blip (one 5xx, then nothing) and errors on another route stay quiet.
   - interval: 1m
     input_series:
-      - series: 'hcp2otel_request_count_total{scope="global",route_template="organizations",status_class="5xx"}'
+      - series: 'http_client_request_duration_seconds_count{scope="global",route_template="organizations",http_response_status_code="503",error_type="503"}'
         values: '0+0x5 1+0x35'
-      - series: 'hcp2otel_request_count_total{scope="global",route_template="repositories",status_class="4xx"}'
+      - series: 'http_client_request_duration_seconds_count{scope="global",route_template="repositories",http_response_status_code="401",error_type="401"}'
         values: '0+1x40'
     alert_rule_test:
       - eval_time: 10m
@@ -797,8 +804,8 @@ tests:
     input_series:
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-stuck-11",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x30'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-stuck-11",io_m7kni_exporter_collector_name="runs"}'
-        values: '40+0x30'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-stuck-11",io_m7kni_exporter_collector_name="runs"}'
+        values: '-40+60x30'
       - series: 'hcp_terraform_run_active_oldest_age_seconds{scope="organization",hcp_organization_id="org-stuck-11",phase="awaiting_confirmation"}'
         values: '15000+60x30'
       - series: 'hcp_terraform_run_active_oldest_age_seconds{scope="organization",hcp_organization_id="org-stuck-11",phase="pending"}'
@@ -807,8 +814,8 @@ tests:
         values: '90000+60x30'
       - series: 'hcp2otel_collection_status{scope="organization",hcp_organization_id="org-staleage-12",io_m7kni_exporter_collector_name="runs",coverage="healthy"}'
         values: '1+0x30'
-      - series: 'hcp2otel_collection_age_seconds{scope="organization",hcp_organization_id="org-staleage-12",io_m7kni_exporter_collector_name="runs"}'
-        values: '3600+0x30'
+      - series: 'io_m7kni_exporter_collector_last_success_timestamp_seconds{scope="organization",hcp_organization_id="org-staleage-12",io_m7kni_exporter_collector_name="runs"}'
+        values: '-3600+60x30'
       - series: 'hcp_terraform_run_active_oldest_age_seconds{scope="organization",hcp_organization_id="org-staleage-12",phase="pending"}'
         values: '90000+60x30'
     alert_rule_test:

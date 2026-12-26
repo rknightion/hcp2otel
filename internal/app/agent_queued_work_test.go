@@ -164,14 +164,16 @@ func TestService_AgentPoolQueuedRunsAndSaturationFromRunsSnapshot(t *testing.T) 
 		return okWS && ws == 1 && okRun && pending == 2
 	})
 
+	// Judge the scrape that showed them. Agent gauges last only three intervals
+	// (900 ms here), so on a busy machine a later scrape may no longer have them.
+	var fams map[string]*dto.MetricFamily
 	waitUntil(t, 10*time.Second, "queued_runs for both agent pools", func() bool {
-		fams, _ := scrapePrometheus(t, svc.PrometheusURL())
+		fams, _ = scrapePrometheus(t, svc.PrometheusURL())
 		_, okBusy := promPoolGauge(fams, "hcp_terraform_agent_pool_queued_runs", orgID, "apool-busy")
 		_, okEmpty := promPoolGauge(fams, "hcp_terraform_agent_pool_queued_runs", orgID, "apool-empty")
 		return okBusy && okEmpty
 	})
 
-	fams, _ := scrapePrometheus(t, svc.PrometheusURL())
 	for pool, want := range map[string]float64{"apool-busy": 1, "apool-empty": 1} {
 		if got, ok := promPoolGauge(fams, "hcp_terraform_agent_pool_queued_runs", orgID, pool); !ok || got != want {
 			t.Errorf("queued_runs{pool=%s} = %v (present=%v), want %v", pool, got, ok, want)

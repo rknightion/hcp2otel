@@ -220,7 +220,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 }
 
 func loadCatalogueSpecs(cat *telemetry.Catalogue) (catalogueSpecs, error) {
-	currencySpec, err := lookupDimensionSpec(cat, telemetry.MetricCostDelta, telemetry.AttrCurrency)
+	currencySpec, err := cat.LookupDimensionSpec("cost", telemetry.MetricCostDelta, telemetry.AttrCurrency)
 	if err != nil {
 		return catalogueSpecs{}, err
 	}
@@ -228,7 +228,7 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (catalogueSpecs, error) {
 		currency: currencySpec,
 	}
 	if _, ok := cat.Lookup(MetricCostEstimateCount); ok {
-		statusSpec, err := lookupDimensionSpec(cat, MetricCostEstimateCount, telemetry.AttrStatus)
+		statusSpec, err := cat.LookupDimensionSpec("cost", MetricCostEstimateCount, telemetry.AttrStatus)
 		if err != nil {
 			return catalogueSpecs{}, err
 		}
@@ -236,31 +236,18 @@ func loadCatalogueSpecs(cat *telemetry.Catalogue) (catalogueSpecs, error) {
 		specs.hasCountMetric = true
 	}
 	if _, ok := cat.Lookup(MetricCostPrior); ok {
-		if _, err := lookupDimensionSpec(cat, MetricCostPrior, telemetry.AttrCurrency); err != nil {
+		if _, err := cat.LookupDimensionSpec("cost", MetricCostPrior, telemetry.AttrCurrency); err != nil {
 			return catalogueSpecs{}, err
 		}
 		specs.hasPriorMetric = true
 	}
 	if _, ok := cat.Lookup(MetricCostProposed); ok {
-		if _, err := lookupDimensionSpec(cat, MetricCostProposed, telemetry.AttrCurrency); err != nil {
+		if _, err := cat.LookupDimensionSpec("cost", MetricCostProposed, telemetry.AttrCurrency); err != nil {
 			return catalogueSpecs{}, err
 		}
 		specs.hasProposedMetric = true
 	}
 	return specs, nil
-}
-
-func lookupDimensionSpec(cat *telemetry.Catalogue, instrument, key string) (telemetry.DimensionSpec, error) {
-	inst, ok := cat.Lookup(instrument)
-	if !ok {
-		return telemetry.DimensionSpec{}, fmt.Errorf("cost: instrument %q missing from catalogue", instrument)
-	}
-	for _, d := range inst.Dimensions {
-		if d.Key == key {
-			return d, nil
-		}
-	}
-	return telemetry.DimensionSpec{}, fmt.Errorf("cost: dimension %q missing from instrument %q", key, instrument)
 }
 
 // FinancialDetailEnabled reports whether monetary amounts are emitted.
@@ -290,7 +277,7 @@ func (c *Collector) OnRunsChanged(_ context.Context, org config.OrganizationConf
 	}
 	effectiveName := org.EffectiveName()
 	st := c.getOrgState(effectiveName)
-	inv, hasInv := c.lookupInventory(org)
+	inv, hasInv := inventory.LookupSnapshot(c.inventory, org)
 
 	st.stateMu.Lock()
 	defer st.stateMu.Unlock()
@@ -482,6 +469,8 @@ func (c *Collector) CollectAt(
 	}
 
 	toFetch := c.popPendingBatch(st)
+	// Compact earlier unresolved items into the consumed prefix for cancellation recovery.
+	unresolved := toFetch[:0]
 
 	var (
 		attempted        int
@@ -498,11 +487,11 @@ func (c *Collector) CollectAt(
 		deniedItems      []pendingFetch
 	)
 
-	for idx, item := range toFetch {
+	for ; len(toFetch) > 0; toFetch = toFetch[1:] {
 		if ctx.Err() != nil {
-			c.requeueFront(st, append([]pendingFetch{item}, toFetch[idx+1:]...))
-			return CollectResult{}, ctx.Err()
+			break
 		}
+		item := toFetch[0]
 
 		// Skip duplicate fetch if an earlier item in the batch already resolved
 		// this cost estimate to a terminal status.
@@ -535,8 +524,7 @@ func (c *Collector) CollectAt(
 		}
 
 		if ctx.Err() != nil {
-			c.requeueFront(st, append([]pendingFetch{item}, toFetch[idx+1:]...))
-			return CollectResult{}, ctx.Err()
+			break
 		}
 
 		var te *transport.Error
@@ -546,24 +534,27 @@ func (c *Collector) CollectAt(
 			c.recordUnavailable404(st, item, collectedAt)
 			continue
 		}
-		if transport.IsDenied(err) {
-			failed++
+		failed++
+		switch {
+		case transport.IsDenied(err):
 			sawDenied = true
 			lastDeniedErr = sanitizeTransportError(err)
 			deniedItems = append(deniedItems, item)
-			continue
-		}
-		if transport.IsRetryable(err) {
-			failed++
+		case transport.IsRetryable(err):
 			sawTransient = true
 			lastTransientErr = sanitizeTransportError(err)
 			retryItems = append(retryItems, item)
+		default:
+			sawMalformed = true
+			c.applyNonFetchStatus(st, item, StatusUnknown, false, collectedAt)
 			continue
 		}
+		unresolved = append(unresolved, item)
+	}
 
-		failed++
-		sawMalformed = true
-		c.applyNonFetchStatus(st, item, StatusUnknown, false, collectedAt)
+	if len(toFetch) > 0 {
+		c.requeueFront(st, append(unresolved, toFetch...))
+		return CollectResult{}, ctx.Err()
 	}
 
 	if len(retryItems) > 0 {
@@ -609,7 +600,7 @@ func (c *Collector) CollectAt(
 	}
 
 	if c.shouldReconcileInventory(rc, collectedAt) {
-		c.reconcileTrackedRunsWithInventory(st, rc.inventory.Workspaces)
+		c.reconcileTrackedRunsWithInventory(st, rc.inventory)
 	}
 
 	if err := c.persistOrgState(st, streamKey, collectedAt); err != nil {
@@ -680,7 +671,7 @@ func (c *Collector) Job(org config.OrganizationConfig, client *transport.Client,
 
 	orgID := org.ID
 	if orgID == "" {
-		if inv, ok := c.lookupInventory(org); ok && inv.OrganizationID != "" {
+		if inv, ok := inventory.LookupSnapshot(c.inventory, org); ok && inv.OrganizationID != "" {
 			orgID = inv.OrganizationID
 		}
 	}
@@ -943,7 +934,7 @@ func (c *Collector) resolveOrgContext(
 	collectedAt time.Time,
 ) (resolvedOrgContext, error) {
 	host := schedule.Host(client.Origin(), org.EffectiveAPIURL())
-	inv, hasInv := c.lookupInventory(org)
+	inv, hasInv := inventory.LookupSnapshot(c.inventory, org)
 
 	st.stateMu.Lock()
 	orgID := org.ID
@@ -987,21 +978,6 @@ func (c *Collector) resolveOrgContext(
 		inventory:          inv,
 		projectByWorkspace: projByWS,
 	}, nil
-}
-
-func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.OrgInventory, bool) {
-	if c.inventory == nil {
-		return inventory.OrgInventory{}, false
-	}
-	if snap, ok := c.inventory.Snapshot(org.EffectiveName()); ok {
-		return snap, true
-	}
-	if org.Name != "" && org.Name != org.EffectiveName() {
-		if snap, ok := c.inventory.Snapshot(org.Name); ok {
-			return snap, true
-		}
-	}
-	return inventory.OrgInventory{}, false
 }
 
 func (c *Collector) snapshotRecords(
@@ -1513,15 +1489,24 @@ func (c *Collector) shouldReconcileInventory(rc resolvedOrgContext, collectedAt 
 	return true
 }
 
-func (c *Collector) reconcileTrackedRunsWithInventory(st *orgRuntimeState, visibleWorkspaces map[string]inventory.WorkspaceRecord) {
+func (c *Collector) reconcileTrackedRunsWithInventory(st *orgRuntimeState, inv inventory.OrgInventory) {
 	st.stateMu.Lock()
 	defer st.stateMu.Unlock()
 
-	for runID, tr := range st.trackedRuns {
-		if tr.WorkspaceID == "" {
-			continue
+	// An inventory can only say a workspace is deleted if it does not list it
+	// and started after the run was seen. CollectedAt is the start of the scan.
+	// A run walk that began before the scan can report a run created after it,
+	// so the creation time counts too.
+	deleted := func(workspaceID string, createdAt, observedAt time.Time) bool {
+		if workspaceID == "" || createdAt.After(inv.CollectedAt) || observedAt.After(inv.CollectedAt) {
+			return false
 		}
-		if _, exists := visibleWorkspaces[tr.WorkspaceID]; !exists {
+		_, listed := inv.Workspaces[workspaceID]
+		return !listed
+	}
+
+	for runID, tr := range st.trackedRuns {
+		if deleted(tr.WorkspaceID, tr.CreatedAt, tr.ObservedAt) {
 			delete(st.trackedRuns, runID)
 		}
 	}
@@ -1529,11 +1514,13 @@ func (c *Collector) reconcileTrackedRunsWithInventory(st *orgRuntimeState, visib
 	if len(st.pendingQueue) > 0 {
 		kept := st.pendingQueue[:0]
 		for _, item := range st.pendingQueue {
-			if item.WorkspaceID != "" {
-				if _, exists := visibleWorkspaces[item.WorkspaceID]; !exists {
-					delete(st.queuedKeys, dedupKey{CostEstimateID: item.CostEstimateID, RunStatus: item.RunStatus})
-					continue
-				}
+			var createdAt time.Time
+			if tr := st.trackedRuns[item.RunID]; tr != nil {
+				createdAt = tr.CreatedAt
+			}
+			if deleted(item.WorkspaceID, createdAt, item.QueuedAt) {
+				delete(st.queuedKeys, dedupKey{CostEstimateID: item.CostEstimateID, RunStatus: item.RunStatus})
+				continue
 			}
 			kept = append(kept, item)
 		}

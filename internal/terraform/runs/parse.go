@@ -2,12 +2,12 @@ package runs
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/terraform/timestamps"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
 
@@ -89,9 +89,9 @@ func decodeRunResource(
 	tfPolicyEvalIDs := item.RelationshipIDs("tf-policy-evaluations")
 	taskStageIDs := item.RelationshipIDs("task-stages")
 
-	createdAt := parseOptionalTime(attrs.CreatedAt)
-	updatedAt := parseOptionalTime(attrs.UpdatedAt)
-	canceledAt := parseOptionalTime(attrs.CanceledAt)
+	createdAt := timestamps.ParseOptional(attrs.CreatedAt)
+	updatedAt := timestamps.ParseOptional(attrs.UpdatedAt)
+	canceledAt := timestamps.ParseOptional(attrs.CanceledAt)
 	st := parseStatusTimestamps(attrs.StatusTimestamps)
 
 	rec := RunRecord{
@@ -134,20 +134,6 @@ func decodeRunResource(
 	return rec, nil
 }
 
-func parseOptionalTime(raw string) time.Time {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return time.Time{}
-	}
-	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-		return t.UTC()
-	}
-	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
-		return t.UTC()
-	}
-	return time.Time{}
-}
-
 func parseStatusTimestamps(raw map[string]string) StatusTimestamps {
 	if len(raw) == 0 {
 		return StatusTimestamps{}
@@ -155,7 +141,7 @@ func parseStatusTimestamps(raw map[string]string) StatusTimestamps {
 	var st StatusTimestamps
 	parsed := make(map[string]time.Time, len(raw))
 	for k, v := range raw {
-		ts := parseOptionalTime(v)
+		ts := timestamps.ParseOptional(v)
 		if ts.IsZero() {
 			continue
 		}
@@ -281,7 +267,7 @@ func computeRunDurations(rec RunRecord) RunDurations {
 	queueInvalid := false
 
 	if !st.PlanQueuedAt.IsZero() && !st.PlanningAt.IsZero() {
-		if d, ok := orderedDurationSeconds(st.PlanQueuedAt, st.PlanningAt); ok {
+		if d, ok := timestamps.OrderedDurationSeconds(st.PlanQueuedAt, st.PlanningAt); ok {
 			queueTotal += d
 			hasQueue = true
 		} else {
@@ -289,7 +275,7 @@ func computeRunDurations(rec RunRecord) RunDurations {
 		}
 	}
 	if !st.ApplyQueuedAt.IsZero() && !st.ApplyingAt.IsZero() {
-		if d, ok := orderedDurationSeconds(st.ApplyQueuedAt, st.ApplyingAt); ok {
+		if d, ok := timestamps.OrderedDurationSeconds(st.ApplyQueuedAt, st.ApplyingAt); ok {
 			queueTotal += d
 			hasQueue = true
 		} else {
@@ -302,14 +288,14 @@ func computeRunDurations(rec RunRecord) RunDurations {
 
 	// Plan execution: planned-at - planning-at.
 	if !st.PlanningAt.IsZero() && !st.PlannedAt.IsZero() {
-		if d, ok := orderedDurationSeconds(st.PlanningAt, st.PlannedAt); ok {
+		if d, ok := timestamps.OrderedDurationSeconds(st.PlanningAt, st.PlannedAt); ok {
 			out.PlanSeconds = floatPtr(d)
 		}
 	}
 
 	// Apply execution: applied-at - applying-at.
 	if !st.ApplyingAt.IsZero() && !st.AppliedAt.IsZero() {
-		if d, ok := orderedDurationSeconds(st.ApplyingAt, st.AppliedAt); ok {
+		if d, ok := timestamps.OrderedDurationSeconds(st.ApplyingAt, st.AppliedAt); ok {
 			out.ApplySeconds = floatPtr(d)
 		}
 	}
@@ -325,7 +311,7 @@ func computeRunDurations(rec RunRecord) RunDurations {
 			startAt = st.PlanQueuedAt
 		}
 		if !startAt.IsZero() && !hasLaterMilestone(st.Raw, terminalAt) {
-			if d, ok := orderedDurationSeconds(startAt, terminalAt); ok {
+			if d, ok := timestamps.OrderedDurationSeconds(startAt, terminalAt); ok {
 				out.TotalSeconds = floatPtr(d)
 			}
 		}
@@ -341,17 +327,6 @@ func hasLaterMilestone(raw map[string]time.Time, terminalAt time.Time) bool {
 		}
 	}
 	return false
-}
-
-func orderedDurationSeconds(start, end time.Time) (float64, bool) {
-	if start.IsZero() || end.IsZero() || end.Before(start) {
-		return 0, false
-	}
-	secs := end.Sub(start).Seconds()
-	if math.IsNaN(secs) || math.IsInf(secs, 0) || secs < 0 {
-		return 0, false
-	}
-	return secs, true
 }
 
 func floatPtr(v float64) *float64 {

@@ -64,11 +64,11 @@ func WithBudgetClock(clk scheduler.Clock) BudgetOption {
 	}
 }
 
-// WithCounterWriter attaches a CounterWriter (such as *snapshot.Store) to
-// record hcp2otel.request.count on every observed HTTP attempt.
-func WithCounterWriter(w scheduler.CounterWriter) BudgetOption {
+// WithRequestRecorder attaches a RequestRecorder (such as *snapshot.Store) that
+// receives the duration of every observed HTTP attempt.
+func WithRequestRecorder(r scheduler.RequestRecorder) BudgetOption {
 	return func(c *scheduler.BudgetConfig) {
-		c.CounterWriter = w
+		c.RequestRecorder = r
 	}
 }
 
@@ -121,7 +121,7 @@ func NewBudgetFromConfig(cfg config.SchedulerConfig, opts ...BudgetOption) (*sch
 type AdapterOption func(*TransportAdapter)
 
 // WithOrganizationIDs maps configured organisation names/aliases to immutable
-// organisation IDs for hcp2otel.request.count emission.
+// organisation IDs for the request duration metric.
 func WithOrganizationIDs(orgIDByName map[string]string) AdapterOption {
 	return func(a *TransportAdapter) {
 		a.orgIDByName = maps.Clone(orgIDByName)
@@ -175,13 +175,13 @@ func (a *TransportAdapter) Acquire(ctx context.Context, meta transport.RequestMe
 
 // ObserveRequest implements transport.RequestObserver so 429 Retry-After /
 // X-RateLimit-Reset responses pause shared buckets globally and every attempt
-// increments hcp2otel.request.count when a CounterWriter is configured.
+// is recorded in http.client.request.duration when a RequestRecorder is configured.
 func (a *TransportAdapter) ObserveRequest(ctx context.Context, event transport.RequestEvent) {
 	if a == nil || a.budget == nil {
 		return
 	}
 	// The organisation name is never used as an ID: until the immutable ID
-	// is known the request is counted at global scope.
+	// is known the request is recorded at global scope.
 	orgID := a.orgIDByName[event.Organization]
 	if orgID == "" && a.resolveOrgID != nil {
 		orgID = a.resolveOrgID(event.Organization)
@@ -193,7 +193,10 @@ func (a *TransportAdapter) ObserveRequest(ctx context.Context, event transport.R
 		Source:         string(event.AuthScope),
 		RouteTemplate:  event.RouteTemplate,
 		PathTemplate:   event.PathTemplate,
-		StatusClass:    event.StatusClass,
+		Method:         event.Method,
+		ServerAddress:  event.ServerAddress,
+		ServerPort:     event.ServerPort,
+		ErrorType:      requestErrorType(event),
 		StatusCode:     event.StatusCode,
 		RateLimited:    event.StatusCode == http.StatusTooManyRequests || event.ErrorClass == transport.ClassRateLimited,
 		RetryAfter:     event.RetryAfter,
@@ -203,6 +206,15 @@ func (a *TransportAdapter) ObserveRequest(ctx context.Context, event transport.R
 		Page:           event.Page,
 		Err:            event.Err,
 	})
+}
+
+// requestErrorType returns the error.type the HTTP metric conventions ask for: the
+// status code of an error response, otherwise the class of the failure.
+func requestErrorType(event transport.RequestEvent) string {
+	if event.StatusCode >= http.StatusBadRequest {
+		return telemetry.ResponseStatusCode(event.StatusCode)
+	}
+	return string(event.ErrorClass)
 }
 
 // CountReadError is a transport.ReadErrorHook that counts a failed read against

@@ -219,6 +219,17 @@ type PageCommit struct {
 	Retention *RetentionPolicy
 }
 
+// HasWork reports whether the page carries any mutations beyond retention pruning.
+func (pc PageCommit) HasWork() bool {
+	return pc.Cursor != nil ||
+		len(pc.Events) > 0 ||
+		len(pc.DedupEntries) > 0 ||
+		len(pc.CounterDeltas) > 0 ||
+		len(pc.Outbox) > 0 ||
+		len(pc.ActiveUpserts) > 0 ||
+		len(pc.ActiveDeletes) > 0
+}
+
 // CommitResult summarizes an atomic CommitPage operation.
 type CommitResult struct {
 	AppliedEvents   int
@@ -268,6 +279,8 @@ type StoreStats struct {
 // FaultHooks injects deterministic crash and storage faults at transaction
 // boundaries for testing. Leave nil in production.
 type FaultHooks struct {
+	// AfterOutboxPeek reports envelopes decoded in a single peek transaction.
+	AfterOutboxPeek func(int)
 	// BeforeCommit runs inside a write transaction after all mutations are staged
 	// and immediately before tx.Commit(). Returning an error rolls back the tx.
 	BeforeCommit func() error

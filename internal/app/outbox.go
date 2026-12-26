@@ -9,6 +9,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/checkpoint"
 	"github.com/rknightion/hcp2otel/internal/otlp"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/audit"
 	"github.com/rknightion/hcp2otel/internal/terraform/policy"
 	"github.com/rknightion/hcp2otel/internal/terraform/rundetail"
@@ -99,34 +100,18 @@ func (s *Service) DrainOutbox(ctx context.Context) (DrainOutboxResult, error) {
 
 func (s *Service) drainRunTransitionStream(ctx context.Context, streamKey checkpoint.StreamKey) (DrainOutboxResult, error) {
 	var total DrainOutboxResult
+	var after uint64
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
 
-		records, err := s.checkpoints.PeekOutbox(streamKey, 0)
+		batch, next, err := s.checkpoints.PeekOutboxAfter(streamKey, after, outboxDrainBatchSize,
+			runs.OutboxKindRunTransition, policy.OutboxKindPolicyDecision, policy.OutboxKindTaskOutcome,
+			rundetail.OutboxKindPlanStatus, rundetail.OutboxKindApplyStatus, rundetail.OutboxKindConfigVersionStatus)
 		if err != nil {
 			return total, fmt.Errorf("app: peek outbox %s: %w", streamKey, err)
-		}
-
-		batch := make([]checkpoint.OutboxRecord, 0, min(len(records), outboxDrainBatchSize))
-		for _, rec := range records {
-			// NEVER touch runs.OutboxKindRunMetricDelta or unknown/audit kinds here.
-			switch rec.Payload.Kind {
-			case runs.OutboxKindRunTransition,
-				policy.OutboxKindPolicyDecision,
-				policy.OutboxKindTaskOutcome,
-				rundetail.OutboxKindPlanStatus,
-				rundetail.OutboxKindApplyStatus,
-				rundetail.OutboxKindConfigVersionStatus:
-			default:
-				continue
-			}
-			batch = append(batch, rec)
-			if len(batch) >= outboxDrainBatchSize {
-				break
-			}
 		}
 		if len(batch) == 0 {
 			return total, nil
@@ -169,6 +154,7 @@ func (s *Service) drainRunTransitionStream(ctx context.Context, streamKey checkp
 			}
 			return total, exportErr
 		}
+		after = next
 	}
 }
 
@@ -191,7 +177,7 @@ func rundetailOutboxToLogEvent(rec checkpoint.OutboxRecord) otlp.LogEvent {
 	if orgID == "" {
 		orgID = rec.Stream.Organization
 	}
-	status := strings.TrimSpace(attrs["status"])
+	status := strings.TrimSpace(attrs[telemetry.AttrStatus])
 	outcome := strings.TrimSpace(attrs[telemetry.AttrOutcome])
 	if outcome == "" {
 		outcome = status
@@ -215,18 +201,18 @@ func rundetailOutboxToLogEvent(rec checkpoint.OutboxRecord) otlp.LogEvent {
 	var eventName, action, body string
 	switch rec.Payload.Kind {
 	case rundetail.OutboxKindPlanStatus:
-		eventName = "hcp.terraform.plan.status"
+		eventName = semconv.TerraformPlanStatusEvent
 		action = "plan_" + status
 		body = "plan " + status
 	case rundetail.OutboxKindApplyStatus:
-		eventName = "hcp.terraform.apply.status"
+		eventName = semconv.TerraformApplyStatusEvent
 		action = "apply_" + status
 		body = "apply " + status
 	default:
-		eventName = "hcp.terraform.configuration_version.status"
+		eventName = semconv.TerraformConfigurationVersionStatusEvent
 		action = "configuration_version_" + status
 		body = "configuration version " + status
-		if failureReason := strings.TrimSpace(attrs["failure_reason"]); failureReason != "" {
+		if failureReason := strings.TrimSpace(attrs[rundetail.AttrFailureReason]); failureReason != "" {
 			body += " (" + failureReason + ")"
 			severity = otlp.SeverityError
 		}
@@ -281,7 +267,7 @@ func policyDecisionOutboxToLogEvent(rec checkpoint.OutboxRecord) otlp.LogEvent {
 
 	return otlp.LogEvent{
 		EventID:        rec.Payload.EventID,
-		EventName:      "hcp.terraform.policy.decision",
+		EventName:      semconv.TerraformPolicyDecisionEvent,
 		SourceTime:     rec.Payload.SourceTime,
 		ObservedTime:   rec.Payload.ObservedTime,
 		OrganizationID: orgID,
@@ -328,7 +314,7 @@ func taskOutcomeOutboxToLogEvent(rec checkpoint.OutboxRecord) otlp.LogEvent {
 
 	return otlp.LogEvent{
 		EventID:        rec.Payload.EventID,
-		EventName:      "hcp.terraform.task.outcome",
+		EventName:      semconv.TerraformTaskOutcomeEvent,
 		SourceTime:     rec.Payload.SourceTime,
 		ObservedTime:   rec.Payload.ObservedTime,
 		OrganizationID: orgID,
@@ -348,7 +334,7 @@ func runTransitionOutboxToLogEvent(rec checkpoint.OutboxRecord) otlp.LogEvent {
 	if orgID == "" {
 		orgID = rec.Stream.Organization
 	}
-	status := strings.TrimSpace(attrs["status"])
+	status := strings.TrimSpace(attrs[telemetry.AttrStatus])
 	outcome := strings.TrimSpace(attrs[telemetry.AttrOutcome])
 
 	extra := make(map[string]string, len(attrs))
@@ -376,7 +362,7 @@ func runTransitionOutboxToLogEvent(rec checkpoint.OutboxRecord) otlp.LogEvent {
 
 	return otlp.LogEvent{
 		EventID:        rec.Payload.EventID,
-		EventName:      "hcp.terraform.run.transition",
+		EventName:      semconv.TerraformRunTransitionEvent,
 		SourceTime:     rec.Payload.SourceTime,
 		ObservedTime:   rec.Payload.ObservedTime,
 		OrganizationID: orgID,

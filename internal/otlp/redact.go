@@ -193,13 +193,13 @@ func isForbiddenTelemetryKey(key string) bool {
 
 func isReservedLogKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "event.id", "event_id",
+	case telemetry.AttrEventID, "event_id",
 		telemetry.AttrOrganizationID, "organization_id",
 		telemetry.AttrProjectID, "project_id",
 		telemetry.AttrWorkspaceID, "workspace_id",
 		telemetry.AttrOutcome,
-		"action",
-		"actor_id":
+		telemetry.AttrAction,
+		telemetry.AttrActorID:
 		return true
 	default:
 		return false

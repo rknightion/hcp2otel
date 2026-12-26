@@ -162,6 +162,9 @@ type RequestEvent struct {
 	AuthScope      AuthScope
 	RouteTemplate  string
 	PathTemplate   string
+	Method         string
+	ServerAddress  string
+	ServerPort     string
 	StatusClass    string
 	StatusCode     int
 	ErrorClass     ErrorClass
@@ -542,6 +545,15 @@ func WithPage(number, size int) RequestOption {
 	}
 }
 
+// FirstPageOptions appends explicit first-page pagination after the given options
+// when pageSize is positive. Otherwise it leaves the given options unchanged.
+func FirstPageOptions(pageSize int, opts ...RequestOption) []RequestOption {
+	if pageSize > 0 {
+		return append(opts, WithPage(1, pageSize))
+	}
+	return opts
+}
+
 // WithInclude sets the JSON:API include query parameter.
 func WithInclude(relations ...string) RequestOption {
 	return func(o *requestOptions) {
@@ -765,7 +777,11 @@ func (b *baseClient) executeGETWithRetry(
 
 		statusClass := StatusClassFromHTTP(statusCode)
 
-		if readErr != nil {
+		// The status alone classifies a 429. An unreadable or oversized body carries
+		// on below, so its Retry-After reaches the budget and the scheduler.
+		limited := statusCode == http.StatusTooManyRequests
+
+		if readErr != nil && !limited {
 			te := b.classifyTransportError(ctx, attemptCtx, route, attempt, readErr)
 			te.StatusCode = statusCode
 			b.observe(ctx, RequestEvent{
@@ -792,7 +808,7 @@ func (b *baseClient) executeGETWithRetry(
 			return nil, te
 		}
 
-		if oversized {
+		if oversized && !limited {
 			te := &Error{
 				Class:         ClassMalformed,
 				AuthScope:     b.scope,
@@ -1084,6 +1100,8 @@ func (b *baseClient) canceledDuringBackoff(route RouteMatch, attempts int, err e
 
 func (b *baseClient) observe(ctx context.Context, event RequestEvent) {
 	if b.observer != nil {
+		event.Method = http.MethodGet
+		event.ServerAddress, event.ServerPort = canonicalHostPort(b.origin.Scheme, b.origin.Host)
 		b.observer.ObserveRequest(ctx, event)
 	}
 }

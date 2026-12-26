@@ -15,6 +15,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
+	"github.com/rknightion/hcp2otel/internal/telemetry/semconv"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
@@ -353,7 +354,7 @@ func (u moduleUsage) logs(orgID string, at time.Time) []otlp.LogEvent {
 	for key, group := range u {
 		for id, project := range group.workspaces {
 			events = append(events, otlp.LogEvent{
-				EventName: "hcp.terraform.module.usage", ObservedTime: at,
+				EventName: semconv.TerraformModuleUsageEvent, ObservedTime: at,
 				Action: "module_usage", Body: "Module usage",
 				OrganizationID: orgID, WorkspaceID: id, ProjectID: project,
 				Attributes: map[string]string{

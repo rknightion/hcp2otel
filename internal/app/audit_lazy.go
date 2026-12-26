@@ -109,6 +109,16 @@ func (r *lazyAuditRunner) Job() scheduler.Job {
 	}
 }
 
+// Until the organisation resolves, only the collector is known for result metrics.
+func (r *lazyAuditRunner) partitionKey() snapshot.PartitionKey {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.collector == nil {
+		return snapshot.PartitionKey{Product: audit.ProductName, Collector: audit.CollectorName, Scope: telemetry.ScopeGlobal}
+	}
+	return r.collector.PartitionKey()
+}
+
 func (r *lazyAuditRunner) Deliver(ctx context.Context) (audit.DeliverResult, error) {
 	r.mu.Lock()
 	ac := r.collector

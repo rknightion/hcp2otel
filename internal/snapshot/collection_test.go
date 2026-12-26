@@ -9,6 +9,36 @@ import (
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 )
 
+func TestScheduledLastSuccessRollup(t *testing.T) {
+	store, err := snapshot.NewStore(snapshot.WithScheduledCollections())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1800000000, 0)
+	a := snapshot.PartitionKey{Product: "terraform", Host: "a.invalid", OrganizationID: "org-alpha", Collector: "inventory", Scope: telemetry.ScopeOrganization}
+	b := a
+	b.Host = "b.invalid"
+	for _, key := range []snapshot.PartitionKey{a, b} {
+		if err := store.Publish(snapshot.PartitionUpdate{Key: key, Interval: time.Minute, Complete: true, CollectedAt: at, Coverage: snapshot.CoverageHealthy}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want time.Time) {
+		t.Helper()
+		obs, ok := findGauge(t, store.ReadAt(at.Add(time.Minute)), telemetry.MetricCollectionLastSuccess, a.Scope, a.OrganizationID, "",
+			telemetry.Attribute{Key: telemetry.AttrCollector, Value: a.Collector})
+		if ok != !want.IsZero() || ok && obs.Value != float64(want.Unix()) {
+			t.Fatalf("last success = (%v, %v), want %v", obs.Value, ok, want)
+		}
+	}
+	store.RecordJobSuccess(a, at.Add(time.Second))
+	check(time.Time{}) // A publication alone is not a completed job.
+	store.RecordJobSuccess(b, at.Add(2*time.Second))
+	check(at.Add(time.Second))
+	store.RecordJobSuccess(a, at.Add(3*time.Second))
+	check(at.Add(2 * time.Second))
+}
+
 func TestRecordCollection(t *testing.T) {
 	store, err := snapshot.NewStore()
 	if err != nil {
