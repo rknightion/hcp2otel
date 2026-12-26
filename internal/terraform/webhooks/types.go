@@ -63,15 +63,12 @@ const (
 
 // Sentinel errors returned by webhook validation, verification, and lifecycle methods.
 var (
-	ErrInvalidConfig        = errors.New("webhooks: invalid configuration")
-	ErrInvalidSignature     = errors.New("webhooks: invalid signature")
-	ErrPayloadTooLarge      = errors.New("webhooks: payload too large")
-	ErrMalformedPayload     = errors.New("webhooks: malformed payload")
-	ErrUnsupportedVersion   = errors.New("webhooks: unsupported payload version")
-	ErrOrganizationMismatch = errors.New("webhooks: organization mismatch")
-	ErrAlreadyStarted       = errors.New("webhooks: server already started")
-	ErrStopped              = errors.New("webhooks: server stopped")
-	ErrReconcileSkipped     = errors.New("webhooks: reconciliation skipped")
+	ErrInvalidConfig      = errors.New("webhooks: invalid configuration")
+	ErrMalformedPayload   = errors.New("webhooks: malformed payload")
+	ErrUnsupportedVersion = errors.New("webhooks: unsupported payload version")
+	ErrAlreadyStarted     = errors.New("webhooks: server already started")
+	ErrStopped            = errors.New("webhooks: server stopped")
+	ErrReconcileSkipped   = errors.New("webhooks: reconciliation skipped")
 )
 
 // HintKind identifies which bounded reconciliation operation a verified webhook
@@ -169,91 +166,6 @@ func WithTLSConfig(tlsCfg *tls.Config) ServerOption {
 	}
 }
 
-// WithMaxBodyBytes overrides the maximum accepted webhook request body size.
-func WithMaxBodyBytes(n int64) ServerOption {
-	return func(c *ServerConfig) {
-		if n > 0 {
-			c.MaxBodyBytes = n
-		}
-	}
-}
-
-// WithMaxConcurrentRequests overrides the maximum simultaneous in-flight HTTP handlers.
-func WithMaxConcurrentRequests(n int) ServerOption {
-	return func(c *ServerConfig) {
-		if n > 0 {
-			c.MaxConcurrentRequests = n
-		}
-	}
-}
-
-// WithReplayCache overrides the replay suppression cache capacity and TTL.
-func WithReplayCache(maxEntries int, ttl time.Duration) ServerOption {
-	return func(c *ServerConfig) {
-		if maxEntries > 0 {
-			c.MaxReplayEntries = maxEntries
-		}
-		if ttl > 0 {
-			c.ReplayTTL = ttl
-		}
-	}
-}
-
-// WithQueueSize overrides the bounded coalescing hint queue capacity.
-func WithQueueSize(maxQueue int) ServerOption {
-	return func(c *ServerConfig) {
-		if maxQueue > 0 {
-			c.MaxQueueSize = maxQueue
-		}
-	}
-}
-
-// WithWorkers overrides the number of asynchronous hint reconciliation workers.
-func WithWorkers(workers int) ServerOption {
-	return func(c *ServerConfig) {
-		if workers > 0 {
-			c.Workers = workers
-		}
-	}
-}
-
-// WithCoalesceDelay sets an optional delay before newly queued hints are
-// dispatched so rapid bursts collapse into a single reconciliation call.
-func WithCoalesceDelay(d time.Duration) ServerOption {
-	return func(c *ServerConfig) {
-		if d >= 0 {
-			c.CoalesceDelay = d
-		}
-	}
-}
-
-// WithReconcileTimeout overrides the per-hint upstream reconciliation deadline.
-func WithReconcileTimeout(d time.Duration) ServerOption {
-	return func(c *ServerConfig) {
-		if d > 0 {
-			c.ReconcileTimeout = d
-		}
-	}
-}
-
-// WithTimeouts overrides HTTP server read/write/idle timeouts.
-func WithTimeouts(readHeader, read, write, idle time.Duration) ServerOption {
-	return func(c *ServerConfig) {
-		if readHeader > 0 {
-			c.ReadHeaderTimeout = readHeader
-		}
-		if read > 0 {
-			c.ReadTimeout = read
-		}
-		if write > 0 {
-			c.WriteTimeout = write
-		}
-		if idle > 0 {
-			c.IdleTimeout = idle
-		}
-	}
-}
-
 // WithCounterWriter sets the snapshot.Writer receiving bounded webhook counters.
 func WithCounterWriter(w snapshot.Writer) ServerOption {
 	return func(c *ServerConfig) {
@@ -286,16 +198,6 @@ func WithLogger(logger *slog.Logger) ServerOption {
 	return func(c *ServerConfig) {
 		if logger != nil {
 			c.Logger = logger
-		}
-	}
-}
-
-// WithOrgIDResolver provides an optional callback resolving an organisation's
-// immutable HCP ID at runtime (for example from cached inventory).
-func WithOrgIDResolver(fn func(org string) string) ServerOption {
-	return func(c *ServerConfig) {
-		if fn != nil {
-			c.OrgIDResolver = fn
 		}
 	}
 }

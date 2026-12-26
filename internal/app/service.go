@@ -1326,11 +1326,6 @@ func (s *Service) RunsCollector() *runs.Collector {
 	return s.runsCollector
 }
 
-// AssessmentsCollector returns the service's Terraform assessments collector.
-func (s *Service) AssessmentsCollector() *assessments.Collector {
-	return s.assessCollector
-}
-
 // InventoryCollector returns the service's Terraform inventory collector.
 func (s *Service) InventoryCollector() *inventory.Collector {
 	return s.invCollector

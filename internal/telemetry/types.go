@@ -62,11 +62,6 @@ const (
 	ScopeWorkspace    Scope = "workspace"
 )
 
-// AllScopes returns all valid scope values in canonical order.
-func AllScopes() []Scope {
-	return []Scope{ScopeGlobal, ScopeOrganization, ScopeProject, ScopeWorkspace}
-}
-
 // IsValid reports whether s is a supported scope.
 func (s Scope) IsValid() bool {
 	switch s {
@@ -131,7 +126,6 @@ const (
 type CardinalityClass string
 
 const (
-	CardinalityNone       CardinalityClass = ""
 	CardinalityOrg        CardinalityClass = "organization"
 	CardinalityProject    CardinalityClass = "project"
 	CardinalityWorkspace  CardinalityClass = "workspace"

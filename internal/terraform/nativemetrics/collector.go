@@ -900,14 +900,6 @@ func (c *Collector) NewJob(opts ...JobOption) scheduler.Job {
 	return job
 }
 
-// ResetCounterBaselines clears any tracked cumulative counter baselines (useful
-// only when resetting test state).
-func (c *Collector) ResetCounterBaselines() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.prevCounters = make(map[string]counterBaseline)
-}
-
 // CounterBaselinesSnapshot returns a copy of the tracked cumulative counter
 // baselines for diagnostic inspection.
 func (c *Collector) CounterBaselinesSnapshot() map[string]float64 {

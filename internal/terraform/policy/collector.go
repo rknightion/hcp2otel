@@ -387,12 +387,6 @@ func (c *Collector) CollectAt(
 	return c.collectWithOptions(ctx, org, client, collectedAt, interval, true)
 }
 
-// CollectPolicySets performs a bounded organization policy-sets scan for org
-// using the collector's configured clock and interval.
-func (c *Collector) CollectPolicySets(ctx context.Context, org config.OrganizationConfig, client *transport.Client) (CollectResult, error) {
-	return c.CollectPolicySetsAt(ctx, org, client, c.clock().UTC(), c.interval)
-}
-
 // CollectPolicySetsAt performs an organization-scoped policy-sets scan at
 // collectedAt without draining or fetching run-scoped policy/task details.
 func (c *Collector) CollectPolicySetsAt(

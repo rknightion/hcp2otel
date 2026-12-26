@@ -18,11 +18,6 @@ const (
 	// /api/v2/organizations/{organization_name}/runs subject to the stricter
 	// per-organisation runs-per-minute rolling budget.
 	RouteOrganizationRuns = "organizations_runs"
-	// RouteExplorerWorkspaces is the canonical route_template for
-	// /api/v2/organizations/{organization_name}/explorer.
-	RouteExplorerWorkspaces = "explorer_workspaces"
-	// SourceAPI is the BudgetRequest.Source value for core Terraform API reads.
-	SourceAPI = string(transport.AuthScopeAPI)
 	// SourceAudit is the BudgetRequest.Source value for audit trail reads.
 	SourceAudit = string(transport.AuthScopeAudit)
 	// SourceNativeMetrics is the BudgetRequest.Source value for HCP native metrics scrapes.
@@ -84,21 +79,6 @@ func WithCatalogue(cat *telemetry.Catalogue) BudgetOption {
 func WithExtraOverrides(overrides ...scheduler.BudgetOverride) BudgetOption {
 	return func(c *scheduler.BudgetConfig) {
 		c.Overrides = append(c.Overrides, overrides...)
-	}
-}
-
-// WithPrincipalLimits configures per-principal rolling limit overrides.
-func WithPrincipalLimits(limits map[string]scheduler.RateLimit) BudgetOption {
-	return func(c *scheduler.BudgetConfig) {
-		c.PrincipalLimits = maps.Clone(limits)
-	}
-}
-
-// WithDefaultPause overrides the fallback 429 cooldown when neither Retry-After
-// nor X-RateLimit-Reset is present.
-func WithDefaultPause(d time.Duration) BudgetOption {
-	return func(c *scheduler.BudgetConfig) {
-		c.DefaultPause = d
 	}
 }
 

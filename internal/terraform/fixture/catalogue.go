@@ -4,7 +4,6 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 // PinnedOpenAPIRevision is the go-tfe OpenAPI spec revision pinned in DESIGN.md and reference/reads.md.
@@ -46,20 +45,4 @@ func LoadCatalogue() (*Catalogue, error) {
 		return nil, fmt.Errorf("unmarshal catalogue: %w", err)
 	}
 	return &cat, nil
-}
-
-// FindOperation looks up an operation by HTTP method and path template across spec and gap entries.
-func (c *Catalogue) FindOperation(method, pathTemplate string) (Operation, bool) {
-	wantMethod := strings.ToUpper(strings.TrimSpace(method))
-	for _, op := range c.Operations {
-		if op.Method == wantMethod && op.Path == pathTemplate {
-			return op, true
-		}
-	}
-	for _, op := range c.DocumentedGaps {
-		if op.Method == wantMethod && op.Path == pathTemplate {
-			return op, true
-		}
-	}
-	return Operation{}, false
 }

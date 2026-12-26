@@ -64,20 +64,6 @@ func (r *OTLPReceiver) SetLogsStatus(code int) {
 	r.logsStatus = code
 }
 
-// SetMetricsStatus configures a non-200 HTTP status returned by /v1/metrics (0 resets to 200 OK).
-func (r *OTLPReceiver) SetMetricsStatus(code int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.metricsStatus = code
-}
-
-// SetLogsRejectedCount configures PartialSuccess.RejectedLogRecords on /v1/logs.
-func (r *OTLPReceiver) SetLogsRejectedCount(n int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.logsRejected = n
-}
-
 // Reset clears captured requests while preserving fault configuration.
 func (r *OTLPReceiver) Reset() {
 	r.mu.Lock()
