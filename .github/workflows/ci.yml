@@ -15,9 +15,10 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # Classifies the pull request (rknightion/.github docs/changes/README.md). The application suite
-  # (build-test) skips on a Renovate pull request that only moves hub reusable workflow pins, a
-  # release-please pull request, a vend-sync pull request, or a docs-only Markdown pull request;
+  # Classifies the pull request (rknightion/.github docs/changes/README.md). The application jobs
+  # (build-test, helm-validate, goreleaser-snapshot) skip on a Renovate pull request that only moves
+  # hub reusable workflow pins, a release-please pull request, a vend-sync pull request, or a
+  # docs-only Markdown pull request;
   # docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor and
   # ci-success always run. On a push it answers app: 'true', so main runs all checks.
   changes:
@@ -87,6 +88,67 @@ jobs:
         uses: rknightion/.github/.github/actions/test-timings@28aeb18a5e015f3a2df873d98bcd2e79659a0ee4 # v1.65.3
         with:
           paths: ${{ runner.temp }}/go-test.json
+
+  helm-validate:
+    name: Helm lint / render / schema validation
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: rknightion/.github/.github/actions/setup-go@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
+        with:
+          scope: test
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.60.0"
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+          checksum-policy: required
+      - name: Install kubeconform
+        env:
+          KUBECONFORM_VERSION: "0.8.0"
+          KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+        run: |
+          archive="${RUNNER_TEMP}/kubeconform-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  ${archive}" | sha256sum --check --strict -
+          mkdir -p "${RUNNER_TEMP}/kubeconform"
+          tar -xzf "$archive" -C "${RUNNER_TEMP}/kubeconform" kubeconform
+          echo "${RUNNER_TEMP}/kubeconform" >> "$GITHUB_PATH"
+      - run: just helm-check </dev/null
+
+  goreleaser-snapshot:
+    name: GoReleaser snapshot
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: rknightion/.github/.github/actions/setup-go@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
+        with:
+          scope: test
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.60.0"
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.7
+          install-only: true
+      - run: just goreleaser-snapshot </dev/null
 
   # Page kinds, links and headings in docs/. A separate job because build-test skips on a
   # docs-only pull request, which is when this check matters most.
@@ -181,13 +243,15 @@ jobs:
     timeout-minutes: 5
     if: always()
     permissions: {}
-    needs: [changes, build-test, docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
+    needs: [changes, build-test, helm-validate, goreleaser-snapshot, docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
     steps:
       - name: Require each gate or its explicit skip
         env:
           CHANGES: ${{ needs.changes.result }}
           APP: ${{ needs.changes.outputs.app }}
           BUILD_TEST: ${{ needs.build-test.result }}
+          HELM_VALIDATE: ${{ needs.helm-validate.result }}
+          GORELEASER_SNAPSHOT: ${{ needs.goreleaser-snapshot.result }}
           DOCS_CHECK: ${{ needs.docs-check.result }}
           LINT: ${{ needs.lint.result }}
           GOVULNCHECK: ${{ needs.govulncheck.result }}
@@ -207,15 +271,17 @@ jobs:
             echo "::error::changes gave no verdict (result $CHANGES, app '$APP')"
             exit 1
           fi
-          build_expected=success
+          app_expected=success
           if [[ "$APP" == false ]]; then
-            build_expected=skipped
+            app_expected=skipped
           fi
           pr_expected=skipped
           if [[ "$EVENT_NAME" == pull_request ]]; then
             pr_expected=success
           fi
-          require_result build-test "$BUILD_TEST" "$build_expected"
+          require_result build-test "$BUILD_TEST" "$app_expected"
+          require_result helm-validate "$HELM_VALIDATE" "$app_expected"
+          require_result goreleaser-snapshot "$GORELEASER_SNAPSHOT" "$app_expected"
           require_result docs-check "$DOCS_CHECK" success
           require_result lint "$LINT" success
           require_result govulncheck "$GOVULNCHECK" success

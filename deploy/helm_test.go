@@ -35,6 +35,9 @@ func requireHelm(t *testing.T) string {
 	t.Helper()
 	helmBin, err := exec.LookPath("helm")
 	if err != nil {
+		if os.Getenv("CHECK_HELM_SCHEMAS") == "1" {
+			t.Fatalf("helm CLI required for helm-check: %v", err)
+		}
 		t.Skip("helm CLI not installed on PATH")
 	}
 	return helmBin
@@ -179,6 +182,16 @@ func TestHelmLintProfiles(t *testing.T) {
 func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 	helmBin := requireHelm(t)
 	cdir := chartDir(t)
+	// Validate at the floor declared by Chart.yaml, not only on newer clusters.
+	const kubernetesVersion = "1.26.0"
+	var kubeconformBin string
+	if os.Getenv("CHECK_HELM_SCHEMAS") == "1" {
+		var err error
+		kubeconformBin, err = exec.LookPath("kubeconform")
+		if err != nil {
+			t.Fatalf("kubeconform CLI required for helm-check: %v", err)
+		}
+	}
 
 	type profileCase struct {
 		name                 string
@@ -284,7 +297,7 @@ func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"template", "hcp2otel", cdir}
+			args := []string{"template", "hcp2otel", cdir, "--kube-version", kubernetesVersion}
 			if tc.valuesFile != "" {
 				args = append(args, "-f", tc.valuesFile)
 			}
@@ -293,6 +306,10 @@ func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 			rendered, err := runHelm(t, helmBin, args...)
 			if err != nil {
 				t.Fatalf("helm %v failed: %v\n%s", args, err, rendered)
+			}
+
+			if kubeconformBin != "" {
+				validateKubernetesSchemas(t, kubeconformBin, kubernetesVersion, rendered)
 			}
 
 			// Guard against any literal Secret resource or inline secret patterns.
@@ -461,6 +478,23 @@ func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 				assertNetworkPolicyDefaultIngressRestricted(t, networkPolicyDoc)
 			}
 		})
+	}
+}
+
+func validateKubernetesSchemas(t *testing.T, kubeconformBin, version, rendered string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	// Check built-in resources and the Prometheus Operator's ServiceMonitor.
+	// Missing schemas are errors; use fixed revisions of both catalogues.
+	cmd := exec.CommandContext(ctx, kubeconformBin, "-strict", "-summary", "-kubernetes-version", version,
+		"-schema-location", "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/4564bb4fa32d83bfdf0c90a6ce1287365c23b5d7/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json",
+		"-schema-location", "https://raw.githubusercontent.com/datreeio/CRDs-catalog/27233a506de0085e71c7f9702597806a7f95eb24/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json",
+		"-",
+	)
+	cmd.Stdin = strings.NewReader(rendered)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("kubeconform failed: %v\n%s", err, out)
 	}
 }
 

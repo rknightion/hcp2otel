@@ -16,7 +16,9 @@ For release tag `v<version>` (for example `v0.1.0`), the release pipeline produc
 - **Software Bills of Materials (SBOMs)**: SPDX (`*.spdx.json`) and CycloneDX (`*.cdx.json`) documents generated with Syft for both binary archives and the container image, attached to the GitHub Release.
 - **SLSA build provenance**: `hcp2otel_<version>_SHA256SUMS.intoto.jsonl` attached to the GitHub Release and GitHub artifact attestations for the binary checksums and multi-arch container image.
 - **Multi-arch container image**: `ghcr.io/rknightion/hcp2otel:<version>` (`linux/amd64` and `linux/arm64`), built from [Dockerfile](https://github.com/rknightion/hcp2otel/blob/main/Dockerfile), scanned with Trivy, attested for build provenance, and signed with keyless Cosign.
-- **OCI Helm chart**: `oci://ghcr.io/rknightion/charts/hcp2otel:<version>` and `hcp2otel-<version>.tgz` attached to the GitHub Release, validated with `helm lint --strict`, `helm template`, and `helm package` against the selected release commit (and checked against Kubernetes API schemas by [deploy/helm_test.go](https://github.com/rknightion/hcp2otel/blob/main/deploy/helm_test.go)), and signed with keyless Cosign.
+- **OCI Helm chart**: `oci://ghcr.io/rknightion/charts/hcp2otel:<version>` and `hcp2otel-<version>.tgz` attached to the GitHub Release, validated with `helm lint --strict`, `helm template`, and `helm package` against the selected release commit, and signed with keyless Cosign.
+
+[Continuous integration](https://github.com/rknightion/hcp2otel/blob/main/.github/workflows/ci.yml) checks packaging on pull requests that change the application and on pushes to `main`. The Helm job lints and renders the chart, then checks the rendered profiles against Kubernetes API schemas with kubeconform. The GoReleaser snapshot job builds the release archives and checksums without signing or publishing them.
 
 ## Verifying published artifacts
 
