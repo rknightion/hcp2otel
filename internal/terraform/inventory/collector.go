@@ -18,7 +18,6 @@ import (
 	"github.com/rknightion/hcp2otel/internal/scheduler"
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
-	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
@@ -1130,9 +1129,6 @@ func (c *Collector) recordFailure(
 	_ = c.writer.RecordFailure(key, cov, interval, failureAt, err.Error())
 }
 
-// failurePartitionKey returns the partition to record a failure under. The configured
-// organisation name is never an ID: known is false until the immutable ID is
-// configured or has been resolved, and then nothing is recorded.
 func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) (snapshot.PartitionKey, bool) {
 	c.mu.RLock()
 	own := ""
@@ -1140,17 +1136,7 @@ func (c *Collector) failurePartitionKey(effectiveName, host string, org config.O
 		own = st.resolvedOrgID
 	}
 	c.mu.RUnlock()
-	orgID, known := orgid.Resolve(org.ID, own, nil, effectiveName, org.Name)
-	if !known {
-		return snapshot.PartitionKey{}, false
-	}
-	return snapshot.PartitionKey{
-		Product:        productName,
-		Host:           host,
-		OrganizationID: orgID,
-		Collector:      collectorName,
-		Scope:          telemetry.ScopeOrganization,
-	}, true
+	return schedule.FailurePartitionKey(collectorName, host, org, own, nil)
 }
 
 func (c *Collector) ensureOrgStateLocked(effectiveName string) *orgRuntimeState {

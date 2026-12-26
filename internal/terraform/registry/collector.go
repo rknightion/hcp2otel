@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -20,7 +19,6 @@ import (
 	"github.com/rknightion/hcp2otel/internal/snapshot"
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
-	"github.com/rknightion/hcp2otel/internal/terraform/orgid"
 	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/transport"
 )
@@ -220,7 +218,7 @@ func (c *Collector) CollectAt(
 	if err != nil {
 		// No ID yet: the configured name is not an ID, so record nothing. The
 		// returned error keeps the job failing on /status.
-		if fallbackKey, known := c.failurePartitionKey(effectiveName, host, org); known {
+		if fallbackKey, known := schedule.FailurePartitionKey(collectorName, host, org, c.getResolvedOrgID(effectiveName), c.inventory); known {
 			c.recordFailure(ctx, fallbackKey, interval, collectedAt, err)
 		}
 		return Snapshot{}, err
@@ -1599,32 +1597,7 @@ func (c *Collector) recordFailure(
 	collectedAt time.Time,
 	err error,
 ) {
-	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-		return
-	}
-	cov := snapshot.CoverageUnavailable
-	if transport.IsDeniedOrHidden(err) {
-		cov = snapshot.CoverageDenied
-	}
-	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
-}
-
-// failurePartitionKey returns the partition to record a failure under. The configured
-// organisation name is never an ID: known is false until the immutable ID is
-// configured or has been resolved, and then nothing is recorded.
-func (c *Collector) failurePartitionKey(effectiveName, host string, org config.OrganizationConfig) (snapshot.PartitionKey, bool) {
-	own := c.getResolvedOrgID(effectiveName)
-	orgID, known := orgid.Resolve(org.ID, own, c.inventory, effectiveName, org.Name)
-	if !known {
-		return snapshot.PartitionKey{}, false
-	}
-	return snapshot.PartitionKey{
-		Product:        productName,
-		Host:           host,
-		OrganizationID: orgID,
-		Collector:      collectorName,
-		Scope:          telemetry.ScopeOrganization,
-	}, true
+	schedule.RecordFailure(ctx, c.writer, key, interval, collectedAt, err, error.Error)
 }
 
 func (c *Collector) ensureOrgStateLocked(effectiveName string) *orgRuntimeState {

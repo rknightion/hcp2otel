@@ -1417,14 +1417,9 @@ func (c *Collector) recordFailure(
 	collectedAt time.Time,
 	err error,
 ) {
-	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-		return
-	}
-	cov := snapshot.CoverageUnavailable
-	if transport.IsDeniedOrHidden(err) {
-		cov = snapshot.CoverageDenied
-	}
-	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, sanitizeError(err).Error())
+	schedule.RecordFailure(ctx, c.writer, key, interval, collectedAt, err, func(err error) string {
+		return sanitizeError(err).Error()
+	})
 }
 
 func sanitizeError(err error) error {

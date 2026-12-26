@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -820,34 +819,14 @@ func (c *Collector) recordFailure(
 	collectedAt time.Time,
 	err error,
 ) {
-	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-		return
-	}
-	cov := snapshot.CoverageUnavailable
-	if transport.IsDeniedOrHidden(err) {
-		cov = snapshot.CoverageDenied
-	}
-	_ = c.writer.RecordFailure(key, cov, interval, collectedAt, err.Error())
+	schedule.RecordFailure(ctx, c.writer, key, interval, collectedAt, err, error.Error)
 }
 
-// fallbackPartitionKey returns the partition to record a failure under. The configured
-// organisation name is never an ID: known is false until the immutable ID is
-// configured or has been resolved, and then nothing is recorded.
 func (c *Collector) fallbackPartitionKey(effectiveName, host string, org config.OrganizationConfig) (snapshot.PartitionKey, bool) {
 	c.mu.RLock()
 	own := c.snapshots[effectiveName].OrganizationID
 	c.mu.RUnlock()
-	orgID, known := orgid.Resolve(org.ID, own, c.inventory, effectiveName, org.Name)
-	if !known {
-		return snapshot.PartitionKey{}, false
-	}
-	return snapshot.PartitionKey{
-		Product:        productName,
-		Host:           host,
-		OrganizationID: orgID,
-		Collector:      collectorName,
-		Scope:          telemetry.ScopeOrganization,
-	}, true
+	return schedule.FailurePartitionKey(collectorName, host, org, own, c.inventory)
 }
 
 func copyInt64Ptr(p *int64) *int64 {
