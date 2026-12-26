@@ -1,7 +1,7 @@
 # GoReleaser v2 configuration for reproducible static Linux binaries, archives,
 # SHA256SUMS, SBOMs, and keyless Cosign signatures.
 # Container images and OCI Helm charts are built and published by .github/workflows/release.yml.
-version: 2
+version: 999
 
 project_name: hcp2otel
 report_sizes: true
