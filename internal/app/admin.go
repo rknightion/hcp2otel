@@ -60,17 +60,6 @@ func (s *Service) ReadyzHandler() http.Handler {
 	})
 }
 
-// StatusHandler returns an http.Handler serving a read-only, redacted JSON
-// operational status snapshot (GET /status). It never performs upstream HCP calls.
-func (s *Service) StatusHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !allowReadMethod(w, r) {
-			return
-		}
-		writeJSONResponse(w, http.StatusOK, s.Status())
-	})
-}
-
 func (s *Service) defaultAdminHandler() http.Handler {
 	return s.wiredAdminHandler()
 }

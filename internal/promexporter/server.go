@@ -61,38 +61,10 @@ func WithRegistry(reg *prometheus.Registry) ServerOption {
 	}
 }
 
-// WithErrorLog sets an optional logger for promhttp scrape handling errors.
-func WithErrorLog(logger promhttp.Logger) ServerOption {
-	return func(o *serverOptions) {
-		o.errorLog = logger
-	}
-}
-
-// WithReadHeaderTimeout overrides the HTTP server ReadHeaderTimeout.
-func WithReadHeaderTimeout(d time.Duration) ServerOption {
-	return func(o *serverOptions) {
-		o.readHeaderTimeout = d
-	}
-}
-
 // WithReadTimeout overrides the HTTP server ReadTimeout.
 func WithReadTimeout(d time.Duration) ServerOption {
 	return func(o *serverOptions) {
 		o.readTimeout = d
-	}
-}
-
-// WithWriteTimeout overrides the HTTP server WriteTimeout.
-func WithWriteTimeout(d time.Duration) ServerOption {
-	return func(o *serverOptions) {
-		o.writeTimeout = d
-	}
-}
-
-// WithIdleTimeout overrides the HTTP server IdleTimeout.
-func WithIdleTimeout(d time.Duration) ServerOption {
-	return func(o *serverOptions) {
-		o.idleTimeout = d
 	}
 }
 

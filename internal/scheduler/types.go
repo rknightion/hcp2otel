@@ -190,14 +190,6 @@ func AsTransient(err error) error {
 	return &ClassifiedError{Kind: ErrorTransient, Err: err}
 }
 
-// AsPermanent wraps err as a non-retryable error (reschedules at normal interval).
-func AsPermanent(err error) error {
-	if err == nil {
-		return nil
-	}
-	return &ClassifiedError{Kind: ErrorPermanent, Err: err}
-}
-
 func defaultClassifyError(err error) ErrorClassification {
 	if err == nil {
 		return ErrorClassification{Kind: ErrorNone}

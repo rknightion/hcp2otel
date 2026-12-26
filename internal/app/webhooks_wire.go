@@ -38,12 +38,6 @@ func NewWebhookHook(opts ...webhooks.ServerOption) *WebhookIngressHook {
 	}
 }
 
-// WithWebhookIngress registers a customized WebhookIngressHook on a Service,
-// superseding automatic default webhook hook registration.
-func WithWebhookIngress(opts ...webhooks.ServerOption) Option {
-	return WithWebhookHooks(NewWebhookHook(opts...))
-}
-
 // Start binds and starts the isolated webhook ingress server when at least one
 // configured organisation enables webhooks. When no organisation enables
 // webhooks, Start is a safe no-op and binds no port.

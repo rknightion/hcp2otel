@@ -218,19 +218,6 @@ func WithLogsQueueLimits(maxItems int, maxBytes int64, batchSize int) Option {
 	}
 }
 
-// WithTracesQueueLimits configures the bounded queue and batch size for
-// optional self-tracing spans.
-func WithTracesQueueLimits(maxQueueSize, maxBatchSize int) Option {
-	return func(o *pipelineOptions) {
-		if maxQueueSize > 0 {
-			o.tracesQueueSize = maxQueueSize
-		}
-		if maxBatchSize > 0 {
-			o.tracesBatchSize = maxBatchSize
-		}
-	}
-}
-
 // WithClock overrides the clock used for fallback observation timestamps.
 func WithClock(clock func() time.Time) Option {
 	return func(o *pipelineOptions) {

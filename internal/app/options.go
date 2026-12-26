@@ -29,8 +29,7 @@ const (
 	defaultMinStateSavePeriod   = 250 * time.Millisecond
 )
 
-// DefaultShutdownTimeout bounds graceful shutdown unless WithShutdownTimeout
-// sets another value.
+// DefaultShutdownTimeout bounds graceful shutdown when no deadline is set.
 const DefaultShutdownTimeout = 15 * time.Second
 
 // CollectorDependencies exposes the shared composed dependencies of a Service
@@ -158,16 +157,6 @@ func WithVersion(version string) Option {
 	}
 }
 
-// WithInstanceID sets an explicit service.instance.id on telemetry.Resource.
-// When omitted, New generates a unique synthetic instance identifier.
-func WithInstanceID(id string) Option {
-	return func(o *serviceOptions) {
-		if id != "" {
-			o.instanceID = id
-		}
-	}
-}
-
 // WithClock overrides the clock used across checkpoint storage, snapshot store,
 // scheduler, rolling rate budget, OTLP exporters, and collectors.
 func WithClock(clk scheduler.Clock) Option {
@@ -212,16 +201,6 @@ func WithStatePersistInterval(d time.Duration) Option {
 	return func(o *serviceOptions) {
 		if d > 0 {
 			o.stateSaveInterval = d
-		}
-	}
-}
-
-// WithShutdownTimeout sets the fallback shutdown deadline when Shutdown is
-// called with a context that has no deadline.
-func WithShutdownTimeout(d time.Duration) Option {
-	return func(o *serviceOptions) {
-		if d > 0 {
-			o.shutdownTimeout = d
 		}
 	}
 }

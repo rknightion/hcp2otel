@@ -1,7 +1,6 @@
 package state
 
 import (
-	"maps"
 	"time"
 
 	"github.com/rknightion/hcp2otel/internal/config"
@@ -256,18 +255,6 @@ func (s OrgStateSnapshot) Clone() OrgStateSnapshot {
 		for id, ws := range s.Workspaces {
 			out.Workspaces[id] = ws.Clone()
 		}
-	}
-	return out
-}
-
-// CopyWorkspaces returns a shallow-keyed deep-copied map of workspace states.
-func (s OrgStateSnapshot) CopyWorkspaces() map[string]WorkspaceState {
-	if s.Workspaces == nil {
-		return nil
-	}
-	out := maps.Clone(s.Workspaces)
-	for id, ws := range out {
-		out[id] = ws.Clone()
 	}
 	return out
 }

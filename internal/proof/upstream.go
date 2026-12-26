@@ -175,19 +175,6 @@ func (u *Upstream) SetValidAPITokens(tokens ...string) {
 	u.validAPITok = m
 }
 
-// SetValidAuditTokens replaces the accepted audit bearer tokens.
-func (u *Upstream) SetValidAuditTokens(tokens ...string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	m := make(map[string]bool, len(tokens))
-	for _, tok := range tokens {
-		if tok != "" {
-			m[tok] = true
-		}
-	}
-	u.validAuditTok = m
-}
-
 // SetFault registers or removes (when fault == nil) a route fault rule.
 // Use routePrefix "*" to match all API routes, or an exact path / suffix pattern.
 func (u *Upstream) SetFault(key string, fault *RouteFault) {

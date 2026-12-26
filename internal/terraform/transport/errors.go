@@ -105,14 +105,6 @@ func (e *Error) Unwrap() error {
 	return e.Cause
 }
 
-// Retryable reports whether the error class is eligible for bounded retry.
-func (e *Error) Retryable() bool {
-	if e == nil {
-		return false
-	}
-	return e.Class == ClassTransient || e.Class == ClassRateLimited
-}
-
 // ErrorClassOf returns the ErrorClass for err, or empty string if err is nil.
 // Non-transport context errors are mapped to ClassCanceled.
 func ErrorClassOf(err error) ErrorClass {

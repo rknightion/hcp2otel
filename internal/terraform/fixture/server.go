@@ -166,19 +166,6 @@ func (s *Server) SetMissingOptionalFields(missing bool) {
 	s.missingOptionalFields = missing
 }
 
-// SetDefaultPageSize updates the default page size (clamped to 1..100).
-func (s *Server) SetDefaultPageSize(size int) {
-	if size < 1 {
-		size = 1
-	}
-	if size > 100 {
-		size = 100
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.defaultPageSize = size
-}
-
 // ReceivedWebhooks returns a copy of webhook deliveries received at /webhooks/test-receiver.
 func (s *Server) ReceivedWebhooks() []WebhookDelivery {
 	return s.webhooks.list()
