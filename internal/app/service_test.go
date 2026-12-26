@@ -514,6 +514,17 @@ func TestBuildCatalogue_AllCollectorsAndCollectorNames(t *testing.T) {
 	}
 }
 
+// auditFixtureClock starts just after the static audit events and keeps real
+// timers so integration tests still exercise the scheduler and outbox retries.
+type auditFixtureClock struct {
+	scheduler.SystemClock
+	started time.Time
+}
+
+func (c auditFixtureClock) Now() time.Time {
+	return time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC).Add(time.Since(c.started))
+}
+
 func TestService_DualMode_TwoOrgs_ExactOTLPAndPrometheusAgreement(t *testing.T) {
 	const (
 		tokExample = "CANARY_EXAMPLE_TOKEN_111"
@@ -555,6 +566,7 @@ func TestService_DualMode_TwoOrgs_ExactOTLPAndPrometheusAgreement(t *testing.T) 
 	}
 
 	svc, err := app.New(cfg,
+		app.WithClock(auditFixtureClock{started: time.Now()}),
 		app.WithVersion("0.1.0-test"),
 		app.WithAdminListen("127.0.0.1:0"),
 		app.WithPrometheusListen("127.0.0.1:0"),
@@ -1538,6 +1550,7 @@ func TestService_AuditWithoutConfiguredOrgID_ResolvesImmutableID(t *testing.T) {
 		}
 
 		svc, err := app.New(cfg,
+			app.WithClock(auditFixtureClock{started: time.Now()}),
 			app.WithAdminListen("127.0.0.1:0"),
 			app.WithSchedulerInitialJitter(scheduler.NoJitter),
 			app.WithTransportRetry(transport.RetryPolicy{MaxAttempts: 1}),
@@ -1708,6 +1721,7 @@ func TestService_AuditWithoutConfiguredOrgID_ResolvesImmutableID(t *testing.T) {
 		}
 
 		svc, err := app.New(cfg,
+			app.WithClock(auditFixtureClock{started: time.Now()}),
 			app.WithAdminListen("127.0.0.1:0"),
 			app.WithSchedulerInitialJitter(scheduler.NoJitter),
 			app.WithOutboxDrainInterval(100*time.Millisecond),
