@@ -25,7 +25,7 @@ jobs:
       id-token: write
     steps:
       - id: bao
-        uses: rknightion/.github/.github/actions/broker-token@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+        uses: rknightion/.github/.github/actions/broker-token@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
         with:
           permission-set: docs-sync
           role: docs-sync-hcp2otel
