@@ -120,7 +120,10 @@ func TestStateReadRotation(t *testing.T) {
 		} else if len(snap.Workspaces) != 51 {
 			t.Fatalf("scan %d: incomplete snapshot", tick)
 		}
-		if _, ok := findGauge(view, telemetry.MetricCollectionStatus, telemetry.ScopeOrganization, "org-example-01", "", "", telemetry.Attribute{Key: telemetry.AttrCollector, Value: "state"}, telemetry.Attribute{Key: telemetry.AttrCoverage, Value: string(coverage)}); !ok {
+		if gauge, ok := findGauge(view, telemetry.MetricCollectionStatus, telemetry.ScopeOrganization, "org-example-01", "", "",
+			telemetry.Attribute{Key: telemetry.AttrCollector, Value: "state"},
+			telemetry.Attribute{Key: telemetry.AttrCoverage, Value: string(coverage)},
+		); !ok || gauge.Value != 1 {
 			t.Fatalf("scan %d: want %s coverage, got %+v", tick, coverage, view.Partitions)
 		}
 		if tick >= 4 {
