@@ -97,6 +97,8 @@ type WorkspaceRecord struct {
 	AllChecksSucceeded *bool
 	UpdatedAt          time.Time
 
+	CurrentStateVersionID string // Empty when the workspace list omits the relationship.
+
 	// LatestChangeAt is the workspace latest-change-at timestamp; zero when absent.
 	LatestChangeAt time.Time
 	// KPIs from the workspaces list. A nil value is unknown and never zero.

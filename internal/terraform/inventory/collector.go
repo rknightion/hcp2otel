@@ -757,6 +757,7 @@ func mergeWorkspaceRecord(
 ) WorkspaceRecord {
 	projectID, _ := item.RelationshipID("project")
 	agentPoolID, _ := item.RelationshipID("agent-pool")
+	stateVersionID, _ := item.RelationshipID("current-state-version")
 
 	currentRunID := ""
 	if hasExplorer && exp.CurrentRunExternalID != "" {
@@ -838,6 +839,8 @@ func mergeWorkspaceRecord(
 		Drifted:            drifted,
 		AllChecksSucceeded: allChecksSucceeded,
 		UpdatedAt:          updatedAt,
+
+		CurrentStateVersionID: stateVersionID,
 
 		LatestChangeAt:       latestChange,
 		RunFailures:          kpiCount(attrs.RunFailures),
