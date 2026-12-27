@@ -6,7 +6,10 @@
 [![Container image](https://img.shields.io/badge/ghcr.io-rknightion%2Fhcp2otel-003f40)](https://github.com/rknightion/hcp2otel/pkgs/container/hcp2otel)
 [![Licence](https://img.shields.io/github/license/rknightion/hcp2otel)](LICENSE)
 
-Single-writer, strictly read-only (`GET` metadata only) exporter for **HCP Terraform** (formerly Terraform Cloud) and **Terraform Enterprise**, shipping OpenTelemetry (**OTLP metrics, logs and traces**) and **Prometheus (`/metrics`)** from a single Go binary.
+hcp2otel monitors workspace drift, run outcomes, module adoption and agent pool capacity in
+**HCP Terraform** (formerly Terraform Cloud) and **Terraform Enterprise**. One Go binary reads
+metadata through `GET` requests and sends OpenTelemetry metrics and logs over OTLP and can expose
+metrics through Prometheus `/metrics`. Optional traces describe the exporter's own API calls.
 
 `hcp2otel` keeps one active writer per local `bbolt` state directory, shares rolling API rate budgets per credential principal, bounds per-workspace and per-module cardinality while preserving exact organisation and project rollups, and strips secrets, state payloads, variable values, emails and raw upstream error text across every output surface. Prometheus scrapes read published snapshots only and never call HCP Terraform upstream APIs.
 
@@ -27,6 +30,10 @@ just build
 docker run --rm ghcr.io/rknightion/hcp2otel:latest --demo --demo-duration 15s
 ```
 
+The demo prints the local service addresses and an OTLP delivery summary before it exits.
+To inspect the synthetic workspace and run metrics while it runs, follow the
+[offline quick start](docs/quickstart.md).
+
 For production deployments:
 
 - **Kubernetes (OCI Helm chart)**: `oci://ghcr.io/rknightion/charts/hcp2otel` - enforces single-writer `Recreate` upgrades, `ReadWriteOnce` storage, read-only secret mounts and `restricted` Pod Security Standards ([Helm chart guide](docs/helm.md)).
@@ -40,7 +47,8 @@ flowchart LR
     HCP["HCP Terraform / TFE API (Read-only GET)"] --> Sched["Rate-budgeted scheduler (Shared per principal)"]
     WH["Run notifications (Optional HMAC-SHA512 webhook)"] --> Sched
     Sched --> Store["Single-writer bbolt store (Watermarks, outbox, snapshots)"]
-    Store --> OTLP["OTLP exporter (Metrics, logs, traces)"]
+    Store --> OTLP["OTLP exporter (Metrics and logs)"]
+    Sched -.->|"Optional API client traces"| OTLP
     Store --> Prom["Prometheus /metrics (Snapshot reads only)"]
     Store --> Admin["Private admin listener (/healthz, /readyz, /status, /admin)"]
     OTLP --> Obs["Grafana, Loki and Prometheus (Dashboard and freshness-guarded alerts)"]
