@@ -16,6 +16,7 @@ import (
 	"github.com/rknightion/hcp2otel/internal/telemetry"
 	"github.com/rknightion/hcp2otel/internal/terraform/fixture"
 	"github.com/rknightion/hcp2otel/internal/terraform/inventory"
+	"github.com/rknightion/hcp2otel/internal/terraform/schedule"
 	"github.com/rknightion/hcp2otel/internal/terraform/state"
 )
 
@@ -138,5 +139,79 @@ func TestStateReadRotation(t *testing.T) {
 				t.Fatalf("scan %d: wrong recovery trend %+v", tick, ws)
 			}
 		}
+	}
+}
+
+func TestStateDeniedRotation(t *testing.T) {
+	for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			clk := scheduler.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+			var reads, tick atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reads.Add(1)
+				w.Header().Set("Content-Type", "application/vnd.api+json")
+				if r.URL.Path == "/api/v2/workspaces/ws-001/current-state-version" && (tick.Load() == 1 || tick.Load() == 5) {
+					fmt.Fprintf(w, `{"data":{"type":"state-versions","id":"sv-%d","attributes":{"serial":%d,"resource-count":%d}}}`, tick.Load(), tick.Load(), tick.Load())
+					return
+				}
+				w.WriteHeader(code)
+				fmt.Fprintf(w, `{"errors":[{"status":"%d","title":"Inaccessible"}]}`, code)
+			}))
+			defer srv.Close()
+			org := config.OrganizationConfig{Name: "example-org", ID: "org-example-01", APIURL: srv.URL}
+			client := newTestClient(t, srv.URL, org.Name, clk)
+			workspaces := make(map[string]inventory.WorkspaceRecord)
+			var ids []string
+			for i := 1; i <= 101; i++ {
+				id := fmt.Sprintf("ws-%03d", i)
+				ids = append(ids, id)
+				workspaces[id] = inventory.WorkspaceRecord{ID: id, ProjectID: "prj-app-02"}
+			}
+			admitter, err := telemetry.NewEntityAdmitter(101)
+			if err != nil {
+				t.Fatal(err)
+			}
+			admission, err := admitter.Admit(org.ID, ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inv := newStaticInventoryProvider()
+			inv.Set(org.Name, inventory.OrgInventory{OrganizationName: org.Name, OrganizationID: org.ID, Workspaces: workspaces, Admission: admission})
+			cat := extendedCatalogue(t)
+			store, err := snapshot.NewStore(snapshot.WithCatalogue(cat), snapshot.WithClock(clk.Now))
+			if err != nil {
+				t.Fatal(err)
+			}
+			coll, err := state.NewCollector(state.Config{Writer: store, Inventory: inv, Catalogue: cat, Clock: clk.Now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The first batch has mixed access. It takes three more batches
+			// to establish denial across the entire inventory.
+			for i := int32(1); i <= 5; i++ {
+				tick.Store(i)
+				clk.Advance(state.DefaultInterval)
+				inv.RefreshCollectedAt(org.Name, clk.Now())
+				snap, err := coll.Collect(t.Context(), org, client)
+				if got := reads.Swap(0); got != 50 {
+					t.Fatalf("scan %d: %d reads, want 50", i, got)
+				}
+				want := snapshot.CoveragePartial
+				if i == 4 {
+					want = snapshot.CoverageDenied
+					if schedule.ClassifyError(err).Kind != scheduler.ErrorDenied {
+						t.Fatalf("scan 4: expected scheduler denial after full rotation, got %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("scan %d: %v", i, err)
+				}
+				if got := store.ReadAt(clk.Now()).Partitions[0].Coverage; got != want {
+					t.Fatalf("scan %d: coverage %s, want %s", i, got, want)
+				}
+				if i == 5 && snap.Workspaces["ws-001"].ResourceDelta != 4 {
+					t.Fatalf("lost recovery trend: %+v", snap.Workspaces["ws-001"])
+				}
+			}
+		})
 	}
 }
