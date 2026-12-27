@@ -58,7 +58,7 @@ func TestStateReadRotation(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			processed := tick > 1 && !(tick == 2 && id == "ws-01")
+			processed := tick > 1 && (tick != 2 || id != "ws-01")
 			count := "10"
 			if tick == 2 && id == "ws-02" {
 				count = "null"
