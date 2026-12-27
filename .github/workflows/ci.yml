@@ -24,7 +24,7 @@ jobs:
   changes:
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/changes.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/changes.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
     with:
       vended-paths: |
         .agents/skills/**
@@ -53,7 +53,7 @@ jobs:
       # This job owns the Go build cache and is the only one that saves it, at
       # most once a day on main. Every other run restores. The action adds
       # -count=1 (so no test result is reused) and -mod=readonly to GOFLAGS.
-      - uses: rknightion/.github/.github/actions/setup-go@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-go@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
         with:
           scope: test
           save: 'true'
@@ -85,7 +85,7 @@ jobs:
         run: just check </dev/null
       - name: Slowest tests
         if: ${{ !cancelled() }}
-        uses: rknightion/.github/.github/actions/test-timings@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+        uses: rknightion/.github/.github/actions/test-timings@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
         with:
           paths: ${{ runner.temp }}/go-test.json
 
@@ -101,7 +101,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-go@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -138,7 +138,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-go@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -163,7 +163,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check the docs
-        uses: rknightion/.github/.github/actions/docs-check@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+        uses: rknightion/.github/.github/actions/docs-check@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
 
   lint:
     name: golangci-lint
@@ -176,7 +176,7 @@ jobs:
         with:
           persist-credentials: false
       # Restores the build cache that build-test saves; saves nothing.
-      - uses: rknightion/.github/.github/actions/setup-go@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-go@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
         with:
           scope: test
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
@@ -195,7 +195,7 @@ jobs:
         with:
           persist-credentials: false
       # Restores the build cache that build-test saves; saves nothing.
-      - uses: rknightion/.github/.github/actions/setup-go@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-go@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -209,20 +209,20 @@ jobs:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
 
   actionlint:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/actionlint.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
 
   dependency-review:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
       pull-requests: write
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
 
   # zizmor fails a pull request on any finding (enforce); push runs upload SARIF instead.
   zizmor:
@@ -230,7 +230,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/zizmor.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
     with:
       enforce: true
 
