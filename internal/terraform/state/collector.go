@@ -44,6 +44,11 @@ type workspaceBaseline struct {
 	resourceCount    int
 }
 
+type scanProgress struct {
+	resumeAt     string
+	inaccessible map[string]stateAccessOutcome
+}
+
 // Collector polls safe current-state-version metadata for visible workspaces,
 // joins available resource counts from inventory.Provider, tracks per-workspace
 // resource trends and serial resets across ticks, and publishes gauges and
@@ -58,7 +63,7 @@ type Collector struct {
 
 	mu        sync.RWMutex
 	baselines map[string]map[string]workspaceBaseline
-	resumeAt  map[string]string
+	progress  map[string]scanProgress
 	snapshots map[string]OrgStateSnapshot
 	aliases   map[string]string
 }
@@ -102,7 +107,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		inventoryMaxAge: invMaxAge,
 		clock:           clk,
 		baselines:       make(map[string]map[string]workspaceBaseline),
-		resumeAt:        make(map[string]string),
+		progress:        make(map[string]scanProgress),
 		snapshots:       make(map[string]OrgStateSnapshot),
 		aliases:         make(map[string]string),
 	}, nil
@@ -205,15 +210,15 @@ func (c *Collector) CollectAt(
 	c.mu.RLock()
 	previous := c.snapshots[effectiveName]
 	prevBaselines := c.baselines[effectiveName]
-	cursor := c.resumeAt[effectiveName]
+	prior := c.progress[effectiveName]
 	c.mu.RUnlock()
 	if previous.OrganizationID != orgID || previous.Host != host {
 		previous = OrgStateSnapshot{}
 		prevBaselines = nil
-		cursor = ""
+		prior = scanProgress{}
 	}
-	start, _ := slices.BinarySearch(wsIDs, cursor)
-	var resumeAt string
+	start, _ := slices.BinarySearch(wsIDs, prior.resumeAt)
+	var progress scanProgress
 	reads := 0
 	nextBaselines := make(map[string]workspaceBaseline, len(wsIDs))
 	wsStates := make(map[string]WorkspaceState, len(wsIDs))
@@ -244,8 +249,8 @@ func (c *Collector) CollectAt(
 		if meta.ID == "" || meta.ID != wsRec.CurrentStateVersionID ||
 			meta.ResourcesProcessed == nil || !*meta.ResourcesProcessed || meta.BillableRUMCount == nil {
 			if reads >= maxReadsPerScan {
-				if resumeAt == "" {
-					resumeAt = wsID
+				if progress.resumeAt == "" {
+					progress.resumeAt = wsID
 				}
 				// Keep history for the next read, but omit unverified gauges.
 				if hasPrev {
@@ -394,10 +399,35 @@ func (c *Collector) CollectAt(
 		wsStates[wsID] = wsState
 	}
 
-	// If no visible workspace was readable (all denied or ambiguous 404), surface
-	// CoverageDenied and return a classified error so the scheduler suspends
-	// polling until the next capability recheck and prior baselines stay intact.
-	if resumeAt == "" && len(wsIDs) > 0 && readableCount == 0 && (deniedCount > 0 || ambiguousCount > 0) {
+	// With a full budget there can always be deferred reads. Accumulate
+	// failures by ID across consecutive unreadable batches, dropping removed
+	// workspaces and restarting the evidence on any readable result.
+	if readableCount == 0 && progress.resumeAt != "" {
+		progress.inaccessible = make(map[string]stateAccessOutcome)
+		for _, id := range wsIDs {
+			if ws, read := wsStates[id]; read {
+				if ws.Denied {
+					progress.inaccessible[id] = stateAccessDenied
+				} else {
+					progress.inaccessible[id] = stateAccessAmbiguousNotFound
+				}
+			} else if outcome, seen := prior.inaccessible[id]; seen {
+				progress.inaccessible[id] = outcome
+				if outcome == stateAccessDenied {
+					deniedCount++
+				} else {
+					ambiguousCount++
+				}
+			}
+		}
+	}
+
+	if len(wsIDs) > 0 && deniedCount+ambiguousCount == len(wsIDs) {
+		// Advance the recheck without publishing failed data or replacing
+		// trend baselines. A new pass must establish denial afresh.
+		c.mu.Lock()
+		c.progress[effectiveName] = scanProgress{resumeAt: progress.resumeAt}
+		c.mu.Unlock()
 		var err *transport.Error
 		if deniedCount > 0 {
 			err = &transport.Error{
@@ -442,7 +472,7 @@ func (c *Collector) CollectAt(
 	}
 
 	coverage := snapshot.CoverageHealthy
-	if resumeAt != "" || deniedCount > 0 || ambiguousCount > 0 {
+	if progress.resumeAt != "" || deniedCount > 0 || ambiguousCount > 0 {
 		coverage = snapshot.CoveragePartial
 	}
 
@@ -475,7 +505,7 @@ func (c *Collector) CollectAt(
 
 	c.mu.Lock()
 	c.baselines[effectiveName] = nextBaselines
-	c.resumeAt[effectiveName] = resumeAt
+	c.progress[effectiveName] = progress
 	c.snapshots[effectiveName] = snap
 	if org.Name != effectiveName {
 		c.aliases[org.Name] = effectiveName
