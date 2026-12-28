@@ -4,7 +4,7 @@ description: Read-only exporter that sends HCP Terraform and Terraform Enterpris
 
 # hcp2otel
 
-`hcp2otel` is a single Go binary that reads metadata from HCP Terraform (formerly Terraform Cloud) and Terraform Enterprise and exports it as OpenTelemetry metrics, logs and traces over OTLP, and optionally as a Prometheus `/metrics` endpoint. It only issues `GET` requests for metadata. It does not write to HCP Terraform.
+`hcp2otel` is a single Go binary that reads metadata from HCP Terraform (formerly Terraform Cloud) and Terraform Enterprise and exports metrics and logs over OTLP, with an optional Prometheus `/metrics` endpoint. Optional OTLP traces describe the exporter's own API calls. It only issues `GET` requests for metadata. It does not write to HCP Terraform.
 
 It keeps one active writer per local `bbolt` state directory, shares rolling API rate budgets per credential principal, and bounds per-workspace and per-module cardinality while keeping exact organisation and project rollups. It strips secrets, state payloads, variable values, emails and raw upstream error text from every output surface. A Prometheus scrape reads published snapshots only and never calls HCP Terraform.
 
@@ -62,7 +62,8 @@ flowchart LR
     HCP["HCP Terraform / TFE API (Read-only GET)"] --> Sched["Rate-budgeted scheduler (Shared per principal)"]
     WH["Run notifications (Optional HMAC-SHA512 webhook)"] --> Sched
     Sched --> Store["Single-writer bbolt store (Watermarks, outbox, snapshots)"]
-    Store --> OTLP["OTLP exporter (Metrics, logs, traces)"]
+    Store --> OTLP["OTLP exporter (Metrics and logs)"]
+    Sched -.->|"Optional API client traces"| OTLP
     Store --> Prom["Prometheus /metrics (Snapshot reads only)"]
     Store --> Admin["Private admin listener (/healthz, /readyz, /status, /admin)"]
     OTLP --> Obs["Grafana, Loki and Prometheus (Dashboard and freshness-guarded alerts)"]
