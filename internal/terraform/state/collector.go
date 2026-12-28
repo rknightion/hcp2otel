@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -22,8 +21,9 @@ import (
 )
 
 const (
-	productName   = "terraform"
-	collectorName = "state"
+	productName     = "terraform"
+	collectorName   = "state"
+	maxReadsPerScan = 50
 )
 
 var defaultStateCatalogue = mustBuildDefaultStateCatalogue()
@@ -44,6 +44,11 @@ type workspaceBaseline struct {
 	resourceCount    int
 }
 
+type scanProgress struct {
+	resumeAt     string
+	inaccessible map[string]stateAccessOutcome
+}
+
 // Collector polls safe current-state-version metadata for visible workspaces,
 // joins available resource counts from inventory.Provider, tracks per-workspace
 // resource trends and serial resets across ticks, and publishes gauges and
@@ -58,6 +63,7 @@ type Collector struct {
 
 	mu        sync.RWMutex
 	baselines map[string]map[string]workspaceBaseline
+	progress  map[string]scanProgress
 	snapshots map[string]OrgStateSnapshot
 	aliases   map[string]string
 }
@@ -101,6 +107,7 @@ func NewCollector(cfg Config) (*Collector, error) {
 		inventoryMaxAge: invMaxAge,
 		clock:           clk,
 		baselines:       make(map[string]map[string]workspaceBaseline),
+		progress:        make(map[string]scanProgress),
 		snapshots:       make(map[string]OrgStateSnapshot),
 		aliases:         make(map[string]string),
 	}, nil
@@ -198,7 +205,21 @@ func (c *Collector) CollectAt(
 	}
 	slices.Sort(wsIDs)
 
-	prevBaselines := c.copyBaselines(effectiveName)
+	// Published maps are immutable. Use one generation for cache hits and
+	// trends, and never reuse metadata across organisation or host changes.
+	c.mu.RLock()
+	previous := c.snapshots[effectiveName]
+	prevBaselines := c.baselines[effectiveName]
+	prior := c.progress[effectiveName]
+	c.mu.RUnlock()
+	if previous.OrganizationID != orgID || previous.Host != host {
+		previous = OrgStateSnapshot{}
+		prevBaselines = nil
+		prior = scanProgress{}
+	}
+	start, _ := slices.BinarySearch(wsIDs, prior.resumeAt)
+	var progress scanProgress
+	reads := 0
 	nextBaselines := make(map[string]workspaceBaseline, len(wsIDs))
 	wsStates := make(map[string]WorkspaceState, len(wsIDs))
 
@@ -216,14 +237,34 @@ func (c *Collector) CollectAt(
 		readableCount  int
 	)
 
-	for _, wsID := range wsIDs {
+	for i := range wsIDs {
+		wsID := wsIDs[(start+i)%len(wsIDs)]
 		wsRec := inv.Workspaces[wsID]
 		prev, hasPrev := prevBaselines[wsID]
 
-		res, err := fetchCurrentStateMetadata(ctx, client, wsID, prev, hasPrev, wsRec, inv.ExplorerAvailable)
-		if err != nil {
-			c.recordFailure(ctx, partKey, interval, collectedAt, err)
-			return OrgStateSnapshot{}, err
+		// Rebuild gauges and trends even on a hit. Only the version's own
+		// count confirms completion, since Explorer can lag behind state.
+		meta := previous.Workspaces[wsID].Metadata
+		res := stateFetchResult{meta: meta, outcome: stateAccessOK}
+		if meta.ID == "" || meta.ID != wsRec.CurrentStateVersionID ||
+			meta.ResourcesProcessed == nil || !*meta.ResourcesProcessed || meta.BillableRUMCount == nil {
+			if reads >= maxReadsPerScan {
+				if progress.resumeAt == "" {
+					progress.resumeAt = wsID
+				}
+				// Keep history for the next read, but omit unverified gauges.
+				if hasPrev {
+					nextBaselines[wsID] = prev
+				}
+				continue
+			}
+			reads++
+			var err error
+			res, err = fetchCurrentStateMetadata(ctx, client, wsID, prev, hasPrev, wsRec, inv.ExplorerAvailable)
+			if err != nil {
+				c.recordFailure(ctx, partKey, interval, collectedAt, err)
+				return OrgStateSnapshot{}, err
+			}
 		}
 
 		wsState := WorkspaceState{
@@ -274,7 +315,7 @@ func (c *Collector) CollectAt(
 		}
 
 		readableCount++
-		meta := res.meta
+		meta = res.meta
 
 		if meta.Serial != nil {
 			serialPoints = append(serialPoints, telemetry.EntityPoint{
@@ -358,10 +399,35 @@ func (c *Collector) CollectAt(
 		wsStates[wsID] = wsState
 	}
 
-	// If no visible workspace was readable (all denied or ambiguous 404), surface
-	// CoverageDenied and return a classified error so the scheduler suspends
-	// polling until the next capability recheck and prior baselines stay intact.
-	if len(wsIDs) > 0 && readableCount == 0 && (deniedCount > 0 || ambiguousCount > 0) {
+	// With a full budget there can always be deferred reads. Accumulate
+	// failures by ID across consecutive unreadable batches, dropping removed
+	// workspaces and restarting the evidence on any readable result.
+	if readableCount == 0 && progress.resumeAt != "" {
+		progress.inaccessible = make(map[string]stateAccessOutcome)
+		for _, id := range wsIDs {
+			if ws, read := wsStates[id]; read {
+				if ws.Denied {
+					progress.inaccessible[id] = stateAccessDenied
+				} else {
+					progress.inaccessible[id] = stateAccessAmbiguousNotFound
+				}
+			} else if outcome, seen := prior.inaccessible[id]; seen {
+				progress.inaccessible[id] = outcome
+				if outcome == stateAccessDenied {
+					deniedCount++
+				} else {
+					ambiguousCount++
+				}
+			}
+		}
+	}
+
+	if len(wsIDs) > 0 && deniedCount+ambiguousCount == len(wsIDs) {
+		// Advance the recheck without publishing failed data or replacing
+		// trend baselines. A new pass must establish denial afresh.
+		c.mu.Lock()
+		c.progress[effectiveName] = scanProgress{resumeAt: progress.resumeAt}
+		c.mu.Unlock()
 		var err *transport.Error
 		if deniedCount > 0 {
 			err = &transport.Error{
@@ -406,7 +472,7 @@ func (c *Collector) CollectAt(
 	}
 
 	coverage := snapshot.CoverageHealthy
-	if deniedCount > 0 || ambiguousCount > 0 {
+	if progress.resumeAt != "" || deniedCount > 0 || ambiguousCount > 0 {
 		coverage = snapshot.CoveragePartial
 	}
 
@@ -439,6 +505,7 @@ func (c *Collector) CollectAt(
 
 	c.mu.Lock()
 	c.baselines[effectiveName] = nextBaselines
+	c.progress[effectiveName] = progress
 	c.snapshots[effectiveName] = snap
 	if org.Name != effectiveName {
 		c.aliases[org.Name] = effectiveName
@@ -800,16 +867,6 @@ func (c *Collector) lookupInventory(org config.OrganizationConfig) (inventory.Or
 		return c.inventory.Snapshot(org.Name)
 	}
 	return inventory.OrgInventory{}, false
-}
-
-func (c *Collector) copyBaselines(effectiveName string) map[string]workspaceBaseline {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	src := c.baselines[effectiveName]
-	if len(src) == 0 {
-		return nil
-	}
-	return maps.Clone(src)
 }
 
 func (c *Collector) recordFailure(
