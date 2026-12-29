@@ -317,13 +317,8 @@ type Config struct {
 // Collector.Job. They are shared by the Terraform collectors.
 type JobOption = schedule.JobOption
 
-// Job option constructors, documented in the schedule package.
-var (
-	WithJobInterval                  = schedule.WithJobInterval
-	WithJobTimeout                   = schedule.WithJobTimeout
-	WithJobMaxJitter                 = schedule.WithJobMaxJitter
-	WithJobCapabilityRecheckInterval = schedule.WithJobCapabilityRecheckInterval
-)
+// WithJobInterval overrides the polling interval.
+var WithJobInterval = schedule.WithJobInterval
 
 // WithJobClass overrides the scheduler JobClass (scheduler.ClassDetail or scheduler.ClassStandard).
 func WithJobClass(class scheduler.JobClass) JobOption {

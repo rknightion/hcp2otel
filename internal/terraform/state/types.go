@@ -164,13 +164,8 @@ type Config struct {
 // Collector.Job. They are shared by the Terraform collectors.
 type JobOption = schedule.JobOption
 
-// Job option constructors, documented in the schedule package.
-var (
-	WithJobInterval                  = schedule.WithJobInterval
-	WithJobTimeout                   = schedule.WithJobTimeout
-	WithJobMaxJitter                 = schedule.WithJobMaxJitter
-	WithJobCapabilityRecheckInterval = schedule.WithJobCapabilityRecheckInterval
-)
+// WithJobMaxJitter overrides the initial startup jitter.
+var WithJobMaxJitter = schedule.WithJobMaxJitter
 
 // StateVersionMetadata holds strictly safe, allowlisted metadata from
 // GET /api/v2/workspaces/{workspace_id}/current-state-version.
