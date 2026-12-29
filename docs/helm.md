@@ -39,6 +39,10 @@ For OTLP collectors requiring `Authorization` or API-key headers, reference a pr
 
 Set `otlp.resource_attributes` when your log store needs labels other than `service.name` (see [resource attributes](operator-guide.md#resource-attributes)).
 
+## Application configuration
+
+Set application configuration in Helm values using the keys in the [configuration schema](config.schema.json), subject to the secret restrictions above. For example, you can enable optional collectors per organisation, set their `scheduler` intervals, disable the HTML status page with `admin.status_page: false`, and configure `log.level` and `log.format`. The [generated example](config.example.yaml) lists the application defaults.
+
 ## Export profiles
 
 Three synthetic profiles live under [charts/hcp2otel/examples](https://github.com/rknightion/hcp2otel/tree/main/charts/hcp2otel/examples):
