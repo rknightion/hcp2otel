@@ -191,6 +191,8 @@ func validateProtocolAndCompression(sig config.ResolvedOTLPSignal) (string, stri
 		proto = config.DefaultOTLPProtocol
 	}
 	switch proto {
+	case "http":
+		proto = "http/protobuf"
 	case "http/protobuf", "grpc":
 	default:
 		return "", "", fmt.Errorf("%w: unsupported protocol %q", ErrInvalidConfig, proto)

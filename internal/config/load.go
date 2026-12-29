@@ -633,9 +633,9 @@ func (c Config) Validate() error {
 
 	if c.OTLP.IsEnabled() {
 		switch c.OTLP.Protocol {
-		case "http/protobuf", "grpc":
+		case "http/protobuf", "http", "grpc":
 		default:
-			return fmt.Errorf("otlp.protocol %q must be \"http/protobuf\" or \"grpc\"", c.OTLP.Protocol)
+			return fmt.Errorf("otlp.protocol %q must be \"http/protobuf\", \"http\" (alias), or \"grpc\"", c.OTLP.Protocol)
 		}
 		switch c.OTLP.Compression {
 		case "none", "gzip":

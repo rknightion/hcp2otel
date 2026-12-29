@@ -579,7 +579,7 @@
         "endpoint": { "type": "string" },
         "protocol": {
           "type": "string",
-          "enum": ["http/protobuf", "grpc"]
+          "enum": ["http/protobuf", "http", "grpc"]
         },
         "timeout": { "$ref": "#/definitions/duration" },
         "compression": {
