@@ -581,6 +581,58 @@ func TestLogExporter_TransportFailureAndRetries(t *testing.T) {
 	})
 }
 
+func TestLogExporter_RetryAfterBudget(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name         string
+		header       string
+		wantAttempts int32
+	}{
+		{"seconds", "60", 1},
+		{"future HTTP date", now.Add(time.Minute).Format(http.TimeFormat), 1},
+		{"past HTTP date", now.Add(-time.Minute).Format(http.TimeFormat), 2},
+		{"duration overflow", "10000000000", 1},
+		{"integer overflow", "99999999999999999999", 1},
+		{"malformed overflowing prefix", "99999999999999999999oops", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if attempts.Add(1) == 1 {
+					w.Header().Set("Retry-After", tc.header)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(srv.Close)
+			cfg := testOTLPConfig(srv.URL, "http/protobuf", "none", nil, config.OTLPTLSConfig{Insecure: boolPtr(true)})
+			exp, err := otlp.NewLogExporter(t.Context(), cfg.ResolvedLogs(), false, newTestResource(t), otlp.WithRetryPolicy(otlp.RetryPolicy{
+				Enabled:         true,
+				InitialInterval: 5 * time.Millisecond,
+				MaxElapsedTime:  time.Second,
+				MaxAttempts:     2,
+			}))
+			if err != nil {
+				t.Fatalf("NewLogExporter: %v", err)
+			}
+			t.Cleanup(func() { _ = exp.Shutdown(context.Background()) })
+
+			res, err := exp.ExportLogs(t.Context(), []otlp.LogEvent{{EventID: "evt-1", EventName: "audit.event", OrganizationID: "org-1"}})
+			if got := attempts.Load(); got != tc.wantAttempts {
+				t.Errorf("HTTP attempts = %d, want %d", got, tc.wantAttempts)
+			}
+			if tc.wantAttempts == 1 {
+				if err == nil || res.Acknowledged() || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "503") {
+					t.Fatalf("ExportLogs = %v, %v; want original HTTP 503 without waiting for the deadline", res, err)
+				}
+			} else if err != nil || !res.Acknowledged() {
+				t.Fatalf("ExportLogs = %v, %v; want acknowledgement after normal backoff", res, err)
+			}
+		})
+	}
+}
+
 func TestMetrics_BackpressureAndNonBlockingScrapes(t *testing.T) {
 	rcv := newLocalOTLPReceiver(t, nil)
 	block := make(chan struct{})

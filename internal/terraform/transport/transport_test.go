@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1138,6 +1139,52 @@ func TestMalformedPagesContentTypeAndOversizedBody(t *testing.T) {
 			events := obs.Events()
 			if len(events) != 1 || events[0].ErrorClass != transport.ClassMalformed || events[0].StatusClass != "2xx" {
 				t.Fatalf("unexpected observer events: %+v", events)
+			}
+		})
+	}
+}
+
+func TestRetryAfterHeaders(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		header       string
+		wantDelay    time.Duration
+		wantAttempts int
+	}{
+		{"duration overflow", "10000000000", math.MaxInt64, 1},
+		{"integer overflow", "99999999999999999999", math.MaxInt64, 1},
+		{"malformed overflowing prefix", "99999999999999999999oops", 9 * time.Second, 1},
+		{"past HTTP date", now.Add(-time.Second).Format(http.TimeFormat), 0, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", tc.header)
+				w.Header().Set("X-RateLimit-Reset", fmt.Sprint(now.Add(9*time.Second).Unix()))
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			t.Cleanup(srv.Close)
+			clk := fixture.NewFakeClock(now)
+			var delays []time.Duration
+			client, err := transport.NewClient(transport.ClientConfig{
+				Origin: srv.URL,
+				Token:  config.NewSecret("tok-synthetic"),
+				Clock:  clk,
+				Sleep:  newFakeSleep(clk, &delays),
+				Retry:  transport.RetryPolicy{MaxAttempts: 2, MaxRetryAfter: 2 * time.Second},
+			})
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			_, err = client.GetJSONAPIPage(t.Context(), "/api/v2/organizations/example-org/projects")
+			if !transport.IsRateLimited(err) {
+				t.Fatalf("GetJSONAPIPage: %v, want a rate limit error", err)
+			}
+			if got, ok := transport.RetryAfterOf(err); got != tc.wantDelay || ok != (tc.wantDelay > 0) {
+				t.Errorf("RetryAfterOf = (%v, %v), want (%v, %v)", got, ok, tc.wantDelay, tc.wantDelay > 0)
+			}
+			if want := tc.wantAttempts - 1; len(delays) != want {
+				t.Errorf("inline sleeps = %v, want %d", delays, want)
 			}
 		})
 	}
