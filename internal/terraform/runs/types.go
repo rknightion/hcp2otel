@@ -334,10 +334,8 @@ type JobOption = schedule.JobOption
 
 // Job option constructors, documented in the schedule package.
 var (
-	WithJobInterval                  = schedule.WithJobInterval
-	WithJobTimeout                   = schedule.WithJobTimeout
-	WithJobMaxJitter                 = schedule.WithJobMaxJitter
-	WithJobCapabilityRecheckInterval = schedule.WithJobCapabilityRecheckInterval
+	WithJobInterval  = schedule.WithJobInterval
+	WithJobMaxJitter = schedule.WithJobMaxJitter
 )
 
 // IsTerminalStatus reports whether rawStatus is a terminal HCP Terraform run status.

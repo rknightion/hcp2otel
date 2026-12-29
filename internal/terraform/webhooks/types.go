@@ -166,15 +166,6 @@ func WithTLSConfig(tlsCfg *tls.Config) ServerOption {
 	}
 }
 
-// WithCounterWriter sets the snapshot.Writer receiving bounded webhook counters.
-func WithCounterWriter(w snapshot.Writer) ServerOption {
-	return func(c *ServerConfig) {
-		if w != nil {
-			c.Writer = w
-		}
-	}
-}
-
 // WithCatalogue sets the telemetry catalogue used to validate emitted counters.
 func WithCatalogue(cat *telemetry.Catalogue) ServerOption {
 	return func(c *ServerConfig) {

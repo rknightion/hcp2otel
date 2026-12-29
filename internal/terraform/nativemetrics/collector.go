@@ -859,13 +859,6 @@ func hostFromOrigin(origin string) string {
 // JobOption customizes the scheduler.Job built by Collector.NewJob.
 type JobOption func(*scheduler.Job)
 
-// WithJobTimeout overrides the per-execution timeout on the scheduled job.
-func WithJobTimeout(d time.Duration) JobOption {
-	return func(j *scheduler.Job) {
-		j.Timeout = d
-	}
-}
-
 // WithJobMaxJitter overrides the startup jitter on the scheduled job
 // (for example scheduler.NoJitter in deterministic tests).
 func WithJobMaxJitter(d time.Duration) JobOption {
