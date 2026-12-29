@@ -170,7 +170,7 @@ All outbound HTTP requests (including pagination pages and retries) pass through
 - **Principal buckets**: Organisations sharing a credential principal (`terraform.organizations[].principal`, defaulting to `_default` when omitted) share one rolling `scheduler.requests_per_second` window (default `10`, below HCP Terraform's published `30 req/s` per-user ceiling). Use distinct `principal` names only when organisations authenticate with tokens owned by distinct HCP users/service accounts.
 - **`organization_runs` cap**: `GET /api/v2/organizations/{organization_name}/runs` enforces a separate per-organisation rolling ceiling (`scheduler.organization_runs_per_minute`, default `20`, below HCP Terraform's published `30 req/min` ceiling) so deep run backlogs do not exhaust the organisation's run-list quota.
 - **`audit` and `native_metrics` isolation**: `audit` (`AuthScopeAudit`) and `nativemetrics` (`AuthScopeNativeMetrics`) run in isolated rate buckets with independent credentials and origins (`api.cloud.hashicorp.com` for native metrics), preventing audit bursts or native metrics scrapes from blocking core API collectors.
-- **`429 Retry-After` backoff and denied suspension**: An upstream `429` parses `Retry-After` or `X-RateLimit-Reset` to pause the shared bucket globally while the scheduler applies exponential backoff with jitter (`1s` initial up to `5m`, `0.25` jitter). In [the offline proof](proof.md), an injected `429 Retry-After: 1s` fault paused `/runs` cleanly with zero tight-loop retries and recovered healthy polling after fault clearance. Upstream `403` / `404` responses mark coverage `denied` or `unavailable` and suspend capability rechecks for `1h`.
+- **`429 Retry-After` backoff and denied suspension**: An upstream `429` pauses the shared bucket using `Retry-After` in seconds or as an HTTP date, or `X-RateLimit-Reset`. The scheduler also applies exponential backoff with jitter (`1s` initial up to `5m`, `0.25` jitter); a longer server delay takes precedence. In [the offline proof](proof.md), an injected `429 Retry-After: 1` fault paused `/runs` cleanly with zero tight-loop retries and recovered healthy polling after fault clearance. Upstream `403` / `404` responses mark coverage `denied` or `unavailable` and suspend capability rechecks for `1h`.
 
 ### Tuning guidance for 1,000 to 10,000 workspaces
 
@@ -234,9 +234,9 @@ Before upgrading, point each OTLP/HTTP base or per-signal endpoint at a receiver
 
 ### Daemon diagnostics
 
-Configure `log.level` and `log.format` in the YAML file to control lifecycle diagnostics on stderr. The [configuration schema](config.schema.json) lists the accepted values and defaults. These settings do not change exported OTLP log events. Webhook ingress diagnostics use their own default logger, and command-line errors can still be plain text when `log.format` is `json`.
+Configure `log.level` and `log.format` in the YAML file to control lifecycle and webhook ingress diagnostics on stderr. The [configuration schema](config.schema.json) lists the accepted values and defaults. These settings do not change exported OTLP log events. Command-line errors can still be plain text when `log.format` is `json`.
 
-The Helm chart does not expose these settings in its values, so its generated configuration uses the defaults.
+You can also set these values in the [Helm chart](helm.md#application-configuration).
 
 ### Resource attributes
 
