@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,7 +130,7 @@ func TestHelmChartMetadataAndSchema(t *testing.T) {
 	badTokenEnv := cloneMap(baseValues)
 	tf := cloneMap(badTokenEnv["terraform"].(map[string]any))
 	tf["organizations"] = []any{
-		map[string]any{"name": "example", "token_env": "INLINE_ENV_TOKEN"},
+		map[string]any{"name": "example", "token_file": "/run/secrets/example", "token_env": "INLINE_ENV_TOKEN"},
 	}
 	badTokenEnv["terraform"] = tf
 	if err := schema.Validate(badTokenEnv); err == nil {
@@ -148,6 +150,173 @@ func TestHelmChartMetadataAndSchema(t *testing.T) {
 		if err := schema.Validate(invalid); err == nil {
 			t.Errorf("values.schema.json must reject invalid signals.%s", key)
 		}
+	}
+}
+
+func TestHelmApplicationConfigSchema(t *testing.T) {
+	// Generate from the current Go types so drift is detected even before docs are regenerated.
+	data, err := config.GenerateSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := jsv6.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler := jsv6.NewCompiler()
+	const appURL = "https://example.invalid/config.schema.json"
+	if err := compiler.AddResource(appURL, doc); err != nil {
+		t.Fatal(err)
+	}
+	app, err := compiler.Compile(appURL)
+	if err != nil {
+		t.Fatalf("compile application config schema: %v", err)
+	}
+	chart, err := compiler.Compile(filepath.Join(chartDir(t), "values.schema.json"))
+	if err != nil {
+		t.Fatalf("compile chart values schema: %v", err)
+	}
+	assertHelmConfigFields(t, "", app, chart)
+}
+
+func assertHelmConfigFields(t *testing.T, path string, app, chart *jsv6.Schema) {
+	t.Helper()
+	// Helm uses mounted Secret files or otlp.headersExistingSecret instead.
+	forbidden := map[string]bool{
+		"terraform.organizations[].token_env":                true,
+		"terraform.organizations[].audit.token_env":          true,
+		"terraform.organizations[].native_metrics.token_env": true,
+		"terraform.organizations[].webhook.secret_env":       true,
+		"otlp.headers":         true,
+		"otlp.metrics.headers": true,
+		"otlp.logs.headers":    true,
+		"otlp.traces.headers":  true,
+	}
+	for app.Ref != nil {
+		app = app.Ref
+	}
+	for chart.Ref != nil {
+		chart = chart.Ref
+	}
+	if len(app.Properties) > 0 && chart.AdditionalProperties != false {
+		t.Errorf("%q: Helm values schema must reject unknown properties", path)
+	}
+	for _, key := range slices.Sorted(maps.Keys(app.Properties)) {
+		field := key
+		if path != "" {
+			field = path + "." + key
+		}
+		value := chart.Properties[key]
+		switch {
+		case forbidden[field]:
+			if value != nil {
+				t.Errorf("%s: secret field must not be in the Helm values schema", field)
+			}
+		case value == nil:
+			t.Errorf("%s: application config field missing from Helm values schema", field)
+		default:
+			assertHelmConfigFields(t, field, app.Properties[key], value)
+		}
+	}
+	if app.Items2020 != nil {
+		items, ok := chart.Items.(*jsv6.Schema) // Helm uses draft-07.
+		if !ok {
+			t.Errorf("%s: application config array missing an item schema in Helm values", path)
+			return
+		}
+		assertHelmConfigFields(t, path+"[]", app.Items2020, items)
+	}
+}
+
+func TestHelmApplicationConfigRenders(t *testing.T) {
+	helmBin := requireHelm(t)
+	const tokenFile = "/run/secrets/hcp2otel/terraform_example_token"
+	const overrides = `
+terraform:
+  organizations:
+    - name: example
+      token_file: /run/secrets/hcp2otel/terraform_example_token
+      collectors:
+        cost_estimates: true
+        cost_financial_detail: true
+        run_details: true
+        tokens: true
+        token_ttl_policies: true
+        organization_token: true
+        project_team_access: true
+        agent_tokens: true
+        stacks: true
+        stack_deployments: true
+        governance: true
+        recoverable_items: true
+        workspace_transfers: true
+        hyok: true
+        state: true
+        subscriptions: true
+        vcs: true
+scheduler:
+  policies_interval: 11m
+  cost_estimates_interval: 12m
+  run_details_interval: 13m
+  stacks_interval: 14m
+  governance_interval: 15m
+  state_interval: 16m
+  subscriptions_interval: 17m
+  vcs_interval: 18m
+admin:
+  status_page: false
+log:
+  level: debug
+  format: json
+`
+	for name, values := range map[string]string{"configured": overrides, "empty-log": "log: {}", "absent-log": "{}"} {
+		t.Run(name, func(t *testing.T) {
+			valuesPath := filepath.Join(t.TempDir(), "values.yaml")
+			if err := os.WriteFile(valuesPath, []byte(values), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rendered, err := runHelm(t, helmBin, "template", "hcp2otel", chartDir(t), "-f", valuesPath, "--show-only", "templates/configmap.yaml")
+			if err != nil {
+				t.Fatalf("helm template: %v\n%s", err, rendered)
+			}
+			docs := parseYAMLDocs(t, rendered)
+			if len(docs) != 1 || docs[0]["kind"] != "ConfigMap" {
+				t.Fatalf("expected one ConfigMap, got %v", docs)
+			}
+			raw := []byte(nestedString(docs[0], "data", "config.yaml"))
+			if _, err := config.LoadBytes(raw, config.LoadOptions{
+				LookupEnv: func(string) (string, bool) { return "", false },
+				ReadFile: func(path string) ([]byte, error) {
+					if path != tokenFile {
+						return nil, os.ErrNotExist
+					}
+					return []byte("synthetic-token"), nil
+				},
+			}); err != nil {
+				t.Fatalf("load rendered config: %v", err)
+			}
+			var got map[string]any
+			if err := yaml.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if name != "configured" {
+				if _, present := got["log"]; present {
+					t.Errorf("expected no log block, got %v", got["log"])
+				}
+				return
+			}
+			want := loadYAMLMap(t, valuesPath)
+			for _, section := range []string{"scheduler", "admin", "log"} {
+				for key, expected := range want[section].(map[string]any) {
+					if actual := nestedValue(got, section, key); actual != expected {
+						t.Errorf("rendered %s.%s = %v, want %v", section, key, actual, expected)
+					}
+				}
+			}
+			if actual, expected := nestedSlice(got, "terraform", "organizations"), nestedSlice(want, "terraform", "organizations"); !reflect.DeepEqual(actual, expected) {
+				t.Errorf("rendered organizations = %v, want %v", actual, expected)
+			}
+		})
 	}
 }
 
