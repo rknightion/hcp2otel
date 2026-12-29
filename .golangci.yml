@@ -7,6 +7,10 @@ linters:
     - gosec
     - misspell
     - unconvert
+  settings:
+    misspell:
+      ignore-rules:
+        - arbitre # jdx/arbitre workflow linter
   exclusions:
     presets:
       - common-false-positives

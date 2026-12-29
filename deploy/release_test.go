@@ -639,7 +639,16 @@ func TestReleaseWorkflowsSecurityAndGates(t *testing.T) {
 		}
 	}
 
-	if actionlintBin, err := exec.LookPath("actionlint"); err == nil {
+	if arbitreBin, err := exec.LookPath("arbitre"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		args := append([]string{"--profile", "correctness", "--color=always"}, workflowAbsPaths...)
+		cmd := exec.CommandContext(ctx, arbitreBin, args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("arbitre failed: %v\n%s", err, string(out))
+		}
+	} else if actionlintBin, err := exec.LookPath("actionlint"); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		args := append([]string{"-color"}, workflowAbsPaths...)
