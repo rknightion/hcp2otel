@@ -961,6 +961,67 @@ func TestShutdown_FinalFlushAndBoundedDeadline(t *testing.T) {
 	})
 }
 
+func TestPipeline_HTTPProtocolAlias(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		yamlProtocol string
+		envProtocol  string
+	}{
+		{name: "canonical", yamlProtocol: "  protocol: http/protobuf\n"},
+		{name: "yaml_alias", yamlProtocol: "  protocol: http\n"},
+		{name: "env_alias", envProtocol: "http"},
+		{name: "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rcv := newLocalOTLPReceiver(t, nil)
+			yamlCfg := fmt.Sprintf(`
+terraform:
+  organizations:
+    - name: example
+      token_env: TEST_HCP_TOK
+otlp:
+  endpoint: %s
+%s`, rcv.HTTPURL(), tc.yamlProtocol)
+			cfg, err := config.LoadBytes([]byte(yamlCfg), config.LoadOptions{
+				LookupEnv: func(k string) (string, bool) {
+					switch k {
+					case "TEST_HCP_TOK":
+						return "tok-synthetic", true
+					case "OTEL_EXPORTER_OTLP_PROTOCOL":
+						return tc.envProtocol, tc.envProtocol != ""
+					default:
+						return "", false
+					}
+				},
+			})
+			if err != nil {
+				t.Fatalf("LoadBytes: %v", err)
+			}
+
+			res := newTestResource(t)
+			st := newTestStore(t, res)
+			populateSampleSnapshot(t, st)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			pipe, err := otlp.NewPipeline(ctx, cfg.OTLP, res)
+			if err != nil {
+				t.Fatalf("NewPipeline: %v", err)
+			}
+			defer func() {
+				if err := pipe.Shutdown(ctx); err != nil {
+					t.Errorf("Shutdown: %v", err)
+				}
+			}()
+			if err := pipe.ExportSnapshot(ctx, st.Read()); err != nil {
+				t.Fatalf("ExportSnapshot: %v", err)
+			}
+			if got := rcv.MetricsCount(); got != 1 {
+				t.Errorf("HTTP receiver decoded %d metric requests, want 1", got)
+			}
+		})
+	}
+}
+
 func TestPipeline_PeriodicMetricsLoopAndConfigIntegration(t *testing.T) {
 	rcv := newLocalOTLPReceiver(t, nil)
 	yamlCfg := fmt.Sprintf(`
