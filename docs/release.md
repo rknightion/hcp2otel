@@ -18,7 +18,7 @@ For release tag `v<version>` (for example `v0.1.0`), the release pipeline produc
 - **Multi-arch container image**: `ghcr.io/rknightion/hcp2otel:<version>` (`linux/amd64` and `linux/arm64`), built from [Dockerfile](https://github.com/rknightion/hcp2otel/blob/main/Dockerfile), scanned with Trivy, attested for build provenance, and signed with keyless Cosign.
 - **OCI Helm chart**: `oci://ghcr.io/rknightion/charts/hcp2otel:<version>` and `hcp2otel-<version>.tgz` attached to the GitHub Release, validated with `helm lint --strict`, `helm template`, and `helm package` against the selected release commit, and signed with keyless Cosign.
 
-[Continuous integration](https://github.com/rknightion/hcp2otel/blob/main/.github/workflows/ci.yml) checks packaging on pull requests that change the application and on pushes to `main`. The Helm job lints and renders the chart, then checks the rendered profiles against Kubernetes API schemas with kubeconform. The GoReleaser snapshot job builds the release archives and checksums without signing or publishing them.
+[Continuous integration](https://github.com/rknightion/hcp2otel/blob/main/.github/workflows/ci.yml) checks packaging on pull requests that change the application and on pushes to `main`. A push to `main` does not repeat these two packaging jobs when the merged pull request already tested the same tree. The Helm job lints and renders the chart, then checks the rendered profiles against Kubernetes API schemas with kubeconform. The GoReleaser snapshot job builds the release archives and checksums without signing or publishing them.
 
 ## Verifying published artifacts
 

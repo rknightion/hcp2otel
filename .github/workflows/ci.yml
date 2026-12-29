@@ -20,10 +20,14 @@ jobs:
   # hub reusable workflow pins, a release-please pull request, a vend-sync pull request, or a
   # docs-only Markdown pull request;
   # docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor and
-  # ci-success always run. On a push it answers app: 'true', so main runs all checks.
+  # ci-success always run. On a push it answers app: 'true'. When that push's tree is the one the
+  # merged pull request tested (tested_tree 'true'), helm-validate, goreleaser-snapshot and the
+  # tests in build-test do not run again.
   changes:
     permissions:
       contents: read
+      pull-requests: read # with tested-check: the pull request this push merged
+      checks: read # with tested-check: that pull request's check runs
     uses: rknightion/.github/.github/workflows/changes.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
     with:
       vended-paths: |
@@ -37,6 +41,9 @@ jobs:
         .github/privacy/identifier-patterns.txt
         .grafana/Dockerfile
         .vended.json
+      tested-check: |
+        ci-success
+        build / vet / test
 
   build-test:
     name: build / vet / test
@@ -57,12 +64,14 @@ jobs:
         with:
           scope: test
           save: 'true'
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      - if: needs.changes.outputs.tested_tree != 'true'
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: "1.60.0"
       # promtool runs the alert rule tests in deploy/. The tarball is pinned by version and
       # sha256 (from the release's sha256sums.txt); keep the two in step when bumping.
       - name: Install promtool
+        if: needs.changes.outputs.tested_tree != 'true'
         env:
           PROMETHEUS_VERSION: "3.7.3"
           PROMETHEUS_SHA256: fc9e5da126817438cf2820d9a7206c75e3122802ba8d20add3a6219a59ca6913
@@ -76,23 +85,34 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/promtool" --strip-components=1 "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
           echo "${RUNNER_TEMP}/promtool" >> "$GITHUB_PATH"
       - name: Check justfile dump
+        if: needs.changes.outputs.tested_tree != 'true'
         run: just --dump --dump-format json > /dev/null </dev/null
       - name: Check the telemetry registry and its generated constants
+        if: needs.changes.outputs.tested_tree != 'true'
         run: just semconv-check </dev/null
       - name: Run local Go gate
+        if: needs.changes.outputs.tested_tree != 'true'
         env:
           GO_TEST_REPORT: ${{ runner.temp }}/go-test.json
         run: just check </dev/null
       - name: Slowest tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.tested_tree != 'true' }}
         uses: rknightion/.github/.github/actions/test-timings@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
         with:
           paths: ${{ runner.temp }}/go-test.json
 
+      # On a push whose tree the pull request tested, the tests do not run. This job still compiles
+      # them (-exec true runs no test binary), so that the build cache it saves stays current.
+      - name: Keep the build cache current
+        if: needs.changes.outputs.tested_tree == 'true'
+        run: |
+          go build ./... </dev/null
+          CGO_ENABLED=1 go test -race -vet=off -exec true ./... </dev/null
+
   helm-validate:
     name: Helm lint / render / schema validation
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.tested_tree != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -128,7 +148,7 @@ jobs:
   goreleaser-snapshot:
     name: GoReleaser snapshot
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.tested_tree != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -249,6 +269,7 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           APP: ${{ needs.changes.outputs.app }}
+          TESTED: ${{ needs.changes.outputs.tested_tree }}
           BUILD_TEST: ${{ needs.build-test.result }}
           HELM_VALIDATE: ${{ needs.helm-validate.result }}
           GORELEASER_SNAPSHOT: ${{ needs.goreleaser-snapshot.result }}
@@ -271,17 +292,30 @@ jobs:
             echo "::error::changes gave no verdict (result $CHANGES, app '$APP')"
             exit 1
           fi
+          if [[ "$TESTED" != true && "$TESTED" != false ]]; then
+            echo "::error::changes gave no tested_tree verdict ('$TESTED')"
+            exit 1
+          fi
+          if [[ "$TESTED" == true && "$EVENT_NAME" != push ]]; then
+            echo "::error::tested_tree is true on a $EVENT_NAME event"
+            exit 1
+          fi
           app_expected=success
           if [[ "$APP" == false ]]; then
             app_expected=skipped
+          fi
+          # The suites a tested tree skips.
+          tree_expected=$app_expected
+          if [[ "$EVENT_NAME" == push && "$TESTED" == true ]]; then
+            tree_expected=skipped
           fi
           pr_expected=skipped
           if [[ "$EVENT_NAME" == pull_request ]]; then
             pr_expected=success
           fi
           require_result build-test "$BUILD_TEST" "$app_expected"
-          require_result helm-validate "$HELM_VALIDATE" "$app_expected"
-          require_result goreleaser-snapshot "$GORELEASER_SNAPSHOT" "$app_expected"
+          require_result helm-validate "$HELM_VALIDATE" "$tree_expected"
+          require_result goreleaser-snapshot "$GORELEASER_SNAPSHOT" "$tree_expected"
           require_result docs-check "$DOCS_CHECK" success
           require_result lint "$LINT" success
           require_result govulncheck "$GOVULNCHECK" success
