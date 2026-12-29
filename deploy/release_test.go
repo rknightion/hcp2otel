@@ -468,8 +468,9 @@ func TestCISuccessRequiresPackagingJobs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			// Supply pull request results only for the jobs the sentinel actually needs.
 			values := map[string]string{
-				"${{ github.event_name }}":         "pull_request",
-				"${{ needs.changes.outputs.app }}": "true",
+				"${{ github.event_name }}":                 "pull_request",
+				"${{ needs.changes.outputs.app }}":         "true",
+				"${{ needs.changes.outputs.tested_tree }}": "false",
 			}
 			for _, job := range gate.Needs {
 				result := "success"
