@@ -91,6 +91,30 @@ data:
       {{- with .Values.scheduler.tokens_interval }}
       tokens_interval: {{ . | quote }}
       {{- end }}
+      {{- with .Values.scheduler.policies_interval }}
+      policies_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.cost_estimates_interval }}
+      cost_estimates_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.run_details_interval }}
+      run_details_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.stacks_interval }}
+      stacks_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.governance_interval }}
+      governance_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.state_interval }}
+      state_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.subscriptions_interval }}
+      subscriptions_interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.scheduler.vcs_interval }}
+      vcs_interval: {{ . | quote }}
+      {{- end }}
     {{- end }}
     checkpoint:
       directory: {{ .Values.checkpoint.directory | quote }}
@@ -99,5 +123,12 @@ data:
       {{- end }}
     admin:
       listen: {{ .Values.admin.listen | quote }}
+      {{- if hasKey .Values.admin "status_page" }}
+      status_page: {{ .Values.admin.status_page }}
+      {{- end }}
     webhook:
       listen: {{ .Values.webhook.listen | quote }}
+    {{- with .Values.log }}
+    log:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}

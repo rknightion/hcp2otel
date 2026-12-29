@@ -493,8 +493,23 @@
                   "agents": { "type": "boolean" },
                   "policies": { "type": "boolean" },
                   "cost_estimates": { "type": "boolean" },
+                  "cost_financial_detail": { "type": "boolean" },
+                  "run_details": { "type": "boolean" },
                   "registry": { "type": "boolean" },
                   "tokens": { "type": "boolean" },
+                  "token_ttl_policies": { "type": "boolean" },
+                  "organization_token": { "type": "boolean" },
+                  "project_team_access": { "type": "boolean" },
+                  "agent_tokens": { "type": "boolean" },
+                  "stacks": { "type": "boolean" },
+                  "stack_deployments": { "type": "boolean" },
+                  "governance": { "type": "boolean" },
+                  "recoverable_items": { "type": "boolean" },
+                  "workspace_transfers": { "type": "boolean" },
+                  "hyok": { "type": "boolean" },
+                  "state": { "type": "boolean" },
+                  "subscriptions": { "type": "boolean" },
+                  "vcs": { "type": "boolean" },
                   "actor_ids": { "type": "boolean" }
                 }
               },
@@ -636,7 +651,15 @@
         "assessments_interval": { "$ref": "#/definitions/duration" },
         "registry_interval": { "$ref": "#/definitions/duration" },
         "agents_interval": { "$ref": "#/definitions/duration" },
-        "tokens_interval": { "$ref": "#/definitions/duration" }
+        "tokens_interval": { "$ref": "#/definitions/duration" },
+        "policies_interval": { "$ref": "#/definitions/duration" },
+        "cost_estimates_interval": { "$ref": "#/definitions/duration" },
+        "run_details_interval": { "$ref": "#/definitions/duration" },
+        "stacks_interval": { "$ref": "#/definitions/duration" },
+        "governance_interval": { "$ref": "#/definitions/duration" },
+        "state_interval": { "$ref": "#/definitions/duration" },
+        "subscriptions_interval": { "$ref": "#/definitions/duration" },
+        "vcs_interval": { "$ref": "#/definitions/duration" }
       }
     },
     "checkpoint": {
@@ -658,7 +681,16 @@
       "additionalProperties": false,
       "required": ["listen"],
       "properties": {
-        "listen": { "$ref": "#/definitions/listenAddr" }
+        "listen": { "$ref": "#/definitions/listenAddr" },
+        "status_page": { "type": "boolean" }
+      }
+    },
+    "log": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
+        "format": { "type": "string", "enum": ["text", "json"] }
       }
     },
     "webhook": {
