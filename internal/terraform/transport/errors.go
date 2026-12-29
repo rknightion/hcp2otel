@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -209,24 +210,25 @@ func StatusClassFromHTTP(statusCode int) string {
 }
 
 // ParseRetryAfter parses an HTTP Retry-After header as integer seconds or an
-// HTTP-date relative to now. Negative durations are clamped to zero.
+// HTTP-date relative to now. Delays are clamped to [0, math.MaxInt64].
 func ParseRetryAfter(raw string, now time.Time) (time.Duration, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		return 0, false
 	}
-	if secs, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
-		if secs <= 0 {
-			return 0, true
+	if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if secs > math.MaxInt64/int64(time.Second) {
+			return math.MaxInt64, true
 		}
-		return time.Duration(secs) * time.Second, true
+		return time.Duration(max(secs, 0)) * time.Second, true
+	} else if secs > 0 && errors.Is(err, strconv.ErrRange) {
+		// ParseInt can report overflow before it sees a non-digit suffix.
+		if strings.TrimLeft(strings.TrimPrefix(raw, "+"), "0123456789") == "" {
+			return math.MaxInt64, true
+		}
 	}
-	if t, err := http.ParseTime(trimmed); err == nil {
-		d := t.Sub(now)
-		if d < 0 {
-			d = 0
-		}
-		return d, true
+	if t, err := http.ParseTime(raw); err == nil {
+		return max(t.Sub(now), 0), true
 	}
 	return 0, false
 }

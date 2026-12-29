@@ -430,7 +430,7 @@ func (l *LogExporter) sendWithRetry(
 			jitter := time.Duration(float64(delay) * (0.8 + 0.4*rand.Float64())) //nolint:gosec // backoff jitter does not require crypto rand
 			delay = jitter
 		}
-		if l.retry.MaxElapsedTime > 0 && time.Since(start)+delay > l.retry.MaxElapsedTime {
+		if l.retry.MaxElapsedTime > 0 && delay > l.retry.MaxElapsedTime-time.Since(start) {
 			break
 		}
 
@@ -683,11 +683,19 @@ func parseRetryAfterHeader(raw string) time.Duration {
 	if raw == "" {
 		return 0
 	}
-	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
-		if secs > math.MaxInt64/int(time.Second) {
-			return 0
+	if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if secs > math.MaxInt64/int64(time.Second) {
+			return math.MaxInt64
 		}
-		return time.Duration(secs) * time.Second
+		return time.Duration(max(secs, 0)) * time.Second
+	} else if secs > 0 && errors.Is(err, strconv.ErrRange) {
+		// ParseInt can report overflow before it sees a non-digit suffix.
+		if strings.TrimLeft(strings.TrimPrefix(raw, "+"), "0123456789") == "" {
+			return math.MaxInt64
+		}
+	}
+	if t, err := http.ParseTime(raw); err == nil {
+		return max(time.Until(t), 0)
 	}
 	return 0
 }
