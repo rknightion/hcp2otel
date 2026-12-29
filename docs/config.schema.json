@@ -181,9 +181,10 @@
           "type": "string",
           "enum": [
             "http/protobuf",
+            "http",
             "grpc"
           ],
-          "description": "OTLP transport protocol (default http/protobuf)."
+          "description": "OTLP transport protocol (default http/protobuf). http is an alias for http/protobuf."
         },
         "headers": {
           "additionalProperties": {

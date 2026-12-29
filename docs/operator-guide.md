@@ -228,6 +228,8 @@ The workspace metric limit controls the number of individual workspaces in metri
 
 All configuration is strictly validated offline via `--check-config` against [the JSON Schema](config.schema.json) (`additionalProperties: false`, rejecting unknown keys, dual `*_env`/`*_file` secrets, duplicate org aliases/IDs/webhook paths, and conflicting listeners). Standard `OTEL_EXPORTER_OTLP_*` environment variables are honoured with explicit YAML settings taking precedence. See [the generated reference example](config.example.yaml) for every default field.
 
+Set `otlp.protocol` to `http` or `http/protobuf` to send OTLP over HTTP with Protobuf. Both spellings also work in `OTEL_EXPORTER_OTLP_PROTOCOL`. The default remains `http/protobuf`.
+
 Before upgrading, point each OTLP/HTTP base or per-signal endpoint at a receiver that accepts the corresponding requests directly. OTLP/HTTP metrics, logs and traces do not follow redirects: a `3xx` response fails the export, so an endpoint that relies on a redirect stops delivering telemetry.
 
 ### Daemon diagnostics

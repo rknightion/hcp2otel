@@ -411,7 +411,7 @@ type OrganizationWebhookConfig struct {
 type OTLPConfig struct {
 	Enabled            *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty" jsonschema_description:"Enable OTLP export (default true)."`
 	Endpoint           string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty" jsonschema_description:"Base OTLP collector endpoint (for example https://collector.example:4318)."`
-	Protocol           string            `yaml:"protocol,omitempty" json:"protocol,omitempty" jsonschema:"enum=http/protobuf,enum=grpc" jsonschema_description:"OTLP transport protocol (default http/protobuf)."`
+	Protocol           string            `yaml:"protocol,omitempty" json:"protocol,omitempty" jsonschema:"enum=http/protobuf,enum=http,enum=grpc" jsonschema_description:"OTLP transport protocol (default http/protobuf). http is an alias for http/protobuf."`
 	Headers            map[string]Secret `yaml:"headers,omitempty" json:"headers,omitempty" jsonschema_description:"Additional OTLP request headers (override OTEL_EXPORTER_OTLP_HEADERS)."`
 	ResourceAttributes map[string]string `yaml:"resource_attributes,omitempty" json:"resource_attributes,omitempty" jsonschema_description:"Static resource attributes added to OTLP metrics, logs and traces (override OTEL_RESOURCE_ATTRIBUTES). service.name, service.version and service.instance.id are reserved."`
 	Timeout            Duration          `yaml:"timeout,omitempty" json:"timeout,omitempty" jsonschema_description:"Per-batch OTLP export timeout (default 10s)."`
