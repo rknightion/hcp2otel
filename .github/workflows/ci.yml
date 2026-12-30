@@ -19,8 +19,9 @@ jobs:
   # (build-test, helm-validate, goreleaser-snapshot) skip on a Renovate pull request that only moves
   # hub reusable workflow pins, a release-please pull request, a vend-sync pull request, or a
   # docs-only Markdown pull request;
-  # docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor and
-  # ci-success always run. On a push it answers app: 'true'. When that push's tree is the one the
+  # docs-check, lint, govulncheck and ci-success always run. Pull request privacy sweep, actionlint,
+  # enforcing Zizmor and dependency review run in pr-metadata.yml; Zizmor SARIF upload runs on
+  # pushes to main. On a push it answers app: 'true'. When that push's tree is the one the
   # merged pull request tested (tested_tree 'true'), helm-validate, goreleaser-snapshot and the
   # tests in build-test do not run again.
   changes:
@@ -223,29 +224,10 @@ jobs:
           just-version: "1.60.0"
       - run: just vuln </dev/null
 
-  # The lines a pull request adds carry no identifier, email address, public address or credential
-  # shape. The reusable fails on any event but pull_request. Check run: `privacy-sweep / Privacy sweep`.
-  privacy-sweep:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
-
-  actionlint:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
-
-  dependency-review:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-      pull-requests: write
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
-
-  # zizmor fails a pull request on any finding (enforce); push runs upload SARIF instead.
+  # Pull requests run enforcing Zizmor with annotations inside pr-metadata.yml; keep this
+  # push caller on main so Code Scanning continues receiving Zizmor SARIF uploads.
   zizmor:
+    if: github.event_name == 'push'
     permissions:
       contents: read
       security-events: write
@@ -263,7 +245,7 @@ jobs:
     timeout-minutes: 5
     if: always()
     permissions: {}
-    needs: [changes, build-test, helm-validate, goreleaser-snapshot, docs-check, lint, govulncheck, privacy-sweep, actionlint, dependency-review, zizmor]
+    needs: [changes, build-test, helm-validate, goreleaser-snapshot, docs-check, lint, govulncheck, zizmor]
     steps:
       - name: Require each gate or its explicit skip
         env:
@@ -276,9 +258,6 @@ jobs:
           DOCS_CHECK: ${{ needs.docs-check.result }}
           LINT: ${{ needs.lint.result }}
           GOVULNCHECK: ${{ needs.govulncheck.result }}
-          PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
-          ACTIONLINT: ${{ needs.actionlint.result }}
-          DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
           ZIZMOR: ${{ needs.zizmor.result }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -309,9 +288,9 @@ jobs:
           if [[ "$EVENT_NAME" == push && "$TESTED" == true ]]; then
             tree_expected=skipped
           fi
-          pr_expected=skipped
-          if [[ "$EVENT_NAME" == pull_request ]]; then
-            pr_expected=success
+          push_expected=skipped
+          if [[ "$EVENT_NAME" == push ]]; then
+            push_expected=success
           fi
           require_result build-test "$BUILD_TEST" "$app_expected"
           require_result helm-validate "$HELM_VALIDATE" "$tree_expected"
@@ -319,7 +298,4 @@ jobs:
           require_result docs-check "$DOCS_CHECK" success
           require_result lint "$LINT" success
           require_result govulncheck "$GOVULNCHECK" success
-          require_result privacy-sweep "$PRIVACY_SWEEP" "$pr_expected"
-          require_result actionlint "$ACTIONLINT" "$pr_expected"
-          require_result dependency-review "$DEPENDENCY_REVIEW" "$pr_expected"
-          require_result zizmor "$ZIZMOR" success
+          require_result zizmor "$ZIZMOR" "$push_expected"
