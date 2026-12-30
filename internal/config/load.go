@@ -656,7 +656,7 @@ func (c Config) Validate() error {
 	}
 
 	// Prometheus checks.
-	if err := validateListenAddr("prometheus.listen", c.Prometheus.Listen); err != nil {
+	if err := validateListenAddr("prometheus.listen", c.Prometheus.Listen, true); err != nil {
 		return err
 	}
 	if !strings.HasPrefix(c.Prometheus.Path, "/") || strings.ContainsAny(c.Prometheus.Path, " \t\r\n?#") {
@@ -736,10 +736,10 @@ func (c Config) Validate() error {
 	}
 
 	// Listener checks and conflict detection.
-	if err := validateListenAddr("admin.listen", c.Admin.Listen); err != nil {
+	if err := validateListenAddr("admin.listen", c.Admin.Listen, false); err != nil {
 		return err
 	}
-	if err := validateListenAddr("webhook.listen", c.Webhook.Listen); err != nil {
+	if err := validateListenAddr("webhook.listen", c.Webhook.Listen, true); err != nil {
 		return err
 	}
 
@@ -861,7 +861,7 @@ func validateOriginURL(field, raw string) error {
 
 func validateOTLPEndpoint(field, protocol, raw string) error {
 	if protocol == "grpc" && !strings.Contains(raw, "://") {
-		return validateListenAddr(field, raw)
+		return validateListenAddr(field, raw, false)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -887,19 +887,42 @@ func validateOTLPEndpoint(field, protocol, raw string) error {
 	return nil
 }
 
-func validateListenAddr(field, addr string) error {
+func validateListenAddr(field, addr string, requireHost bool) error {
 	if strings.TrimSpace(addr) == "" {
 		return fmt.Errorf("%s is required", field)
 	}
-	host, portStr, err := net.SplitHostPort(addr)
+	port, err := splitListenPort(addr, requireHost)
 	if err != nil {
 		return fmt.Errorf("%s %q must be a host:port address: %w", field, addr, err)
 	}
-	_ = host
-	if _, err := parsePort(portStr); err != nil {
+	if _, err := parsePort(port); err != nil {
 		return fmt.Errorf("%s %q: %w", field, addr, err)
 	}
 	return nil
+}
+
+// ValidateServerListenAddr requires a host and port for the Prometheus and webhook
+// servers. The listener interprets the port, so programmatic callers can use port 0.
+func ValidateServerListenAddr(addr string) error {
+	port, err := splitListenPort(addr, true)
+	if err != nil {
+		return err
+	}
+	if port == "" {
+		return errors.New("port is required")
+	}
+	return nil
+}
+
+func splitListenPort(addr string, requireHost bool) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", err
+	}
+	if requireHost && strings.TrimSpace(host) == "" {
+		return "", errors.New("host is required")
+	}
+	return port, nil
 }
 
 func parsePort(raw string) (int, error) {
@@ -917,7 +940,11 @@ func listenersConflict(a, b string) bool {
 		return a == b
 	}
 	if pa != pb {
-		return false
+		portA, errA := parsePort(pa)
+		portB, errB := parsePort(pb)
+		if errA != nil || errB != nil || portA != portB {
+			return false
+		}
 	}
 	na := normalizeListenHost(ha)
 	nb := normalizeListenHost(hb)

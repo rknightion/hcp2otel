@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"sync"
@@ -825,6 +826,32 @@ func TestHTTPEndpointSemanticsAndMultipleIsolatedServers(t *testing.T) {
 	if err := unstarted.Shutdown(context.Background()); err != nil {
 		t.Fatalf("idempotent Shutdown: %v", err)
 	}
+}
+
+func TestListenAddresses(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	store, _ := newSyntheticStore(t, &now)
+
+	t.Run("missing_host", func(t *testing.T) {
+		srv, err := promexporter.NewServer(config.PrometheusConfig{Enabled: true, Listen: ":0"}, store)
+		if srv != nil {
+			defer func() { _ = srv.Shutdown(context.Background()) }()
+		}
+		if !errors.Is(err, promexporter.ErrInvalidConfig) {
+			t.Fatalf("NewServer error = %v, want ErrInvalidConfig", err)
+		}
+	})
+
+	t.Run("ephemeral_port", func(t *testing.T) {
+		srv, err := promexporter.NewServer(config.PrometheusConfig{Enabled: true, Listen: "127.0.0.1:0"}, store)
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer func() { _ = srv.Shutdown(context.Background()) }()
+		if port := srv.Addr().(*net.TCPAddr).Port; port == 0 {
+			t.Fatal("expected an assigned port")
+		}
+	})
 }
 
 func TestCollisionDetectionAndValidationFailFastAtConstruction(t *testing.T) {
