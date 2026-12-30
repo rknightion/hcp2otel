@@ -460,21 +460,31 @@ func TestCISuccessRequiresPackagingJobs(t *testing.T) {
 	}
 	verdict := gate.Steps[0]
 
-	for _, failedJob := range []string{"", "helm-validate", "goreleaser-snapshot"} {
-		name := failedJob
-		if name == "" {
-			name = "all jobs successful"
-		}
-		t.Run(name, func(t *testing.T) {
-			// Supply pull request results only for the jobs the sentinel actually needs.
+	cases := []struct {
+		name      string
+		eventName string
+		failedJob string
+	}{
+		{name: "all jobs successful", eventName: "pull_request"},
+		{name: "helm-validate", eventName: "pull_request", failedJob: "helm-validate"},
+		{name: "goreleaser-snapshot", eventName: "pull_request", failedJob: "goreleaser-snapshot"},
+		{name: "push all jobs successful", eventName: "push"},
+		{name: "push zizmor", eventName: "push", failedJob: "zizmor"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]string{
-				"${{ github.event_name }}":                 "pull_request",
+				"${{ github.event_name }}":                 tc.eventName,
 				"${{ needs.changes.outputs.app }}":         "true",
 				"${{ needs.changes.outputs.tested_tree }}": "false",
 			}
 			for _, job := range gate.Needs {
 				result := "success"
-				if job == failedJob {
+				// zizmor uploads SARIF on push only; pull requests run enforcing Zizmor in pr-metadata.yml.
+				if job == "zizmor" && tc.eventName != "push" {
+					result = "skipped"
+				}
+				if job == tc.failedJob {
 					result = "failure"
 				}
 				values["${{ needs."+job+".result }}"] = result
@@ -487,16 +497,16 @@ func TestCISuccessRequiresPackagingJobs(t *testing.T) {
 				cmd.Env = append(cmd.Env, key+"="+values[expression])
 			}
 			out, err := cmd.CombinedOutput()
-			if failedJob == "" {
+			if tc.failedJob == "" {
 				if err != nil {
 					t.Fatalf("ci-success rejected successful jobs: %v\n%s", err, out)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatalf("ci-success accepted failed %s job", failedJob)
+				t.Fatalf("ci-success accepted failed %s job", tc.failedJob)
 			}
-			want := failedJob + " was 'failure', expected 'success'"
+			want := tc.failedJob + " was 'failure', expected 'success'"
 			if !strings.Contains(string(out), want) {
 				t.Fatalf("ci-success failed for the wrong reason: %v\n%s\nwant %q", err, out, want)
 			}
