@@ -5,7 +5,7 @@ landing: pr
 gate: just check
 ci-required: ci-success
 ci-budget: 5m
-guarded-paths: .github/workflows/**, .github/actions/**, .github/privacy/**, internal/config/**, deploy/**, charts/**, justfile, LOOP.md, .release-please-manifest.json, release-please-config.json
+guarded-paths: .github/privacy/**, .github/workflows/release.yml, .github/workflows/release-please.yml, internal/config/**, internal/otlp/redact.go, internal/terraform/webhooks/verify.go, charts/**, deploy/**, LOOP.md
 
 Public repository: keep examples and fixtures synthetic. Never commit credentials, tokens,
 organisation or tenant IDs, emails, hostnames or internal identifiers in any tracked file, issue
