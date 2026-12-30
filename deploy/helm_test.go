@@ -354,12 +354,14 @@ func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 	// Validate at the floor declared by Chart.yaml, not only on newer clusters.
 	const kubernetesVersion = "1.26.0"
 	var kubeconformBin string
+	var schemaCacheDir string
 	if os.Getenv("CHECK_HELM_SCHEMAS") == "1" {
 		var err error
 		kubeconformBin, err = exec.LookPath("kubeconform")
 		if err != nil {
 			t.Fatalf("kubeconform CLI required for helm-check: %v", err)
 		}
+		schemaCacheDir = t.TempDir()
 	}
 
 	type profileCase struct {
@@ -478,7 +480,7 @@ func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 			}
 
 			if kubeconformBin != "" {
-				validateKubernetesSchemas(t, kubeconformBin, kubernetesVersion, rendered)
+				validateKubernetesSchemas(t, kubeconformBin, kubernetesVersion, schemaCacheDir, rendered)
 			}
 
 			// Guard against any literal Secret resource or inline secret patterns.
@@ -650,13 +652,15 @@ func TestHelmTemplateProfilesAndPolicies(t *testing.T) {
 	}
 }
 
-func validateKubernetesSchemas(t *testing.T, kubeconformBin, version, rendered string) {
+func validateKubernetesSchemas(t *testing.T, kubeconformBin, version, cacheDir, rendered string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	// Check built-in resources and the Prometheus Operator's ServiceMonitor.
-	// Missing schemas are errors; use fixed revisions of both catalogues.
+	// Missing schemas are errors; use fixed revisions of both catalogues and
+	// share one cache across profile subtests to avoid redundant downloads.
 	cmd := exec.CommandContext(ctx, kubeconformBin, "-strict", "-summary", "-kubernetes-version", version,
+		"-cache", cacheDir,
 		"-schema-location", "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/4564bb4fa32d83bfdf0c90a6ce1287365c23b5d7/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json",
 		"-schema-location", "https://raw.githubusercontent.com/datreeio/CRDs-catalog/27233a506de0085e71c7f9702597806a7f95eb24/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json",
 		"-",

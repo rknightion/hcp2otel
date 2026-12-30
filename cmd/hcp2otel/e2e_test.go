@@ -705,7 +705,15 @@ func TestBinaryE2E_OTLPOnlyAndPrometheusOnlyModes(t *testing.T) {
 		otlpRecv := newE2EOTLPReceiver(t)
 		dir := t.TempDir()
 		adminAddr := reserveFreeLoopbackAddr(t)
-		unusedPromAddr := reserveFreeLoopbackAddr(t)
+		// Keep the listener bound so no parallel process can claim this ephemeral
+		// port while the binary runs. If otlp-only mode ever tried to bind
+		// prometheus.listen, promexporter.NewServer fails startup with EADDRINUSE.
+		unusedPromLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("allocate loopback port: %v", err)
+		}
+		defer func() { _ = unusedPromLn.Close() }()
+		unusedPromAddr := unusedPromLn.Addr().String()
 
 		cfgPath := filepath.Join(dir, "otlp-only.yaml")
 		cfgYAML := fmt.Sprintf(`
@@ -748,10 +756,23 @@ admin:
 			return okA && okB && wsA == 5 && wsB == 1
 		})
 
-		conn, dialErr := net.DialTimeout("tcp", unusedPromAddr, 200*time.Millisecond)
-		if dialErr == nil {
-			_ = conn.Close()
-			t.Fatalf("Prometheus address %s must not be listening in otlp-only mode", unusedPromAddr)
+		st, raw, err := e2eHTTPGet("http://" + adminAddr + "/status")
+		if err != nil || st != http.StatusOK {
+			t.Fatalf("GET /status: status=%d err=%v body=%s", st, err, string(raw))
+		}
+		var status struct {
+			Listeners struct {
+				Prometheus string `json:"prometheus"`
+			} `json:"listeners"`
+			Exporters struct {
+				Prometheus bool `json:"prometheus"`
+			} `json:"exporters"`
+		}
+		if err := json.Unmarshal(raw, &status); err != nil {
+			t.Fatalf("decode /status: %v", err)
+		}
+		if status.Exporters.Prometheus || status.Listeners.Prometheus != "" {
+			t.Fatalf("Prometheus must be disabled in otlp-only mode, got exporter=%v listen=%q", status.Exporters.Prometheus, status.Listeners.Prometheus)
 		}
 
 		proc.stopSIGTERM(t, e2eWaitTimeout)
