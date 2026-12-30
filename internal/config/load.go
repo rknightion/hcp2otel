@@ -940,7 +940,11 @@ func listenersConflict(a, b string) bool {
 		return a == b
 	}
 	if pa != pb {
-		return false
+		portA, errA := parsePort(pa)
+		portB, errB := parsePort(pb)
+		if errA != nil || errB != nil || portA != portB {
+			return false
+		}
 	}
 	na := normalizeListenHost(ha)
 	nb := normalizeListenHost(hb)
