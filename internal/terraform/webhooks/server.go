@@ -519,7 +519,8 @@ func writeWebhookJSON(w http.ResponseWriter, status int, payload map[string]stri
 }
 
 func applyConfigDefaults(cfg *ServerConfig) {
-	if strings.TrimSpace(cfg.Listen) == "" {
+	cfg.Listen = strings.TrimSpace(cfg.Listen)
+	if cfg.Listen == "" {
 		cfg.Listen = config.DefaultWebhookListen
 	}
 	if cfg.MaxBodyBytes <= 0 {
@@ -570,8 +571,7 @@ func applyConfigDefaults(cfg *ServerConfig) {
 }
 
 func validateServerConfig(cfg *ServerConfig) error {
-	host, port, err := net.SplitHostPort(strings.TrimSpace(cfg.Listen))
-	if err != nil || host == "" || port == "" {
+	if err := config.ValidateServerListenAddr(cfg.Listen); err != nil {
 		return fmt.Errorf("%w: invalid listen address %q", ErrInvalidConfig, cfg.Listen)
 	}
 	if (cfg.CertFile == "") != (cfg.KeyFile == "") {

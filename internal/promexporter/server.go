@@ -95,8 +95,7 @@ func NewServer(cfg config.PrometheusConfig, reader snapshot.Reader, opts ...Serv
 	if listen == "" {
 		listen = config.DefaultPrometheusListen
 	}
-	host, port, err := net.SplitHostPort(listen)
-	if err != nil || host == "" || port == "" {
+	if err := config.ValidateServerListenAddr(listen); err != nil {
 		return nil, fmt.Errorf("%w: invalid listen address %q", ErrInvalidConfig, listen)
 	}
 
