@@ -928,6 +928,40 @@ otlp: {endpoint: "https://collector.example:4318"}
 	}
 }
 
+func TestListenPortConflicts(t *testing.T) {
+	const doc = `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOKEN
+otlp: {enabled: false}
+prometheus:
+  enabled: true
+  listen: %q
+admin:
+  listen: "127.0.0.1:8080"
+`
+	opts := baseOpts(map[string]string{"TOKEN": "synthetic-token"}, nil)
+	for _, tc := range []struct {
+		name, addr   string
+		wantConflict bool
+	}{
+		{"same_numeric_port", "127.0.0.1:08080", true},
+		{"different_numeric_port", "127.0.0.1:08082", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.LoadBytes(fmt.Appendf(nil, doc, tc.addr), opts)
+			if tc.wantConflict {
+				if err == nil || !strings.Contains(err.Error(), "listener conflict") {
+					t.Fatalf("got %v, want listener conflict", err)
+				}
+			} else if err != nil {
+				t.Fatalf("load config: %v", err)
+			}
+		})
+	}
+}
+
 func TestLoadBytes_SignalValidation(t *testing.T) {
 	const doc = `
 terraform:
