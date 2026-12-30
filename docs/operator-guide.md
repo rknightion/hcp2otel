@@ -226,7 +226,11 @@ The workspace metric limit controls the number of individual workspaces in metri
 
 ## Configuration and validated examples
 
-All configuration is strictly validated offline via `--check-config` against [the JSON Schema](config.schema.json) (`additionalProperties: false`, rejecting unknown keys, dual `*_env`/`*_file` secrets, duplicate org aliases/IDs/webhook paths, and conflicting listeners). Standard `OTEL_EXPORTER_OTLP_*` environment variables are honoured with explicit YAML settings taking precedence. See [the generated reference example](config.example.yaml) for every default field.
+Configuration is strictly parsed and validated offline via `--check-config`. The checks reject unknown keys, dual `*_env`/`*_file` secrets, duplicate org aliases/IDs/webhook paths, and conflicting listeners. See [the JSON Schema](config.schema.json) and [the generated reference example](config.example.yaml) for the settings and defaults. Standard `OTEL_EXPORTER_OTLP_*` environment variables are honoured with explicit YAML settings taking precedence.
+
+Before upgrading, replace hostless `prometheus.listen` and `webhook.listen` addresses such as `:9464` with an explicit host, for example `127.0.0.1:9464`. Use `0.0.0.0` only when the listener must accept connections on all IPv4 interfaces and your network controls protect it. Both settings need a host and a numeric port from `1` to `65535`, even when the listener is disabled. Otherwise configuration validation fails and the exporter does not start. `admin.listen` still accepts a hostless address.
+
+Active listeners with the same numeric port and matching or wildcard hosts conflict, even when the port is written with leading zeroes. Give conflicting listeners different ports or non-overlapping hosts before upgrading, or validation will stop the exporter from starting.
 
 Set `otlp.protocol` to `http` or `http/protobuf` to send OTLP over HTTP with Protobuf. Both spellings also work in `OTEL_EXPORTER_OTLP_PROTOCOL`. The default remains `http/protobuf`.
 
