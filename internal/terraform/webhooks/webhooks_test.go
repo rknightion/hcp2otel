@@ -1237,6 +1237,42 @@ func TestWorkspaceAndAssessmentHintsAndCoalesceDelay(t *testing.T) {
 	}
 }
 
+func TestListenAddresses(t *testing.T) {
+	noop := webhooks.ReconcilerFunc(func(_ context.Context, _ webhooks.Hint) error { return nil })
+	sources := []webhooks.SourceConfig{{
+		Organization: "example-org",
+		Path:         "/webhooks/terraform/example-org",
+		Secret:       config.NewSecret("CANARY_VALID_SECRET"),
+	}}
+	for _, tc := range []struct {
+		name, addr string
+		wantErr    bool
+	}{
+		{"missing_host", ":0", true},
+		{"ephemeral_port", "127.0.0.1:0", false},
+		{"padded_address", " [127.0.0.1]:0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, err := webhooks.NewServer(webhooks.ServerConfig{Listen: tc.addr, Sources: sources}, noop)
+			if srv != nil {
+				defer func() { _ = srv.Shutdown(context.Background()) }()
+			}
+			if tc.wantErr {
+				if !errors.Is(err, webhooks.ErrInvalidConfig) {
+					t.Fatalf("NewServer error = %v, want ErrInvalidConfig", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			if port := srv.Addr().(*net.TCPAddr).Port; port == 0 {
+				t.Fatal("expected an assigned port")
+			}
+		})
+	}
+}
+
 func TestNewServerValidationErrors(t *testing.T) {
 	noop := webhooks.ReconcilerFunc(func(_ context.Context, _ webhooks.Hint) error { return nil })
 	validSrc := webhooks.SourceConfig{

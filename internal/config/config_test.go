@@ -827,7 +827,7 @@ otlp:
 admin:
   listen: 127.0.0.1:8080
 webhook:
-  listen: :8080
+  listen: 0.0.0.0:8080
 `,
 			wantErr: "listener conflict",
 		},
@@ -887,6 +887,42 @@ otlp:
 			}
 			if strings.Contains(err.Error(), canary) {
 				t.Fatalf("secret canary %q leaked in error message: %v", canary, err)
+			}
+		})
+	}
+}
+
+func TestListenAddresses(t *testing.T) {
+	const doc = `
+terraform:
+  organizations:
+    - name: example
+      token_env: TOKEN
+      webhook: {enabled: true, secret_env: WEBHOOK_SECRET}
+otlp: {endpoint: "https://collector.example:4318"}
+`
+	opts := baseOpts(map[string]string{"TOKEN": "synthetic-token", "WEBHOOK_SECRET": "synthetic-secret"}, nil)
+	for _, tc := range []struct {
+		name, listener, addr string
+		wantErr              bool
+	}{
+		{"prometheus_missing_host", "prometheus", ":9464", true},
+		{"webhook_missing_host", "webhook", ":8081", true},
+		{"prometheus_port_zero", "prometheus", "127.0.0.1:0", true},
+		{"webhook_port_zero", "webhook", "127.0.0.1:0", true},
+		{"webhook_port_too_high", "webhook", "127.0.0.1:65536", true},
+		{"webhook_explicit_wildcard", "webhook", "0.0.0.0:65535", false},
+		{"admin_wildcard_shorthand", "admin", ":8080", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := fmt.Appendf([]byte(doc), "%s:\n  listen: %q\n", tc.listener, tc.addr)
+			_, err := config.LoadBytes(data, opts)
+			if tc.wantErr {
+				if field := tc.listener + ".listen"; err == nil || !strings.Contains(err.Error(), field) {
+					t.Fatalf("got %v, want error for %s", err, field)
+				}
+			} else if err != nil {
+				t.Fatalf("load config: %v", err)
 			}
 		})
 	}
