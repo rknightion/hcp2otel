@@ -29,7 +29,7 @@ jobs:
       contents: read
       pull-requests: read # with tested-check: the pull request this push merged
       checks: read # with tested-check: that pull request's check runs
-    uses: rknightion/.github/.github/workflows/changes.yml@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+    uses: rknightion/.github/.github/workflows/changes.yml@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
     with:
       vended-paths: |
         .agents/skills/**
@@ -61,7 +61,7 @@ jobs:
       # This job owns the Go build cache and is the only one that saves it, at
       # most once a day on main. Every other run restores. The action adds
       # -count=1 (so no test result is reused) and -mod=readonly to GOFLAGS.
-      - uses: rknightion/.github/.github/actions/setup-go@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+      - uses: rknightion/.github/.github/actions/setup-go@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
         with:
           scope: test
           save: 'true'
@@ -98,7 +98,7 @@ jobs:
         run: just check </dev/null
       - name: Slowest tests
         if: ${{ !cancelled() && needs.changes.outputs.tested_tree != 'true' }}
-        uses: rknightion/.github/.github/actions/test-timings@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+        uses: rknightion/.github/.github/actions/test-timings@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
         with:
           paths: ${{ runner.temp }}/go-test.json
 
@@ -122,7 +122,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+      - uses: rknightion/.github/.github/actions/setup-go@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -159,7 +159,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+      - uses: rknightion/.github/.github/actions/setup-go@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -184,7 +184,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check the docs
-        uses: rknightion/.github/.github/actions/docs-check@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+        uses: rknightion/.github/.github/actions/docs-check@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
 
   lint:
     name: golangci-lint
@@ -197,7 +197,7 @@ jobs:
         with:
           persist-credentials: false
       # Restores the build cache that build-test saves; saves nothing.
-      - uses: rknightion/.github/.github/actions/setup-go@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+      - uses: rknightion/.github/.github/actions/setup-go@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
         with:
           scope: test
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
@@ -216,7 +216,7 @@ jobs:
         with:
           persist-credentials: false
       # Restores the build cache that build-test saves; saves nothing.
-      - uses: rknightion/.github/.github/actions/setup-go@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+      - uses: rknightion/.github/.github/actions/setup-go@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -232,7 +232,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+    uses: rknightion/.github/.github/workflows/zizmor.yml@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
     with:
       enforce: true
 
